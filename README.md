@@ -2,7 +2,7 @@
 
 VACP 是面向 DeepSeek Harness（DSH）和 OpenCode 的智能体控制平面。团队可以在工作空间中管理成员与权限，分发插件和技能，并通过统一入口配置模型与 MCP 服务。DSH 和 OpenCode 继续承担各自的宿主运行职责。
 
-VACP **v0.0.1** 包含服务端和 Web 控制台，以及 DSH 插件 **0.4.34** 和 OpenCode 插件 **0.1.2**。下表列出当前仓库提供的功能。跨宿主任务委派、OpenViking 接入和移动端任务查看见 [愿景 PoC 计划](docs/spec/vision-poc-plan.md)。
+VACP **v0.0.1** 包含服务端、Web 控制台、DSH 插件和 OpenCode 插件，四个组件的版本均为 **0.0.1**。下表列出当前仓库提供的功能。跨宿主任务委派、OpenViking 接入和移动端任务查看见 [愿景 PoC 计划](docs/spec/vision-poc-plan.md)。
 
 ## 当前能力
 
