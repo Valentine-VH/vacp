@@ -3,11 +3,11 @@ import { Alert, Button, Card, Checkbox, Drawer, Form, Input, InputNumber, Modal,
 import { ModelGatewayUsage } from './ModelGatewayUsage'
 
 type ModelLimits = { contextWindow:number;maxOutputTokens:number;compactionHeadroomTokens:number;reasoningEfforts:string[] }
-type Route = ModelLimits & { id:string;alias:string;baseUrl:string;upstreamModel:string;enabled:boolean }
+type Route = ModelLimits & { id:string;alias:string;baseUrl:string;upstreamModel:string;enabled:boolean;isDefault:boolean }
 type Key = { id:string;routeId:string;label:string;useCase:string|null;shared:boolean;prefix:string;rpm:number;createdAt:string;revokedAt:string|null }
 type Api = <T>(path:string,method?:string,body?:object)=>Promise<T>
-type Dialog = { kind:'route' } | { kind:'issue' } | { kind:'rotate' | 'edit'; route:Route } | { kind:'useCase'; key:Key }
-type RouteFields = ModelLimits & {alias:string;baseUrl:string;upstreamModel:string;upstreamKey?:string}
+type Dialog = { kind:'route' } | { kind:'issue' } | { kind:'edit'; route:Route } | { kind:'useCase'; key:Key }
+type RouteFields = ModelLimits & {alias:string;baseUrl:string;upstreamModel:string;upstreamKey?:string;clearUpstreamAuth?:boolean}
 type KeyFields = {routeId:string;label:string;rpm:number;useCase?:string}
 
 const defaultLimits: ModelLimits = { contextWindow:32768,maxOutputTokens:4096,compactionHeadroomTokens:4096,reasoningEfforts:[] }
@@ -15,6 +15,27 @@ const thinkingOptions = [
   {value:'off',label:'关闭'}, {value:'minimal',label:'极低'}, {value:'low',label:'低'},
   {value:'medium',label:'中'}, {value:'high',label:'高'}, {value:'xhigh',label:'极高'}, {value:'max',label:'最大'},
 ]
+
+function UpstreamFields({editing=false}:{editing?:boolean}) {
+  return <>
+    <Form.Item name="alias" label="网关模型名称" rules={[{required:true,whitespace:true}]}
+      extra={editing?'改名后，调用方需使用新名称。DSH 可通过「同步模型」更新。':undefined}>
+      <Input placeholder="team-chat" maxLength={80}/>
+    </Form.Item>
+    <Form.Item name="baseUrl" label="上游 Base URL" rules={[{required:true,whitespace:true}]}
+      extra="支持公网 HTTP / HTTPS 和查询参数。内网地址由部署者授权。">
+      <Input autoComplete="off" maxLength={1000}/>
+    </Form.Item>
+    <Form.Item name="upstreamModel" label="上游模型名" rules={[{required:true,whitespace:true}]}><Input maxLength={200}/></Form.Item>
+    <Form.Item name="upstreamKey" label="上游 API Key"
+      extra={editing?'同源地址留空会保留现有 Key。切换来源时，请填写新 Key、使用 URL Basic 认证或勾选移除认证。':'没有 Bearer Key 或使用 URL Basic 认证时可留空。'}>
+      <Input.Password autoComplete="new-password" visibilityToggle={false} maxLength={4096}/>
+    </Form.Item>
+    {editing && <Form.Item name="clearUpstreamAuth" valuePropName="checked">
+      <Checkbox>移除现有 Key / Basic 认证</Checkbox>
+    </Form.Item>}
+  </>
+}
 
 function LimitFields() {
   return <>
@@ -98,13 +119,17 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
     {notice && <Alert type="success" title={notice} showIcon />}
     <Tabs activeKey={tab} onChange={setTab} items={[
       {key:'routes',label:'上游模型',children:<Table<Route> rowKey="id" dataSource={routes} loading={busy} scroll={{x:690}} columns={[
-        {title:'网关模型',dataIndex:'alias'},
+        {title:'网关模型',dataIndex:'alias',render:(alias:string,row)=><Space wrap>
+          {alias}{row.isDefault && <Tag color="blue">默认</Tag>}
+        </Space>},
         {title:'上游模型',dataIndex:'upstreamModel'},
         {title:'上游地址',dataIndex:'baseUrl',ellipsis:true},
         {title:'状态',dataIndex:'enabled',render:(enabled:boolean)=><Tag color={enabled?'green':undefined}>{enabled?'启用':'停用'}</Tag>},
         {title:'操作',render:(_,row)=><Space wrap>
           <Button type="link" onClick={()=>open({kind:'edit',route:row})}>编辑模型</Button>
-          <Button type="link" onClick={()=>open({kind:'rotate',route:row})}>更换上游 Key</Button>
+          {row.enabled && <Button type="link" disabled={saving} onClick={()=>void action(async()=>{
+            await api(path+'/default','PUT',{routeId:row.isDefault?null:row.id})
+          },row.isDefault?'已取消默认模型':'已设为工作空间默认模型')}>{row.isDefault?'取消默认':'设为默认'}</Button>}
           <Button type="link" disabled={saving} onClick={()=>void action(async()=>{
             await api(path+'/routes/'+row.id,'PUT',{enabled:!row.enabled})
           },row.enabled?'模型已停用':'模型已启用')}>{row.enabled?'停用':'启用'}</Button>
@@ -129,25 +154,20 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
         children:<ModelGatewayUsage path={path} api={api} revision={revision} models={routes.map(route=>route.alias)}/>},
     ]}/>
     <Drawer title={dialog?.kind==='route'?'添加模型':dialog?.kind==='edit'?'编辑模型 · '+dialog.route.alias:dialog?.kind==='issue'?'签发网关 Key':
-      dialog?.kind==='useCase'?'编辑用例 · '+dialog.key.label:'更换上游 Key'}
+      dialog?.kind==='useCase'?'编辑用例 · '+dialog.key.label:undefined}
       size="min(560px, 100vw)" open={Boolean(dialog)} destroyOnHidden onClose={()=>{if(!saving){setDialog(undefined);setError('')}}}>
       {error && <Alert type="error" title={error} showIcon />}
       {dialog?.kind==='route' && <Form<RouteFields> layout="vertical" disabled={saving} initialValues={{baseUrl:'https://api.openai.com/v1',...defaultLimits}}
         onFinish={values=>action(async()=>{await api(path+'/routes','POST',values)},'模型已添加')}>
-        <Form.Item name="alias" label="网关模型别名" rules={[{required:true,whitespace:true}]}><Input placeholder="team-chat" maxLength={80}/></Form.Item>
-        <Form.Item name="baseUrl" label="上游 Base URL" rules={[{required:true,whitespace:true}]}
-          extra="支持公网 HTTP / HTTPS 和查询参数。内网地址由部署者授权。"><Input autoComplete="off" maxLength={1000}/></Form.Item>
-        <Form.Item name="upstreamModel" label="上游模型名" rules={[{required:true,whitespace:true}]}><Input maxLength={200}/></Form.Item>
-        <Form.Item name="upstreamKey" label="上游 API Key" extra="没有 Bearer Key 或使用 URL Basic 认证时可留空。">
-          <Input.Password autoComplete="new-password" visibilityToggle={false} maxLength={4096}/>
-        </Form.Item>
+        <UpstreamFields />
         <LimitFields />
         <Button type="primary" htmlType="submit" loading={saving}>保存模型</Button>
       </Form>}
-      {dialog?.kind==='edit' && <Form<ModelLimits> key={dialog.route.id} layout="vertical"
+      {dialog?.kind==='edit' && <Form<RouteFields> key={dialog.route.id} layout="vertical"
         disabled={saving} initialValues={dialog.route} onFinish={values=>action(async()=>{
-          await api(path+'/routes/'+dialog.route.id+'/limits','PATCH',values)
-        },'模型参数已保存')}>
+          await api(path+'/routes/'+dialog.route.id,'PATCH',values)
+        },'模型已保存')}>
+        <UpstreamFields editing />
         <LimitFields />
         <Card size="small" title="已保存的 DSH 压缩策略" style={{marginBottom:16}}>
           <Typography.Paragraph copyable={{text:dshPolicy(workspaceId,dialog.route),tooltips:['复制已保存的 DSH 压缩策略','已复制']}}
@@ -158,7 +178,7 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
           </Typography.Paragraph>
           <Typography.Text type="secondary">压缩策略应用到 DSH 预设后生效。上下文、输出上限和思考强度通过插件的「同步模型」更新。</Typography.Text>
         </Card>
-        <Button type="primary" htmlType="submit" loading={saving}>保存模型参数</Button>
+        <Button type="primary" htmlType="submit" loading={saving}>保存模型</Button>
       </Form>}
       {dialog?.kind==='issue' && <Form<KeyFields> layout="vertical" initialValues={{rpm:30}} disabled={saving}
         onFinish={values=>action(async()=>{const item=await api<{token:string}>(path+'/keys','POST',values);setIssued(item.token)},'网关 Key 已签发')}>
@@ -176,12 +196,6 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
         },'用例已保存')}>
         <Form.Item name="useCase" label="统计用例" extra="修改后从下一次调用起生效。留空时按 Key 名称归类。"><Input maxLength={80}/></Form.Item>
         <Button type="primary" htmlType="submit" loading={saving}>保存用例</Button>
-      </Form>}
-      {dialog?.kind==='rotate' && <Form<{upstreamKey:string}> layout="vertical" disabled={saving} onFinish={values=>action(async()=>{
-        await api(path+'/routes/'+dialog.route.id,'PUT',{...values,enabled:dialog.route.enabled})
-      },'上游 Key 已更换')}>
-        <Form.Item name="upstreamKey" label="新的上游 API Key" rules={[{required:true,whitespace:true}]}><Input.Password autoComplete="new-password" visibilityToggle={false}/></Form.Item>
-        <Button type="primary" htmlType="submit" loading={saving}>确认更换</Button>
       </Form>}
     </Drawer>
     <Modal title="复制网关 Key" open={Boolean(issued)} onCancel={()=>setIssued('')} onOk={()=>setIssued('')} cancelButtonProps={{style:{display:'none'}}}

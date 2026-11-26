@@ -55,6 +55,17 @@ window.__ModuleLoader__.load({
       return { status: 'requested' }
     }
 
+    function skillRepositoryStatus(item) {
+      if (item.installed) return '已安装'
+      if (item.status==='draft') return '待提交扫描'
+      if (item.status==='revoked') return '已撤销'
+      if (item.status==='rejected') return '已驳回'
+      if (item.status==='pending') return {
+        queued:'待扫描',running:'扫描中',passed:'待人工确认',blocked:'已阻断',failed:'扫描失败',
+      }[item.scanStatus] ?? '待扫描'
+      return '已发布'
+    }
+
     function WorkspaceResources({ workspaces, kind }) {
       const [selection, setSelection] = useState('')
       const [result, setResult] = useState()
@@ -81,8 +92,8 @@ window.__ModuleLoader__.load({
       const skills = kind === 'skills'
       const repository = kind === 'plugins'
       const visible = active?.repository === repository ? active : null
-      const items = visible?.data?.[kind]
-      const label = repository ? '插件仓库' : skills ? 'Skill 仓库' : 'MCP 仓库'
+      const items = skills ? [...(visible?.data?.skills ?? []), ...(visible?.data?.skillDrafts ?? [])] : visible?.data?.[kind]
+      const label = repository ? '插件仓库' : skills ? '技能仓库' : 'MCP 仓库'
       return h('section', { className: 'vacp-resource-list', 'aria-label': label },
         h('div', { className: 'vacp-resource-toolbar' },
           h('label', { className: 'vacp-field' },
@@ -104,12 +115,14 @@ window.__ModuleLoader__.load({
               h('li', { key: item.id },
                 h('div', { className: 'vacp-workspace-name' },
                   h('strong', null, item.name),
-                  skills && h('span', { className: 'vacp-role' }, ' · ' + item.version),
+                  skills && h('span', { className: 'vacp-role' }, ' · ' +
+                    (item.source==='clawhub'?'ClawHub':item.source==='skillhub'?'SkillHub':'自有') +
+                    (item.version?' · '+item.version:'')),
                   skills && item.description && h('p', { className: 'vacp-muted' }, item.description)),
                 h('span', { className: 'vacp-role' }, skills
-                  ? item.installed ? '已安装' : '已发布'
+                  ? skillRepositoryStatus(item)
                   : authLabels[item.auth] ?? '已启用'))))
-              : h('p', { className: 'vacp-card vacp-muted' }, skills ? '该空间暂无已审核的 Skill。' : '该空间暂无已启用的 MCP 服务。'))
+              : h('p', { className: 'vacp-card vacp-muted' }, skills ? '该空间的技能仓库为空。' : '该空间暂无已启用的 MCP 服务。'))
     }
 
     function PluginUpdate({ workspaces, address, onAvailable }) {
@@ -185,18 +198,19 @@ window.__ModuleLoader__.load({
           h('p', { role: message.error ? 'alert' : 'status', className: message.error ? 'vacp-notice' : 'vacp-muted' }, message.text))
     }
 
-    function ConversationSharing({ workspaces, navigation, instanceId }) {
+    function ConversationSharing({ workspaces, instanceId }) {
       const [selected, setSelected] = useState('')
+      const [personal, setPersonal] = useState(false)
       const [result, setResult] = useState()
       const [error, setError] = useState('')
       const [pending, setPending] = useState(false)
-      const [revision, setRevision] = useState(0)
       const [copyStatus, setCopyStatus] = useState('')
-      const workspace = workspaces.find(item => item.id === selected) ?? workspaces[0]
-      const id = workspace?.id
-      const url = '/api/vacp-plugin/conversations?workspace=' + encodeURIComponent(id ?? '')
+      const allowed = workspaces.filter(item => item.role !== 'viewer')
+      const workspace = allowed.find(item => item.id === selected) ?? allowed[0]
+      const id = personal || !workspace ? 'default' : workspace.id
+      const isDefault = id === 'default'
+      const url = '/api/vacp-plugin/conversations?workspace=' + encodeURIComponent(id)
       useEffect(() => {
-        if (!id) return
         const abort = new AbortController()
         async function load() {
           try {
@@ -209,18 +223,20 @@ window.__ModuleLoader__.load({
         setError('')
         void load()
         return () => abort.abort()
-      }, [id, revision])
-      async function change(entry) {
+      }, [id])
+      async function changeGrant(method, query) {
         setPending(true)
         setError('')
         try {
-          const data = await request(entry.shared ? 'DELETE' : 'POST', undefined, undefined,
-            url + '&session=' + encodeURIComponent(entry.id))
+          const data = await request(method, undefined, undefined, url + '&' + query)
           setResult({ id, ...data })
         } catch (cause) { setError(cause.message) }
         finally { setPending(false) }
       }
       const current = result?.id === id ? result : null
+      const scopeButton = (caption, detail, active, disabled, activate) => h('button', {
+        type:'button', className:'vacp-chat-scope', 'aria-pressed':active, disabled, onClick:activate,
+      }, h('strong', null, caption), h('span', { className:'vacp-muted' }, detail))
       const instanceView = instanceId && h('div', { className: 'vacp-instance' },
         h('span', { className: 'vacp-muted' }, '实例识别号'),
         h('code', null, instanceId),
@@ -233,22 +249,43 @@ window.__ModuleLoader__.load({
         copyStatus && h('span', { role: 'status', className: 'vacp-muted' }, copyStatus))
       return h('section', { className: 'vacp-resource-list', 'aria-label': 'Chat 授权' },
         instanceView,
-        !id ? h('p', { className: 'vacp-muted' }, '此账号暂时没有可用的工作空间。') : h(Fragment, null,
-        h('p', { className: 'vacp-muted' }, '授权后，可用同一 VACP 账号在所选工作空间的 Chat 中继续对话。'),
-        h('label', { className: 'vacp-field' }, h('span', null, '工作空间'),
-          h('select', { value: id, disabled: pending, onChange: event => setSelected(event.target.value) },
-            workspaces.map(item => h('option', { key: item.id, value: item.id }, item.name)))),
-        h('div', { className: 'vacp-resource-toolbar' },
-          h(Button, { variant: 'outline', disabled: pending, onClick: () => setRevision(value => value + 1) }, '刷新会话'),
-          h(Button, { variant: 'ghost', onClick: () => navigation.startSession() }, '新建 DSH 会话')),
-        error && h('p', { role: 'alert', className: 'vacp-notice' }, error),
-        current?.sessions.length ? h('ul', { className: 'vacp-workspaces' }, current.sessions.map(entry =>
-          h('li', { key: entry.id }, h('div', { className: 'vacp-workspace-name' },
-            h('strong', { title: entry.id }, entry.title),
-            entry.shared && h('p', { className: 'vacp-muted' }, '已授权给当前工作空间')),
-            h(Button, { variant: 'ghost', disabled: !entry.available, onClick: () => navigation.openSession(entry.id) }, '打开原会话'),
-            h(Button, { variant: 'outline', disabled: pending, onClick: () => change(entry) }, entry.shared ? '撤销授权' : '授权给 Chat'))))
-          : h('p', { className: 'vacp-muted' }, current ? '此实例暂无可授权的会话。新建 DSH 会话，选择可用模型并发送一条消息，然后回到这里授权。' : error ? '' : '正在加载会话…')))
+        h('h2', { className:'vacp-chat-heading' }, '授权到 VACP'),
+        h('div', { className:'vacp-chat-scopes', role:'group', 'aria-label':'VACP 授权范围' },
+          scopeButton('工作空间授权', workspace?.name ?? '暂无可用工作空间', !isDefault,
+            pending || !workspace, () => setPersonal(false)),
+          scopeButton('默认授权', '无工作空间 · 仅本人可访问', isDefault, pending, () => setPersonal(true))),
+        !isDefault && allowed.length > 1 && h('div', { className:'vacp-resource-toolbar' },
+          h('label', { className:'vacp-field' }, h('span', null, '工作空间'),
+            h('select', { value:id, disabled:pending, onChange:event=>setSelected(event.target.value) },
+              allowed.map(item => h('option', { key:item.id, value:item.id }, item.name))))),
+        !isDefault && current?.groups?.map(group => h('label', { key:group.id, className:'vacp-chat-creation' },
+          h('span', null,
+            h('strong', null, '共享 DSH 工作区 · ' + group.title),
+            h('span', { className:'vacp-muted' }, group.sharedElsewhere
+              ? '已共享到其他范围，请先在原范围关闭。'
+              : '开启后，网页 Chat 会显示此工作区现有及之后加入的会话。')),
+          h('input', { type:'checkbox', role:'switch', className:'vacp-chat-switch',
+            'aria-label':'共享 DSH 工作区 · ' + group.title,
+            checked:group.shared, disabled:pending || group.sharedElsewhere,
+            onChange:event=>void changeGrant(event.target.checked?'POST':'DELETE','group='+encodeURIComponent(group.id)) }))),
+        isDefault && h('label', { className:'vacp-chat-creation' },
+          h('span', null,
+            h('strong', null, '共享未分组会话'),
+            h('span', { className:'vacp-muted' }, '由同一 VACP 账号在网页 Chat 的「未分组」中访问。')),
+          h('input', { type:'checkbox', role:'switch', className:'vacp-chat-switch', 'aria-label':'共享未分组会话',
+            checked:current?.shareUngrouped ?? false, disabled:pending || !current,
+            onChange:event=>void changeGrant('POST','ungrouped='+(event.target.checked?'1':'0')) })),
+        h('label', { className:'vacp-chat-creation' },
+          h('span', null,
+            h('strong', null, '允许网页 Chat 新建会话'),
+            h('span', { className:'vacp-muted' }, '在'+(isDefault?'默认范围':'「'+workspace.name+'」')+'新建的会话会自动授权。')),
+          h('span', { className:'vacp-chat-switch-group' },
+            h('span', { className:current?.canCreate?'vacp-status':'vacp-muted', 'aria-live':'polite' },
+              current ? (current.canCreate?'已开启':'未开启') : error ? '不可用' : '读取中'),
+            h('input', { type:'checkbox', role:'switch', 'aria-label':'允许网页 Chat 新建会话', className:'vacp-chat-switch',
+              checked:current?.canCreate ?? false, disabled:pending || !current,
+              onChange:event=>void changeGrant('POST','creation='+(event.target.checked?'1':'0')) }))),
+        error && h('p', { role: 'alert', className: 'vacp-notice' }, error))
     }
 
     function WorkspaceModels({ workspaces, navigation, syncing, refresh, updated }) {
@@ -366,14 +403,14 @@ window.__ModuleLoader__.load({
             h(Button, { variant: 'outline', disabled: busy, onClick: () => change('DELETE') }, '退出 VACP')),
           messageView,
           h('nav', { className: 'vacp-resources-nav', 'aria-label': 'VACP 资源' },
-            [['models', '模型'], ['skills', 'Skill 仓库'], ['mcps', 'MCP 仓库'], ['plugins', '插件仓库'],
+            [['models', '模型'], ['skills', '技能仓库'], ['mcps', 'MCP 仓库'], ['plugins', '插件仓库'],
               ['update', updateAvailable ? '版本更新 · 有新版' : '版本更新'],
               ...(state.remoteConversations ? [['conversations', 'Chat 授权']] : [])].map(([id, label]) =>
               h(Button, { key: id, variant: section === id ? 'outline' : 'ghost',
                 'aria-pressed': section === id, onClick: () => setSection(id) }, label))),
           section === 'models' ? h(WorkspaceModels, { workspaces: state.workspaces, navigation,
             syncing: busy, refresh: () => load(), updated: setState })
-            : section === 'conversations' ? h(ConversationSharing, { workspaces: state.workspaces, navigation, instanceId: state.instanceId })
+            : section === 'conversations' ? h(ConversationSharing, { workspaces: state.workspaces, instanceId: state.instanceId })
               : section !== 'update' && h(WorkspaceResources, { workspaces: state.workspaces, kind: section }),
           h('div', { hidden: section !== 'update' },
             h(PluginUpdate, { workspaces: state.workspaces, address: state.account.address, onAvailable: setUpdateAvailable })))
@@ -464,6 +501,40 @@ window.__ModuleLoader__.load({
         .vacp-resource-list { display: grid; gap: 12px; }
         .vacp-instance { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
         .vacp-instance code { overflow-wrap: anywhere; user-select: text; }
+        .vacp-chat-scopes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 10px; }
+        .vacp-chat-scope {
+          display: grid; gap: 4px; text-align: start; padding: 11px 13px; min-width: 0;
+          border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px;
+          background: var(--dsw-alias-bg-layer-1); color: inherit; font: inherit; cursor: pointer;
+        }
+        .vacp-chat-scope[aria-pressed="true"] {
+          border-color: var(--dsw-alias-state-business-primary);
+          background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 8%, var(--dsw-alias-bg-layer-1));
+        }
+        .vacp-chat-scope:disabled { cursor: default; opacity: .62; }
+        .vacp-chat-scope span, .vacp-chat-creation .vacp-muted { font-size: 12px; }
+        .vacp-chat-creation {
+          display: flex; align-items: center; justify-content: space-between; gap: 12px;
+          padding: 12px 13px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px;
+        }
+        .vacp-chat-creation > span:first-child { display: grid; gap: 4px; }
+        .vacp-chat-switch-group { display: flex; align-items: center; gap: 8px; flex: none; }
+        .vacp-chat-switch {
+          appearance: none; display: grid; align-items: center; width: 36px; height: 21px; margin: 0;
+          padding: 2px; border: 1px solid var(--dsw-alias-border-l4); border-radius: 20px;
+          background: var(--dsw-alias-bg-layer-1); box-sizing: border-box; cursor: pointer;
+        }
+        .vacp-chat-switch::before {
+          content: ''; display: block; width: 14px; height: 14px; border-radius: 50%;
+          background: var(--dsw-alias-label-secondary);
+        }
+        .vacp-chat-switch:checked { background: var(--dsw-alias-state-business-primary); }
+        .vacp-chat-switch:checked::before { justify-self: end; background: #fff; }
+        .vacp-chat-switch:disabled { cursor: default; opacity: .6; }
+        .vacp-chat-scope:focus-visible, .vacp-chat-switch:focus-visible {
+          outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px;
+        }
+        .vacp-chat-heading { margin: 0; font-size: 15px; font-weight: 650; }
         .vacp-resource-toolbar { display: flex; align-items: end; gap: 10px; flex-wrap: wrap; }
         .vacp-resource-toolbar label { flex: 1 0 160px; }
         .vacp-resource-toolbar select {

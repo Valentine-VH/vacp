@@ -69,9 +69,11 @@ export class AgentPluginProfilesController {
       SELECT $1,$2,$3,$4,$5,$6
       WHERE EXISTS (SELECT 1 FROM vacp_members WHERE workspace_id=$1 AND user_id=$7 AND role IN ('owner','admin'))
         AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM vacp_gateway_routes WHERE workspace_id=$1 AND id=$3 AND enabled))
-        AND cardinality($4::uuid[])=(SELECT count(*) FROM vacp_skill_installs i
-          JOIN vacp_skill_releases r ON r.id=i.release_id
-          WHERE i.workspace_id=$1 AND r.review_status='approved' AND r.id=ANY($4))
+        AND cardinality($4::uuid[])=(SELECT count(*) FROM (
+          SELECT r.id FROM vacp_skill_installs i JOIN vacp_skill_releases r ON r.id=i.release_id
+          WHERE i.workspace_id=$1 AND r.review_status='approved' AND r.id=ANY($4)
+          ORDER BY r.id FOR SHARE OF r
+        ) eligible_skills)
         AND cardinality($5::uuid[])=(SELECT count(*) FROM vacp_mcp_servers WHERE workspace_id=$1 AND enabled AND id=ANY($5))
       ON CONFLICT(workspace_id,plugin) DO UPDATE SET route_id=excluded.route_id,skill_ids=excluded.skill_ids,
         mcp_ids=excluded.mcp_ids,rpm=excluded.rpm

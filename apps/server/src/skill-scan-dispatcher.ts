@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { pool } from './database.js'
+import { activateSkillInstallation } from './skill-installation.js'
 
 const root = process.env.VACP_SCAN_EXCHANGE ?? fileURLToPath(new URL('../../../.skill-scanner-exchange/', import.meta.url))
 const inbox = join(root, 'inbox')
@@ -33,6 +34,37 @@ function parseResult(value: unknown, digest: string): Result {
   return { digest, engine, status, findings }
 }
 
+async function settleScan(job:Job,result:Result) {
+  const autoApprove=result.status==='passed' && result.findings.every(finding=>['LOW','INFO'].includes(finding.severity))
+  const db=await pool.connect()
+  try {
+    await db.query('BEGIN')
+    const {rows:[release]}=await db.query<{
+      skill_id:string;workspace_id:string;install_requested:boolean;review_mode:string;review_status:string;digest:string
+    }>(`
+      SELECT r.skill_id,s.workspace_id,r.install_requested,r.review_mode,r.review_status,
+        CASE WHEN r.digest=encode(sha256(convert_to(r.content,'UTF8')),'hex') THEN r.digest END AS digest
+      FROM vacp_skill_releases r JOIN vacp_skills s ON s.id=r.skill_id
+      WHERE r.id=$1 FOR UPDATE OF r
+    `,[job.release_id])
+    const saved=await db.query(`
+      UPDATE vacp_skill_scan_jobs SET status=$3,report=$4,error=$5,finished_at=now()
+      WHERE release_id=$1 AND generation=$2 AND status='running' AND lease_until>=now()
+    `,[job.release_id,job.generation,result.status,JSON.stringify(result),result.error??null])
+    if (saved.rowCount && autoApprove && release?.review_mode==='auto' &&
+      release.review_status==='pending' && release.digest===job.digest) {
+      await db.query("UPDATE vacp_skill_releases SET review_status='approved',checked_at=now() WHERE id=$1",[job.release_id])
+      await db.query(`INSERT INTO vacp_skill_review_events(id,release_id,actor_id,action,reason)
+        VALUES($1,$2,NULL,'approved','Cisco 扫描通过，未发现中危或更高风险，按自动审核策略批准。')`,[randomUUID(),job.release_id])
+      if (release.install_requested) await activateSkillInstallation(db,release.workspace_id,release.skill_id,job.release_id)
+    }
+    await db.query('COMMIT')
+  } catch (error) {
+    await db.query('ROLLBACK')
+    throw error
+  } finally {db.release()}
+}
+
 async function tick() {
   const { rows: expired } = await pool.query<Job>(`
     UPDATE vacp_skill_scan_jobs
@@ -61,9 +93,7 @@ async function tick() {
       if (error instanceof Error && 'code' in error && error.code === 'ENOENT') continue
       result = { status:'failed',digest:job.digest,engine,findings:[],error:'invalid_report' }
     }
-    await pool.query(`UPDATE vacp_skill_scan_jobs SET status=$3,report=$4,error=$5,finished_at=now()
-      WHERE release_id=$1 AND generation=$2 AND status='running' AND lease_until >= now()`,
-      [job.release_id,job.generation,result.status,JSON.stringify(result),result.error ?? null])
+    await settleScan(job,result)
     await rm(join(inbox, filename), { force:true })
     await rm(report, { force:true })
   }

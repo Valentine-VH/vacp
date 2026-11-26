@@ -42,6 +42,30 @@
 
 .vacp-chat-hint {
   font-size: 12px;
+  align-self: flex-end;
+}
+
+.vacp-chat-end-tools {
+  margin-inline-start: auto;
+}
+
+.vacp-chat-composer {
+  position: relative;
+  min-width: 0;
+}
+
+.vacp-chat-file-drop {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--ant-color-primary, #5955c9);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ant-color-primary-bg, #edf0ff) 94%, transparent);
+  color: var(--ant-color-primary-text, #4338ca);
+  font-weight: 600;
+  pointer-events: none;
 }
 
 .vacp-chat-layout {
@@ -60,7 +84,6 @@
 }
 
 .vacp-chat-list-heading {
-  display: block;
   padding: 4px 8px 8px;
 }
 

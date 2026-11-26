@@ -35,7 +35,7 @@ const sections = [
 const pages = sections.flatMap(item => item.children ?? [item])
 const sectionDescriptions: Record<string,string> = {
   workspace: '管理空间设置、成员和角色权限。',
-  chat: '继续已授权的 DSH 会话，发送消息和附件。',
+  chat: '按授权范围新建或继续 DSH 会话。',
   agent: '查看已登录的 Agent 客户端和设备。',
   'plugin-market': '查看 DeepSeek Harness 和 OpenCode 的插件版本、安装包和安装指南。',
   'agent-teams': '在当前工作空间组织成员与 Agent，开展群聊和私聊。',
@@ -205,8 +205,7 @@ export default function App() {
     {showNavigation && <nav className="console-navigation" aria-label="工作空间导航">
       <span className="console-brand"><span className="console-mark" aria-hidden="true" />VACP</span>
       <Menu mode="inline" theme="dark" inlineIndent={16} selectedKeys={[activeSection]} openKeys={openMenus} onOpenChange={setOpenMenus}
-        items={[...sections.filter(item => (item.key !== 'models' || can('members:manage')) &&
-          (item.key !== 'chat' || (workspace && workspace.role !== 'viewer'))),
+        items={[...sections.filter(item => item.key !== 'models' || can('members:manage')),
           ...(isSuper ? [{key:'system',label:'系统',children:[...systemSections]}] : [])]}
         onClick={({ key }) => { setSection(key); setNotice(''); setError(''); window.location.hash = key }} />
       <small className="console-version" aria-label={`VACP 版本 ${version}`}>v{version}</small>
@@ -254,8 +253,11 @@ export default function App() {
             <h1 id="console-page-title">{pages.find(item => item.key === activeSection)?.label}</h1>
             <p>{sectionDescriptions[activeSection]}</p>
           </section>}
-          {!workspace && !systemPage && !busy && <Card><Empty description="你还没有工作空间">
-            <Button type="primary" onClick={() => { setError(''); setCreating(true) }}>创建第一个工作空间</Button>
+          {!workspace && !systemPage && !busy && activeSection !== 'chat' && <Card><Empty description="你还没有工作空间">
+            <Space>
+              <Button type="primary" onClick={() => { setError(''); setCreating(true) }}>创建第一个工作空间</Button>
+              <Button href="#chat">打开 Chat</Button>
+            </Space>
           </Empty></Card>}
           {workspace && activeSection === 'workspace' && <Card title={workspace.name} extra={<Space wrap>
             <Tag>{roleLabel(workspace.role)}</Tag>
@@ -318,14 +320,12 @@ export default function App() {
               <AgentPluginLogins key={workspace.id} workspaceId={workspace.id} api={api} />
             </Card>
           </Space>}
-          {workspace && activeSection === 'chat' && (workspace.role !== 'viewer'
-            ? <Suspense fallback={<Card><Spin aria-label="加载 Chat" /></Card>}>
-              <DshConversations key={workspace.id} workspaceId={workspace.id} api={api} />
-            </Suspense>
-            : <Alert type="warning" title="当前工作空间角色为只读" showIcon />)}
+          {activeSection === 'chat' && <Suspense fallback={<Card><Spin aria-label="加载 Chat" /></Card>}>
+            <DshConversations api={api} />
+          </Suspense>}
           {workspace && activeSection === 'plugin-market' && <PluginMarketplace key={workspace.id} workspaceId={workspace.id} writable={can('members:manage')} api={api} />}
           {workspace && activeSection === 'agent-teams' && <AgentTeams key={workspace.id} workspaceId={workspace.id}
-            userId={user.id} writable={workspace.role!=='viewer'} api={api} />}
+            userId={user.id} userEmail={user.email} writable={workspace.role!=='viewer'} canManage={can('members:manage')} api={api} />}
           {workspace && activeSection === 'mcp' && <McpServices key={workspace.id} workspaceId={workspace.id} writable={can('members:manage')} api={api} />}
           {workspace && activeSection === 'models' && (can('members:manage')
             ? <ModelGateway key={workspace.id} workspaceId={workspace.id} api={api} />

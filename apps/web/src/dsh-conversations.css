@@ -6,3 +6,226 @@
 .dsh-conversation-status {
   padding-inline: 2px;
 }
+
+.dsh-model-menu-trigger {
+  max-width: min(290px, 75vw);
+}
+
+.dsh-model-menu-trigger > span:first-child,
+.dsh-model-menu-label > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-session-telemetry {
+  padding-inline: 4px;
+  color: var(--ant-color-text-secondary, #6b7280);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dsh-session-telemetry > span > .anticon {
+  margin-inline-end: 5px;
+}
+
+.dsh-trajectory-map {
+  overflow: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.dsh-trajectory-axis {
+  display: grid;
+  grid-template-rows: 22px repeat(4, 24px);
+  width: max-content;
+  min-width: 100%;
+}
+
+.dsh-trajectory-map [data-lane='input'], .dsh-trajectory-records [data-lane='input'] { --lane: #0f766e; }
+.dsh-trajectory-map [data-lane='model'], .dsh-trajectory-records [data-lane='model'] { --lane: #6d28d9; }
+.dsh-trajectory-map [data-lane='tool'], .dsh-trajectory-records [data-lane='tool'] { --lane: #b45309; }
+.dsh-trajectory-map [data-lane='context'], .dsh-trajectory-records [data-lane='context'] { --lane: #1d4ed8; }
+
+.dsh-trajectory-lane {
+  grid-column: 1;
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline: 8px;
+  background: #f8fafc;
+  font-size: 12px;
+}
+
+.dsh-trajectory-lane-head, .dsh-trajectory-turn {
+  color: #526076;
+  font-size: 11px;
+}
+
+.dsh-trajectory-lane i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--lane);
+}
+
+.dsh-trajectory-slot {
+  display: grid;
+  grid-template-rows: 22px repeat(4, 24px);
+  justify-items: center;
+}
+
+.dsh-trajectory-slot[data-boundary] {
+  border-inline-start: 1px solid #dbe3ef;
+}
+
+.dsh-trajectory-turn {
+  grid-row: 1;
+  align-self: center;
+}
+
+.dsh-trajectory-marker {
+  width: 16px;
+  height: 14px;
+  align-self: center;
+  padding: 0;
+  border: 2px solid var(--lane);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--lane) 27%, white);
+  cursor: pointer;
+}
+
+.dsh-trajectory-marker[data-failed] {
+  border-color: #dc2626;
+}
+
+.dsh-trajectory-marker[aria-pressed='true'] {
+  background: var(--lane);
+}
+
+.dsh-time-axis {
+  min-width: 100%;
+}
+
+.dsh-time-line {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+}
+
+.dsh-time-track {
+  position: relative;
+  border-inline-start: 1px solid #e2e8f0;
+  border-bottom: 1px solid #edf2f7;
+}
+
+.dsh-trajectory-scale { font-size: 12px; }
+
+.dsh-time-ticks {
+  height: 25px;
+  font-size: 11px;
+  color: #526076;
+  font-variant-numeric: tabular-nums;
+}
+
+.dsh-time-ticks > span {
+  position: absolute;
+  top: 4px;
+  box-sizing: border-box;
+  padding-inline-start: 3px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dsh-time-marker {
+  position: absolute;
+  min-width: 2px;
+  height: 12px;
+  border-width: 1px;
+  border-radius: 3px;
+}
+
+.dsh-time-boundary {
+  position: absolute;
+  inset-block: 0;
+  border-inline-start: 1px dashed #dbe3ef;
+  pointer-events: none;
+}
+
+.dsh-time-marker[data-point] {
+  width: 8px;
+  border-radius: 50%;
+}
+
+.dsh-trajectory-records {
+  margin: 0;
+  padding: 0;
+  max-height: max(160px, calc(100dvh - 300px));
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+}
+
+.dsh-trajectory-records li + li {
+  border-top: 1px solid #edf2f7;
+}
+
+.dsh-trajectory-records button {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.dsh-trajectory-records button:hover, .dsh-trajectory-records li[data-selected] {
+  background: #eff6ff;
+}
+
+.dsh-trajectory-clock {
+  color: #536276;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dsh-trajectory-row-name {
+  color: var(--lane);
+  font-weight: 600;
+}
+
+.dsh-trajectory-preview {
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dsh-model-menu-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-width: 145px;
+}
+
+.dsh-model-menu-label > span:first-child {
+  flex-shrink: 0;
+}
+
+.dsh-model-menu-label > span:last-child {
+  max-width: min(200px, 46vw);
+  color: var(--ant-color-text-secondary, #6b7280);
+}

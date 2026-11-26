@@ -24,13 +24,19 @@ pnpm run start:desktop
 
 ### 开启 DSH 续聊
 
-在开发版安装 VACP DSH 插件，在启动开发版的同一窗口设置 `$env:VACP_DSH_REMOTE_CONVERSATIONS = '1'`。登录 VACP 后，从 **VACP → Chat 授权** 选择工作空间，并授权一个已发送消息、未归档的普通会话。页面显示可复制的实例识别号，可与 Web「已登录设备」核对。在同一 VACP 账号的 Web **Chat** 菜单中，先选 Agent 客户端，再从左侧选择该客户端的已授权会话。支持附件的客户端可接收每条最多 3 个、合计不超过 256 KiB 的普通文件。文件保存在原 DSH 会话的宿主存储，Web 消息显示文件卡片。撤销授权后，Web 中对应会话的访问结束。
+在开发版安装 VACP DSH 插件，在启动开发版的同一窗口设置 `$env:VACP_DSH_REMOTE_CONVERSATIONS = '1'`。登录 VACP 后，从 **VACP → Chat 授权** 选择 VACP 工作空间，打开对应 DSH 工作区的共享开关。页面显示可复制的实例识别号，可与 Web「已登录设备」核对。在同一 VACP 账号的 Web **Chat** 菜单中，先选 Agent 客户端和工作空间，再从左侧选择该客户端的已授权会话。支持附件的客户端可接收每条最多 3 个、合计不超过 256 KiB 的普通文件。文件保存在原 DSH 会话的宿主存储，Web 消息显示文件卡片。撤销授权后，Web 中对应会话的访问结束。
 
 工作空间所有者和管理员可在 **VACP → 模型 → 添加网关模型** 配置该空间的上游地址、模型别名和 Key。保存后，DSH 模型选择器会在 `VACP · 工作空间名称` 分组中显示该模型，调用使用 VACP 的工作空间凭据和 `/v1/chat/completions`。VACP 管理员可在 Web 的模型网关停用模型或更换上游 Key。
 
 在 Web 的 **模型网关 → 编辑模型** 保存上下文窗口、最大输出、DSH 压缩预留和上游支持的思考强度。DSH 插件 `0.4.7` 通过 **VACP → 模型 → 同步模型** 更新上下文窗口、最大输出及可选的思考档位。思考强度用于支持 OpenAI Chat Completions `reasoning_effort` 的上游，关闭对应 `none`。复制编辑页的已保存压缩策略，将条目合并到开发版对应 Agent 预设中 `compaction-basic` 插件的 `config.modelPolicies`，随后重新加载开发版会话。保留预设中的其他插件和现有模型策略。
 
 插件通过 `/api/v1/dsh-connector/ws` 主动连接 VACP。部署时反向代理需要对此路径转发 WebSocket Upgrade，并对会话的 SSE 路径关闭代理缓冲。续聊转发用户和助手文本，最近消息和生成中的文本来自原 DSH 会话。浏览器断线后重新加载该会话的快照。服务端持久化消息请求 ID 和投递状态。连接中断且未收到回执时显示投递结果未知，重连不会自动重发。
+
+调试 Team 时，给独立开发版 DSH 进程同时设置 `VACP_DSH_REMOTE_CONVERSATIONS=1` 和 `VACP_DSH_TEAM=1`。插件按 DSH profile 保存实例号，登录后向可用工作空间登记。Team 在 `vacp-team/<workspaceId>/<roomId>/<agentId>` 下按房间和 Agent 复用独立会话。登录账号可点名执行。群成员可查看增量回复及下载本房间附件。Team 和 Chat 共用系统附件限制。
+
+在 DSH 的「VACP → Chat 授权」选择 VACP 工作空间作为授权目标，开启要共享的 DSH 工作区。也可在「默认授权」开启「共享未分组会话」，仅登录该设备的同一 VACP 账号可访问。网页 Chat 先选 Agent 客户端，再选已共享的 DSH 工作区或「未分组」。会话按最近活动排序，先显示五条，每次「加载更多」再显示五条。
+
+工作区共享覆盖该区现有及之后新增的可用会话。关闭共享开关会撤销该 DSH 工作区的会话授权。网页新建会话是单独的开关，开启后会话创建在选中的 DSH 工作区，关闭后停止后续新建。已有未分组会话授权继续生效。
 
 清理时退出开发版并确认其 Host 已停止，再删除对应的测试目录。`pnpm run clean` 用于清构建产物，完整清理还需处理开发版的 Harness 和 Electron 数据目录。pnpm 和 Electron 的共享下载缓存可以保留。
 

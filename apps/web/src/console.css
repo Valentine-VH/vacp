@@ -130,6 +130,17 @@ body { margin: 0; background: #f4f6fb; }
 .skill-metric-arrow { position: absolute; top: 13px; right: 16px; color: #5465b9; }
 .skill-panel { min-width: 0; box-shadow: 0 4px 18px #20396b09; }
 .skill-panel .ant-alert { margin-bottom: 10px; }
+.skill-repository-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.skill-repository-name { display: grid; gap: 3px; min-width: 0; }
+.skill-repository-name > .ant-typography { display: block; min-width: 0; }
+.skill-repository-name > .ant-typography-secondary { font-size: 12px; }
 .skill-document {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

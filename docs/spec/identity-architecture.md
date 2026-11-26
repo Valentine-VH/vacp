@@ -1,25 +1,25 @@
 # VACP 技术选型与身份体系设计
 
-移动端固定采用 uni-app + Vue 3 + TypeScript。Web 采用 React + Vite + TypeScript，服务端首选 NestJS + Fastify，持久化首选 PostgreSQL + Drizzle。正式代码采用 pnpm workspace 和严格 TypeScript。先从单进程 API 和单数据库起步。
+桌面与移动 Web 共用 React + Vite + TypeScript。Android 在同一 monorepo 的 `apps/android` 中用 Capacitor 打包并扩展原生能力。服务端首选 NestJS + Fastify，持久化首选 PostgreSQL + Drizzle。正式代码采用 pnpm workspace 和严格 TypeScript。先从单进程 API 和单数据库起步。
 
 | 决策 | 备选 | 取舍 |
 |---|---|---|
-| React + Vite 管理端 | Vue 3 + Vite | 优先考虑 React 的管理台和 Agent 对话组件生态。Web 与 uni-app 共享 API 契约和权限语义。 |
+| React + Vite Web，Capacitor Android | 桌面 React 与独立 uni-app 客户端 | 复用 React 的管理台与对话能力。移动 Web 和 Android 共用页面逻辑、API 契约及权限语义。 |
 | NestJS + Fastify | 直接使用 Fastify | Nest 的模块、Guard 和统一注入有利于身份与任务模块统一鉴权。原生 Fastify 更容易做短链路验证，如 PoC 所示。 |
 | PostgreSQL + Drizzle | SQLite | PostgreSQL 用于正式服务的并发写入、事务与迁移。SQLite 用于本机 PoC，简化启动。 |
 | 同源部署 | Web 和 API 独立发布 | 开发由 Vite 代理 API。部署可由同一入口提供 Web 静态产物和 API，移动端通过 HTTPS 使用相同 API。 |
 
-参考 [NestJS HTTP Adapter](https://docs.nestjs.com/http/performance) 与 [uni-app 跨端原理](https://uniapp.dcloud.net.cn/frame.html)。AI 辅助效率属于工程判断，PoC 没有测量 React 与 Vue 的开发速度。
+参考 [NestJS HTTP Adapter](https://docs.nestjs.com/http/performance) 和 [移动 Web 与 Android 首版](mobile-web-and-android.md)。AI 辅助效率属于工程判断，PoC 没有测量 React 与 Vue 的开发速度。
 
 ## Web 样式与对话
 
-后台使用 Ant Design，统一表格、表单、确认弹窗、角色标签及主题变量。移动端继续使用 uni-app。
+后台使用 Ant Design，统一表格、表单、确认弹窗、角色标签及主题变量。移动 Web 与 Android 使用共享的 React 移动布局，首版提供登录、Chat、Team、Agent。
 
 对话使用 Ant Design X。会话列表采用 Conversations，输入采用 Sender，正文采用 Bubble。工具调用、审批和产物事件放入执行过程，运行时明确提供的思考摘要单独显示。VACP 的 SSE 适配层将任务事件转成 UI 数据，对话与任务协议仍由 VACP 定义。对话组件随对话功能接入。
 
 ## Node.js 与中间件
 
-正式 Server 和 Web 使用 Node.js 26 LTS，项目根目录的 `.nvmrc` 固定为 26.13.1。开发、CI 与 Docker 使用相同版本。Windows 的 nvm-windows 切换可能影响其他项目，开发时可通过 Node 26 的独立安装目录为当前终端设置 PATH。uni-app 先验证 H5 和目标小程序构建，再确定是否需要单独的构建版本。现有 PoC 的验证基线为 Node 24。
+正式 Server 和 Web 使用 Node.js 26 LTS，项目根目录的 `.nvmrc` 固定为 26.13.1。开发、CI 与 Docker 使用相同版本。Windows 的 nvm-windows 切换可能影响其他项目，开发时可通过 Node 26 的独立安装目录为当前终端设置 PATH。Android 构建消费同一版本的 Web 产物，并使用单独的 Android 工具链。身份 PoC 的验证基线为 Node 24。
 
 首版部署只依赖 PostgreSQL。用户会话、任务状态和事件持久化在 PostgreSQL。任务创建与 Outbox 记录在同一事务写入，由单实例调度器派发，Connector 用 ACK 确认接收。首版无需 Redis。独立 Worker 扩缩容、延迟与优先级调度或实测数据库轮询成为瓶颈时，再评估 Redis + BullMQ。引入队列后，PostgreSQL 仍是任务状态的权威来源。
 
@@ -53,14 +53,14 @@
 
 首版角色固定。创建工作空间与建立 Owner 成员关系在同一事务中完成。转移所有权应锁定空间记录并原子更新角色，保证始终有一个 Owner。管理成员时同时检查操作者和目标角色，防止 Admin 修改 Owner 或给自己升级。未登录返回 401，无成员关系返回 404，已有成员但缺少操作权限返回 403。
 
-Web 正式版使用同源 HttpOnly 会话 Cookie 和写操作 CSRF 防护。uni-app 采用短期访问凭据和平台适配的续期方式。两端共享请求类型、Schema 和错误结构，各自适配网络、会话存储和实时事件。插件走独立节点身份。正式版需要覆盖禁用用户、会话撤销、角色变更立即生效和审计。旧启动稿中的 Tenant 层级和 Vue Web 建议，在本设计覆盖范围内以本方案为准。
+桌面和移动 Web 使用同源 HttpOnly 会话 Cookie 和写操作 CSRF 防护。Android 使用独立的可撤销用户会话，由原生侧保管访问和续期凭据。两端共享请求类型、Schema 和错误结构。API 与 SSE 使用 HTTPS，实时 WebSocket 使用 WSS。插件走独立节点身份。正式版需要覆盖禁用用户、会话撤销、角色变更立即生效和审计。旧启动稿中的 Tenant 层级和 Vue Web 建议，在本设计覆盖范围内以本方案为准。
 
 ## 角色配置与菜单
 
 首版采用工作空间级 RBAC。代码维护稳定的权限键和内置角色的权限映射。管理员可在授权范围内为成员分配角色。角色配置页可以展示只读权限矩阵，便于了解授权结果。
 
 - 服务端根据当前用户、目标工作空间及操作权限判定访问。涉及本人资源的操作还需校验资源归属。
-- Web 及 uni-app 各自声明菜单、路由与所需权限。切换工作空间时更新有效权限，菜单与按钮据此显示，直接访问页面同样检查权限。API 始终独立鉴权。
+- 桌面和移动条目共享路由权限定义，界面按设备布局和首版范围展示入口。切换工作空间时更新有效权限，菜单与按钮据此显示，直接访问页面同样检查权限。API 始终独立鉴权。
 - 例如「成员」菜单对应 `members:read`，成员角色变更对应 `members:manage`，服务端另行检查操作者能管理哪些目标角色。具体权限键随对应 API 一起落地。
 - 用户与成员关系存入数据库，内置角色定义随代码发布。初版采用固定菜单与固定角色映射。多个工作空间确有不同授权需求时，再支持管理员从权限目录组合自定义角色，并记录变更审计。菜单仍按有效权限显示。
 
@@ -80,4 +80,4 @@ pnpm build
 
 用两个终端分别执行 `pnpm api` 和 `pnpm dev`，然后访问 [Web PoC](http://127.0.0.1:5173)。点击创建并登录演示账号，可查看不同角色的两个空间，并对有权限的空间改名。API 测试还验证了错误密码、匿名请求、只读写入拒绝、跨空间访问拒绝。API 绑定本机 3310，使用 SQLite 和一小时 Bearer 会话，演示重开后可创建新账号。演示账号入口仅适用于本地。
 
-现有 PoC 使用 React 验证 Web 到 API 的最小权限切片。正式 Web 使用 React 和 Ant Design。仍需验证 uni-app H5/小程序连接、NestJS Guard、PostgreSQL 迁移、成员增删及所有权转移。
+现有 PoC 使用 React 验证 Web 到 API 的最小权限切片。正式 Web 使用 React 和 Ant Design。仍需验证移动 Web、Android 会话及跨端权限一致性、NestJS Guard、PostgreSQL 迁移、成员增删及所有权转移。

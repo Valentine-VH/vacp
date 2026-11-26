@@ -3,9 +3,34 @@
 .agent-teams-sidebar .ant-btn { justify-content:space-between; }
 .agent-teams-room-name { min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .agent-teams-roster { display:flex; margin-bottom:12px; }
-.agent-teams-messages { max-height:420px; min-height:130px; overflow:auto; margin-bottom:12px; }
-.agent-teams-message { background:#f5f7fc; border-radius:10px; margin-bottom:8px; padding:10px 12px; overflow-wrap:anywhere; }
-.agent-teams-message time { margin-inline-start:8px; color:#53617a; font-size:12px; }
-.agent-teams-message p { margin:5px 0 0; white-space:pre-wrap; }
-.agent-teams-reply { margin-top:10px; padding-inline-start:10px; border-inline-start:2px solid #7776d8; }
+.agent-teams-room-group { display:grid; grid-template-columns:minmax(0,1fr) minmax(148px,190px); gap:18px; }
+.agent-teams-conversation { min-width:0; }
+.agent-teams-members { min-width:0; padding-inline-start:14px; border-inline-start:1px solid #e7ebf4; }
+.agent-teams-members-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; }
+.agent-teams-members h3 { margin:0; font-size:14px; font-weight:600; }
+.agent-teams-members h3 span { margin-inline-start:5px; color:#53617a; font-weight:400; }
+.agent-teams-members ul { list-style:none; margin:0; padding:0; max-height:420px; overflow:auto; }
+.agent-teams-member {
+  display:flex; align-items:center; gap:8px; box-sizing:border-box; width:100%; padding:6px;
+  border:0; border-radius:8px; background:transparent; text-align:start; font:inherit; color:inherit;
+}
+button.agent-teams-member { cursor:pointer; }
+button.agent-teams-member:hover, button.agent-teams-member[aria-expanded="true"] { background:#f0f2fc; }
+button.agent-teams-member:focus-visible { outline:2px solid #5955c9; outline-offset:-2px; }
+.agent-teams-member-avatar {
+  display:grid; place-items:center; flex:none; width:28px; height:28px; border-radius:8px;
+  background:#eaf0f8; color:#364e71; font-size:12px; font-weight:600;
+}
+.agent-teams-member-avatar.is-agent { background:#eeebfb; color:#5042a3; }
+.agent-teams-member-identity { display:grid; min-width:0; }
+.agent-teams-member-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.agent-teams-member-details { color:#53617a; font-size:11px; }
+.agent-teams-member-menu { margin-inline-start:auto; color:#53617a; }
+.agent-teams-conversation .vacp-chat-transcript { margin-bottom:12px; }
+.agent-teams-quote { margin:6px 0; padding:4px 8px; border-inline-start:2px solid #979fbc; color:#53617a; overflow-wrap:anywhere; }
 @media (max-width:760px) { .agent-teams { grid-template-columns:minmax(0,1fr); } }
+@media (max-width:1020px) {
+  .agent-teams-room-group { grid-template-columns:minmax(0,1fr); gap:12px; }
+  .agent-teams-members { order:-1; padding:0 0 8px; border:0; border-block-end:1px solid #e7ebf4; }
+  .agent-teams-members ul { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); max-height:144px; }
+}

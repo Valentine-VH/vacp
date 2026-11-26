@@ -218,28 +218,37 @@ export class AgentPluginAccountController {
         WHERE m.workspace_id=$2 AND m.role<>'viewer' AND NOT EXISTS (
           SELECT 1 FROM vacp_plugin_workspace_revocations WHERE account_id=a.id AND workspace_id=m.workspace_id
         )
-      ), releases AS (
-        SELECT r.id FROM eligible e JOIN vacp_skills s ON s.workspace_id=e.workspace_id
-        JOIN vacp_skill_releases r ON r.skill_id=s.id
-        UNION
-        SELECT i.release_id FROM eligible e JOIN vacp_skill_installs i ON i.workspace_id=e.workspace_id
       ), skills AS (
-        SELECT r.id,r.name,r.version,r.description,
+        SELECT r.id,r.name,r.version,r.description,r.origin->>'kind' AS source,
           (i.release_id IS NOT NULL) AS installed,r.published_at
-        FROM eligible e CROSS JOIN releases visible
-        JOIN vacp_skill_releases r ON r.id=visible.id AND r.review_status='approved'
+        FROM eligible e CROSS JOIN vacp_skill_releases r
         LEFT JOIN vacp_skill_installs i ON i.workspace_id=e.workspace_id AND i.release_id=r.id
+        WHERE r.review_status='approved'
+      ), drafts AS (
+        SELECT s.id,s.name,s.description,s.origin->>'kind' AS source,
+          CASE WHEN latest.status='approved' THEN NULL ELSE latest.version END AS version,
+          CASE WHEN latest.status='approved' THEN 'draft' ELSE COALESCE(latest.status,'draft') END AS status,
+          CASE WHEN latest.status<>'approved' THEN latest.scan_status END AS "scanStatus"
+        FROM eligible e JOIN vacp_skills s ON s.workspace_id=e.workspace_id
+        LEFT JOIN LATERAL (
+          SELECT r.version,r.review_status AS status,r.digest,j.status AS scan_status FROM vacp_skill_releases r
+          LEFT JOIN vacp_skill_scan_jobs j ON j.release_id=r.id
+          WHERE r.skill_id=s.id ORDER BY r.published_at DESC,r.id DESC LIMIT 1
+        ) latest ON true
+        WHERE latest.status IS DISTINCT FROM 'approved' OR latest.digest IS DISTINCT FROM
+          encode(sha256(convert_to(s.content,'UTF8')),'hex')
       ), mcps AS (
         SELECT m.id,m.name,m.auth FROM eligible e
         JOIN vacp_mcp_servers m ON m.workspace_id=e.workspace_id AND m.enabled
       )
       SELECT EXISTS(SELECT 1 FROM account) AS valid, EXISTS(SELECT 1 FROM eligible) AS allowed,
         COALESCE((SELECT jsonb_agg(to_jsonb(s)-'published_at' ORDER BY s.name,s.published_at DESC,s.id) FROM skills s),'[]') AS skills,
+        COALESCE((SELECT jsonb_agg(d ORDER BY d.name,d.id) FROM drafts d),'[]') AS "skillDrafts",
         COALESCE((SELECT jsonb_agg(to_jsonb(m) ORDER BY m.name,m.id) FROM mcps m),'[]') AS mcps
     `,[hash,workspace])
     if (!result.valid) throw new UnauthorizedException()
     if (!result.allowed) throw new NotFoundException('工作空间不可用')
-    return {skills:result.skills,mcps:result.mcps}
+    return {skills:result.skills,skillDrafts:result.skillDrafts,mcps:result.mcps}
   }
 
   @Post('workspaces/:id/session')

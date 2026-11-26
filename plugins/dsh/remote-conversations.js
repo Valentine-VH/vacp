@@ -1,10 +1,18 @@
 import { createHash } from 'node:crypto'
+import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createVacpClient } from './account-client.js'
+import { runTeamPrompt, teamSessionPrefix } from './team-run.js'
+import { sessionStats, traceEvent } from './session-telemetry.js'
 
 const route = '/api/vacp-plugin/conversations'
 const workspaceId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const nativeId = /^[a-z0-9_-]{1,160}$/i
-const grantLimit = 20
+const defaultScope = 'default'
+const ungrouped = 'ungrouped'
+const chatSessionPrefix = 'session-vacp-chat-'
+const grantLimit = 200
 const textLimit = 8000
 const fileLimit = 256 * 1024
 
@@ -34,14 +42,38 @@ function message(record) {
 }
 
 function availableSessions(items) {
-  return items.filter(item => !item.origin && !item.blank && item.formatStatus !== 'migration-required' && nativeId.test(item.sessionId))
+  return items.filter(item => !item.origin && item.formatStatus !== 'migration-required' &&
+    nativeId.test(item.sessionId) && !item.sessionId.startsWith(teamSessionPrefix))
     .map(item => ({
       id: item.sessionId,
-      title: typeof item.projections?.values?.title === 'string' ? item.projections.values.title.slice(0, 160) : item.sessionId,
+      title: typeof item.projections?.values?.title === 'string' ? item.projections.values.title.slice(0, 160)
+        : item.sessionId.startsWith(chatSessionPrefix) ? '新会话' : item.sessionId,
+      updatedAt: item.updatedAt,
     }))
 }
 
-function connect(controller, fileUploads, account, id, shares, isAvailable, instance) {
+async function sessionFiles(fileUploads,sessionId,files,signal,valid) {
+  if (files.length>3) throw new Error('too many files')
+  let total=0
+  const content=[]
+  for (const file of files) {
+    signal.throwIfAborted()
+    if (!valid()) throw new Error('session unavailable')
+    if (typeof file?.name!=='string' || typeof file.data!=='string' || file.name.length>160 ||
+      file.data.length>4*Math.ceil(fileLimit/3)) throw new Error('invalid file')
+    const bytes=Buffer.from(file.data,'base64')
+    total+=bytes.length
+    if (!bytes.length || total>fileLimit || bytes.toString('base64')!==file.data) throw new Error('invalid file')
+    const {receiptId}=await fileUploads.uploadStream({
+      sessionId,name:file.name,signal,data:(async function*(){yield bytes})(),
+    })
+    content.push({type:'file',receiptId})
+  }
+  if (!valid()) throw new Error('session unavailable')
+  return content
+}
+
+function connect(controller, fileUploads, account, id, shares, isAvailable, instance, teamDirectory, canCreate, createSession, listGroups, prepareSessionModel, getPermissions) {
   const url = new URL('/api/v1/dsh-connector/ws', account.address)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   let socket
@@ -50,8 +82,12 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
   let attempts = 0
   let disposed = false
   let online = false
+  let teamRun
+  let supportsPages = false
+  let lastCatalogue
+  let publishing = Promise.resolve()
   const watches = new Map()
-  const allowed = session => shares.has(session) && isAvailable(session)
+  const allowed = session => shares().has(session) && isAvailable(session)
 
   function send(msg) {
     if (socket?.readyState !== WebSocket.OPEN) return
@@ -60,7 +96,47 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
   }
 
   function publish() {
-    if (online) send({ type: 'catalog', sessions: [...shares.values()].filter(entry => allowed(entry.id)) })
+    const connection = socket
+    const queued = publishing.then(async () => {
+      if (!online || connection!==socket) return
+      const sessions = [...shares().values()].filter(entry => allowed(entry.id))
+      const canCreateNow = canCreate()
+      const groups = listGroups()
+      const snapshot = JSON.stringify([canCreateNow,groups,sessions])
+      if (lastCatalogue===snapshot) return
+      lastCatalogue = snapshot
+      if (!supportsPages || sessions.length<=200) {
+        send({type:'catalog',canCreate:canCreateNow,groups,sessions:sessions.slice(0,200)})
+        return
+      }
+      for (let offset=0; offset<sessions.length; offset+=200) {
+        const deadline=Date.now()+8_000
+        while (connection.bufferedAmount>128*1024 && Date.now()<deadline && connection.readyState===WebSocket.OPEN) {
+          await delay(20)
+        }
+        if (!online || connection!==socket) return
+        send({type:'catalog',paged:true,first:offset===0,last:offset+200>=sessions.length,
+          canCreate:canCreateNow,...(offset===0 ? {groups} : {}),sessions:sessions.slice(offset,offset+200)})
+      }
+    })
+    publishing = queued.catch(() => connection?.close())
+    return publishing
+  }
+
+  async function create({id,group}, connection) {
+    let status = 'rejected'
+    if (workspaceId.test(id) && canCreate()) {
+      try {
+        await createSession(id, group, () => !disposed && socket===connection && online && canCreate())
+        status = 'created'
+      } catch {
+        // The local authorization screen retains control of scope and session grants.
+      }
+    }
+    if (socket===connection && !disposed) {
+      await publish()
+      if (socket===connection && !disposed) send({ type:'create-result',id,status })
+    }
   }
 
   async function follow({ id, session }, connection) {
@@ -68,6 +144,31 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
     watches.set(id, { abort, session })
     const emit = frame => {
       if (!abort.signal.aborted && socket === connection && allowed(session)) send({ type: 'frame', id, frame })
+    }
+    let statsTimer, readingStats=false, statsDirty=false, lastStats
+    function publishStats(values, trace) {
+      const stats=sessionStats(values)
+      const fingerprint=JSON.stringify(stats)
+      if (trace || fingerprint!==lastStats) emit({type:'telemetry',stats,trace})
+      lastStats=fingerprint
+    }
+    function refreshStats() {
+      statsDirty=true
+      if (readingStats || statsTimer || abort.signal.aborted) return
+      statsTimer=setTimeout(async()=>{
+        statsTimer=undefined
+        readingStats=true
+        statsDirty=false
+        try {
+          const projection=await controller.projections({sessionId:session},abort.signal)
+          if (projection?.values) publishStats(projection.values)
+        } catch {
+          // Keep the last reported reading when the host cannot read projections.
+        } finally {
+          readingStats=false
+          if (statsDirty) refreshStats()
+        }
+      },150)
     }
     try {
       for await (const frame of controller.follow({
@@ -79,12 +180,31 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
           emit({ type: 'snapshot', messages: frame.records.map(message).filter(Boolean),
             draft: streamText(attempt?.stream).slice(0, textLimit),
             running: Boolean(attempt) || latestTurn?.event.type === 'turn/start' })
+          emit({type:'model',current:frame.projections?.values?.modelSelection?.next??null})
+          const permission=frame.projections?.values?.permissions?.currentValue
+          if (permission) emit({type:'permission',current:permission})
+          publishStats(frame.projections?.values,frame.records.map(record=>traceEvent(record.event)).filter(Boolean).slice(-80))
         } else if (frame.type === 'event') {
+          const trace=traceEvent(frame.event)
+          if (trace) {
+            emit({type:'trace',entry:trace})
+            refreshStats()
+          }
           const entry = message(frame)
           if (entry) emit({ type: 'message', message: entry })
           if (frame.event?.type === 'turn/start') emit({ type: 'activity' })
           if (frame.event?.type === 'turn/end') {
             emit({ type: 'state', result: frame.event.data?.reason?.kind })
+          }
+          if (frame.event?.type==='model/selection') emit({type:'model',current:frame.event.data})
+          if (frame.event?.type==='request/header') {
+            const projection=await controller.projections({sessionId:session},abort.signal).catch(()=>null)
+            if (projection) emit({type:'model',current:projection.values?.modelSelection?.next??null})
+          }
+          if (['permission/preset','sandbox/mode','approval/policy'].includes(frame.event?.type)) {
+            const projection=await controller.projections({sessionId:session},abort.signal).catch(()=>null)
+            const permission=projection?.values?.permissions?.currentValue
+            if (permission) emit({type:'permission',current:permission})
           }
         } else if (frame.type === 'assistant-stream') {
           const part = frame.frame
@@ -97,9 +217,63 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
     } catch {
       // VACP will reopen an authorized stream with a fresh native history snapshot.
     } finally {
+      const notifyEnd=!abort.signal.aborted && socket===connection
+      abort.abort()
+      clearTimeout(statsTimer)
       watches.delete(id)
-      if (!abort.signal.aborted && socket === connection) send({ type: 'watch-ended', id })
+      if (notifyEnd) send({ type: 'watch-ended', id })
     }
+  }
+
+  async function modelRequest({id,session,selection,permission},connection) {
+    const signal=AbortSignal.timeout(9000)
+    const valid=()=>!signal.aborted && !disposed && socket===connection && online && allowed(session)
+    if (!valid()) return
+    let result=null
+    try {
+      if (permission!==undefined) {
+        const service=getPermissions()
+        const preset=permission?.preset
+        if (service?.catalog().options.some(option=>option.value===preset) &&
+          (preset!=='danger-full-access' || permission.confirmed===true)) {
+          const resolved=await controller.resolveAgent(session)
+          if (!valid() || !resolved.agent) return
+          result=await resolved.agent.runMaintenance(async()=>{
+            if (!valid()) return null
+            return {current:service.setPreset({sessionId:session,preset}).currentValue}
+          })
+        }
+      } else {
+        // Permission settings remain available even if a provider's model catalogue is unavailable.
+        const catalogue=await controller.modelCatalog().catch(()=>({groups:[]}))
+        if (!valid()) return
+        if (selection!==undefined) {
+          const provider=catalogue.groups.find(group=>group.id===selection?.provider)
+          const model=provider?.models.find(model=>model.id===selection?.model)
+          const effort=selection?.reasoningEffort
+          if (model && (effort===undefined || model.reasoning?.efforts.some(option=>option.id===effort))) {
+            const {selected}=await controller.selectModel({sessionId:session,provider:provider.id,model:model.id,reasoningEffort:effort})
+            result=selected
+          }
+        } else {
+          const projection=await controller.projections({sessionId:session},signal)
+          const current=projection?.values?.modelSelection?.next
+          const currentPermission=projection?.values?.permissions?.currentValue
+          const permissionCatalog=currentPermission && getPermissions()?.catalog()
+          result={current:current??null,fallback:catalogue.default??null,
+            groups:catalogue.groups.map(group=>({id:group.id,name:group.name,models:group.models.map(model=>({
+              id:model.id,name:model.name,reasoning:model.reasoning,
+            }))})),
+            ...(permissionCatalog?{permissions:{current:currentPermission,
+              options:permissionCatalog.options.map(({value,name})=>({id:value,name}))}}:{})}
+        }
+      }
+    } catch {
+      // The browser receives an unavailable result without host diagnostics.
+    }
+    if (!valid()) return
+    const response={type:'model-response',id,result}
+    send(Buffer.byteLength(JSON.stringify(response))<=480*1024 ? response : {...response,result:null})
   }
 
   async function prompt({ id, session, text, files = [] }, connection) {
@@ -109,20 +283,10 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
       try {
         const signal = AbortSignal.timeout(7500)
         const content = text.trim() ? [{ type: 'text', text }] : []
-        let total = 0
-        for (const file of files) {
-          if (!allowed(session) || socket !== connection || !online) throw new Error('session unavailable')
-          if (typeof file?.name !== 'string' || typeof file.data !== 'string' || file.name.length > 160 ||
-            file.data.length > 4 * Math.ceil(fileLimit / 3)) throw new Error('invalid file')
-          const bytes = Buffer.from(file.data, 'base64')
-          total += bytes.length
-          if (!bytes.length || total > fileLimit || bytes.toString('base64') !== file.data) throw new Error('invalid file')
-          const { receiptId } = await fileUploads.uploadStream({
-            sessionId: session, name: file.name, signal, data: (async function* () { yield bytes })(),
-          })
-          content.push({ type: 'file', receiptId })
-        }
-        if (!allowed(session) || socket !== connection || !online) throw new Error('session unavailable')
+        content.push(...await sessionFiles(fileUploads,session,files,signal,
+          ()=>allowed(session) && socket===connection && online))
+        signal.throwIfAborted()
+        if (!allowed(session) || socket!==connection || !online) throw new Error('session unavailable')
         await controller.prompt({ sessionId: session, requestId: id, mode: 'queue', content }, signal)
         status = 'accepted'
       } catch (error) {
@@ -130,6 +294,44 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
       }
     }
     if (socket === connection) send({ type: 'receipt', id, status })
+  }
+
+  async function executeTeam(job, connection) {
+    if (!teamDirectory || teamRun) return
+    const abort=new AbortController()
+    teamRun=abort
+    let text='', reason
+    let revision=0, latest='', published='', draftTimer
+    const valid=()=>!abort.signal.aborted && socket===connection && online
+    function draft(value) {
+      latest=value
+      if (draftTimer || latest===published) return
+      draftTimer=setTimeout(()=>{
+        draftTimer=undefined
+        if (valid() && latest!==published) {
+          published=latest
+          send({type:'team-draft',id:job.id,revision:++revision,text:published})
+        }
+      },120)
+    }
+    try {
+      text=await runTeamPrompt(controller,teamDirectory,id,job,
+        AbortSignal.any([abort.signal,AbortSignal.timeout(300_000)]),message,
+        async (session,files,signal)=>{
+          const attached=await sessionFiles(fileUploads,session,files,
+            AbortSignal.any([signal,AbortSignal.timeout(20_000)]),valid)
+          if (files.length && valid()) send({type:'team-files-received',id:job.id})
+          return attached
+        },draft,prepareSessionModel)
+    } catch (error) {
+      if (error?.code==='VACP_MODEL') reason='model'
+    } finally {
+      clearTimeout(draftTimer)
+      if (teamRun===abort) teamRun=undefined
+      if (!abort.signal.aborted && socket===connection) send({
+        type:'team-result', id:job.id,status:text?'completed':'failed',text,reason,
+      })
+    }
   }
 
   function open() {
@@ -141,7 +343,9 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
       heartbeat = setTimeout(() => connection.close(), 17000)
     }
     renewHeartbeat()
-    connection.onopen = () => send({ type: 'hello', v: 1, workspace: id, token: account.token, files: true, instance })
+    connection.onopen = () => send({ type: 'hello', v: 1, workspace: id, token: account.token, files: true, instance,
+      team:Boolean(teamDirectory),teamFiles:Boolean(teamDirectory),modelRouting:Boolean(prepareSessionModel),
+      modelPicker:typeof controller.modelCatalog==='function' && typeof controller.projections==='function' && typeof controller.selectModel==='function' })
     connection.onmessage = ({ data }) => {
       if (disposed || socket !== connection || typeof data !== 'string') return
       renewHeartbeat()
@@ -149,6 +353,8 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
       try { msg = JSON.parse(data) } catch { return }
       if (msg.type === 'welcome' && msg.v === 1) {
         online = true
+        supportsPages = msg.catalogPages === true
+        lastCatalogue = undefined
         attempts = 0
         publish()
       } else if (online && typeof msg.id === 'string') {
@@ -158,6 +364,9 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
           else send({ type: 'watch-ended', id: msg.id })
         }
         if (msg.type === 'prompt') void prompt(msg, connection)
+        if (msg.type === 'model-request') void modelRequest(msg,connection)
+        if (msg.type === 'create') void create(msg, connection)
+        if (msg.type === 'team-prompt') void executeTeam(msg,connection)
       }
     }
     connection.onerror = () => { connection.close() }
@@ -165,6 +374,7 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
       if (socket !== connection) return
       clearTimeout(heartbeat)
       online = false
+      teamRun?.abort()
       for (const watch of watches.values()) watch.abort.abort()
       watches.clear()
       if (!disposed && event.code !== 1008 && event.code !== 4001) {
@@ -184,37 +394,188 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
       disposed = true
       clearTimeout(timer)
       clearTimeout(heartbeat)
+      teamRun?.abort()
       for (const watch of watches.values()) watch.abort.abort()
       socket?.close()
     },
   }
 }
 
-export function mountRemoteConversations(ctx, readAccount, run, instance) {
+export function mountRemoteConversations(ctx, readAccount, run, instance, prepareSessionModel) {
   const key = 'vacp-remote/' + ctx.profileContext.name
   const connected = new Map()
   let saved = new Map()
+  let creationScopes = new Set()
+  let groupGrants = new Map()
+  let shareUngrouped = false
+  let nativeEntries = new Map()
+  let exposed = new Map()
+  let workspaceCatalogues = new Map()
+  let refreshTimer
   let identity
   let account
   let workspaces = new Set()
   let disposed = false
+  const teamDirectory=process.env.VACP_DSH_TEAM==='1' ? ctx.profileContext.dir : undefined
   const isAvailable = id => !ctx.workspaceRegistry.archivedSessionIds.includes(id)
-  ctx.on('workspace/session-archived', syncConnections, { global: true })
-  ctx.on('workspace/session-unarchived', syncConnections, { global: true })
+  const originMatches = (id, scope) => !id.startsWith(chatSessionPrefix) || id.startsWith(chatSessionPrefix+scope+'-')
+  function membership(groups = ctx.workspaceRegistry.list()) {
+    const memberships = new Map()
+    for (const group of groups) {
+      for (const session of group.sessionIds) {
+        const assigned = memberships.get(session) ?? []
+        assigned.push(group.id)
+        memberships.set(session,assigned)
+      }
+    }
+    return memberships
+  }
+
+  async function refreshNative() {
+    const catalogue = await ctx.sessionController.list({},AbortSignal.timeout(8000))
+    nativeEntries = new Map(availableSessions(catalogue.items).map(entry=>[entry.id,entry]))
+  }
+
+  async function discardGroupedGrants() {
+    const memberships = membership()
+    let changed = false
+    for (const grants of saved.values()) {
+      for (const id of grants.keys()) {
+        if (memberships.has(id)) { grants.delete(id); changed = true }
+      }
+    }
+    if (changed) await saveScopeRecord(saved,creationScopes,groupGrants)
+  }
+
+  function refreshSoon() {
+    if (!account || disposed) return
+    syncConnections()
+    if (refreshTimer) return
+    refreshTimer = setTimeout(() => {
+      refreshTimer = undefined
+      void run(async () => {
+        if (!account || disposed) return
+        await discardGroupedGrants()
+        await refreshNative()
+        syncConnections()
+      }).catch(()=>{})
+    },150)
+    refreshTimer.unref()
+  }
+  ctx.on('domain/changed', change=>{ if (change.domain==='workspace') refreshSoon() }, { global:true })
+  ctx.on('workspace/session-archived', refreshSoon, { global:true })
+  ctx.on('workspace/session-unarchived', refreshSoon, { global:true })
+  ctx.on('api-session/added', refreshSoon, { global:true })
+  ctx.on('api-session/removed', refreshSoon, { global:true })
+  ctx.on('api-session/activity', (session, updatedAt) => {
+    const entry = nativeEntries.get(session)
+    if (entry && updatedAt>entry.updatedAt) nativeEntries.set(session,{...entry,updatedAt})
+    refreshSoon()
+  }, { global: true })
+
+  async function saveScopeRecord(shares, creation, groups, includeUngrouped = shareUngrouped) {
+    await ctx.credentials.modifyRecord(key, async () => ({
+      kind:'grant', payload:{ identity, creation:[...creation], shareUngrouped:includeUngrouped, groupGrants:Object.fromEntries(groups), shares:Object.fromEntries(
+        [...shares].map(([id, entries]) => [id,[...entries.values()]])) },
+    }))
+  }
+
+  async function saveScope(scope, grants, allowCreation = creationScopes.has(scope), groups = groupGrants) {
+    const next = new Map(saved).set(scope, grants)
+    const creation = new Set(creationScopes)
+    if (allowCreation) creation.add(scope)
+    else creation.delete(scope)
+    await saveScopeRecord(next,creation,groups)
+    creationScopes = creation
+    groupGrants = groups
+    saved = next
+    syncConnections()
+  }
+
+  function createInScope(scope, request, group, valid) {
+    return run(async () => {
+      if (!valid() || !workspaces.has(scope)) throw new Error('Chat scope unavailable')
+      const target = group!==undefined && group!==ungrouped ? group : undefined
+      if (target && groupGrants.get(target)!==scope) throw new Error('DSH workspace unavailable')
+      const grants = saved.get(scope) ?? new Map()
+      const id = chatSessionPrefix+scope+'-'+request
+      if (isAvailable(id) && (target ? exposed.get(scope)?.get(id)?.groups.includes(target) : grants.has(id))) return
+      if ((!target && grants.size>=grantLimit) || !isAvailable(id)) throw new Error('Chat session unavailable')
+      const signal = AbortSignal.timeout(8500)
+      const {items} = await ctx.sessionController.list({},signal)
+      // An existing ID without a current grant may have been explicitly revoked.
+      if (items.some(item=>item.sessionId===id) || !valid()) throw new Error('Chat session unavailable')
+      const location = target ? {workspaceId:target} : {cwd:join(ctx.profileContext.dir,'vacp-chat',identity,scope)}
+      if (location.cwd) await mkdir(location.cwd,{recursive:true})
+      if (!valid()) throw new Error('Chat scope unavailable')
+      const {sessionId} = await ctx.sessionController.create({...location,sessionId:id},signal)
+      if (sessionId!==id || !valid()) throw new Error('Chat session unavailable')
+      const entry = {id,title:'新会话',updatedAt:Date.now()}
+      nativeEntries.set(id,entry)
+      if (target) syncConnections()
+      else await saveScope(scope,new Map(grants).set(id,entry))
+    })
+  }
 
   function syncConnections() {
     if (disposed) return
+    const groups = ctx.workspaceRegistry.list()
+    const memberships = membership(groups)
+    const catalogues = new Map([...workspaces].map(scope=>[scope,[]]))
+    for (const group of groups) {
+      catalogues.get(groupGrants.get(group.id))?.push({id:group.id,name:group.title==='default-workspace'?'默认工作区':group.title})
+    }
+    exposed = new Map([...workspaces].map(scope=>[scope,new Map()]))
+    for (const [id, entry] of nativeEntries) {
+      if (!isAvailable(id)) continue
+      const groups = memberships.get(id)
+      if (groups) {
+        for (const group of groups) {
+          const catalogue = exposed.get(groupGrants.get(group))
+          if (!catalogue) continue
+          const assigned = catalogue.get(id)?.groups ?? []
+          catalogue.set(id,{...entry,groups:[...assigned,group]})
+        }
+      } else {
+        let published = false
+        for (const [scope, catalogue] of exposed) {
+          if (!saved.get(scope)?.has(id) || !originMatches(id,scope)) continue
+          catalogue.set(id,{...entry,groups:[ungrouped]})
+          published = true
+        }
+        if (!published && shareUngrouped && originMatches(id,defaultScope)) {
+          exposed.get(defaultScope)?.set(id,{...entry,groups:[ungrouped]})
+        }
+      }
+    }
+    for (const [scope, catalogue] of catalogues) {
+      if (creationScopes.has(scope) || (scope===defaultScope && shareUngrouped) ||
+        [...exposed.get(scope).values()].some(entry=>entry.groups.includes(ungrouped))) {
+        catalogue.push({id:ungrouped,name:'未分组'})
+      }
+    }
+    workspaceCatalogues = catalogues
     for (const [id, link] of connected) {
-      if (!workspaces.has(id) || !saved.get(id)?.size) {
+      if (!workspaces.has(id) || (!catalogues.get(id)?.length &&
+        !(teamDirectory && id!==defaultScope) && !exposed.get(id)?.size)) {
         link.close()
         connected.delete(id)
       }
     }
-    for (const [id, shares] of saved) {
-      if (!workspaces.has(id) || !shares.size) continue
+    for (const id of workspaces) {
+      const team = id===defaultScope ? undefined : teamDirectory
+      if (!team && !catalogues.get(id)?.length && !exposed.get(id)?.size) continue
       const link = connected.get(id)
       if (link) link.refresh()
-      else connected.set(id, connect(ctx.sessionController, ctx.fileUploads, account, id, shares, isAvailable, instance))
+      else {
+        const source=account
+        connected.set(id,connect(ctx.sessionController,ctx.fileUploads,source,id,
+        ()=>exposed.get(id)??new Map(),isAvailable,instance,team,
+        ()=>creationScopes.has(id),(request,group,valid)=>createInScope(id,request,group,valid),
+        ()=>workspaceCatalogues.get(id)??[],prepareSessionModel &&
+        ((session,model,signal)=>prepareSessionModel(ctx.sessionController,source,id,session,model,signal)),
+        ()=>ctx.get('permissionPresets')))
+      }
     }
   }
 
@@ -225,15 +586,26 @@ export function mountRemoteConversations(ctx, readAccount, run, instance) {
       identity = undefined
       const record = fingerprint ? await ctx.credentials.readRecord(key) : undefined
       saved = new Map()
+      creationScopes = new Set()
+      groupGrants = new Map()
+      shareUngrouped = false
+      nativeEntries = new Map()
       if (record?.kind === 'grant' && record.payload?.identity === fingerprint) {
         for (const [id, shares] of Object.entries(record.payload.shares)) {
-          saved.set(id, new Map(shares.map(item => [item.id, item])))
+          saved.set(id,new Map(shares.map(item=>[item.id,{...item,updatedAt:item.updatedAt??0}])))
+        }
+        creationScopes = new Set(record.payload.creation ?? [])
+        groupGrants = new Map(Object.entries(record.payload.groupGrants ?? {}))
+        shareUngrouped = record.payload.shareUngrouped === true
+        if (shareUngrouped || groupGrants.size || [...saved.values()].some(shares=>shares.size)) {
+          await refreshNative().catch(()=>{})
         }
       }
       identity = fingerprint
+      if (fingerprint) await discardGroupedGrants()
     }
     account = current
-    workspaces = new Set(spaces.map(space => space.id))
+    workspaces = new Set(current ? [defaultScope,...spaces.filter(space=>space.role!=='viewer').map(space=>space.id)] : [])
     syncConnections()
   }
 
@@ -255,8 +627,14 @@ export function mountRemoteConversations(ctx, readAccount, run, instance) {
       const params = new URL(req.url, 'http://localhost').searchParams
       const workspace = params.get('workspace') ?? ''
       const id = params.get('session') ?? ''
-      if (!workspaceId.test(workspace) || (req.method !== 'GET' &&
-        (!nativeId.test(id) || req.headers['x-vacp-account-action'] !== '1'))) {
+      const creation = params.get('creation')
+      const group = params.get('group')
+      const includeUngrouped = params.get('ungrouped')
+      if ((workspace!==defaultScope && !workspaceId.test(workspace)) || (req.method !== 'GET' &&
+        (req.headers['x-vacp-account-action'] !== '1' ||
+          (includeUngrouped!==null ? workspace!==defaultScope || req.method!=='POST' || !['0','1'].includes(includeUngrouped) :
+            group!==null ? !group || group.length>160 :
+            creation===null ? !nativeId.test(id) : req.method!=='POST' || !['0','1'].includes(creation))))) {
         return reply(res, 400, { message: '请求无效。' })
       }
       await run(async () => {
@@ -266,37 +644,69 @@ export function mountRemoteConversations(ctx, readAccount, run, instance) {
           const spaces = await createVacpClient(current.address).listWorkspaces(current.token)
           await sync(current, spaces)
           if (!workspaces.has(workspace)) return reply(res, 404, { message: '工作空间不可用。' })
-          const entries = availableSessions((await ctx.sessionController.list({}, AbortSignal.timeout(8000))).items)
-            .filter(entry => isAvailable(entry.id))
-          const available = new Set(entries.map(entry => entry.id))
+          await refreshNative()
+          const groups = ctx.workspaceRegistry.list()
+          const memberships = membership(groups)
+          const entries = [...nativeEntries.values()].filter(entry=>isAvailable(entry.id) &&
+            (memberships.has(entry.id) || originMatches(entry.id,workspace)))
+          const available = new Map(entries.map(entry => [entry.id,entry]))
+          const otherScopes = new Set([...saved].filter(([scope])=>scope!==workspace)
+            .flatMap(([, sessions])=>[...sessions.keys()]))
           const grants = saved.get(workspace) ?? new Map()
           if (req.method !== 'GET') {
             const pending = new Map(grants)
-            if (req.method === 'POST') {
-              const entry = entries.find(item => item.id === id)
+            if (group===null && creation===null && memberships.has(id)) {
+              return reply(res,409,{message:'请通过 DSH 工作区统一授权。'})
+            }
+            if (includeUngrouped!==null) {
+              const next = includeUngrouped==='1'
+              await saveScopeRecord(saved,creationScopes,groupGrants,next)
+              shareUngrouped = next
+            } else if (group!==null) {
+              if (!groups.some(local=>local.id===group)) {
+                return reply(res,404,{message:'该 DSH 工作区已不存在。'})
+              }
+              const currentScope = groupGrants.get(group)
+              if (currentScope && currentScope!==workspace) {
+                return reply(res,409,{message:'该 DSH 工作区已授权到其他范围，请到原范围撤销。'})
+              }
+              const next = new Map(groupGrants)
+              if (req.method==='POST') next.set(group,workspace)
+              else next.delete(group)
+              await saveScope(workspace,pending,creationScopes.has(workspace),next)
+            } else if (creation!==null) {
+              await saveScope(workspace,pending,creation==='1')
+            } else if (req.method === 'POST') {
+              const entry = available.get(id)
               if (!entry) return reply(res, 404, { message: '会话不可用。' })
+              if (otherScopes.has(id)) {
+                return reply(res,409,{message:'该会话已在其他范围授权，请先撤销原授权。'})
+              }
               if (!pending.has(id) && pending.size >= grantLimit) {
-                return reply(res, 409, { message: '一个工作空间最多授权 20 个会话。' })
+                return reply(res, 409, { message: '当前范围最多授权 '+grantLimit+' 个会话。' })
               }
               pending.set(id, entry)
-            } else pending.delete(id)
-            const next = new Map(saved).set(workspace, pending)
-            await ctx.credentials.modifyRecord(key, async () => ({
-              kind: 'grant', payload: { identity, shares: Object.fromEntries([...next].map(([id, entries]) => [id, [...entries.values()]])) },
-            }))
-            grants.clear()
-            for (const item of pending.values()) grants.set(item.id, item)
-            saved.set(workspace, grants)
-            syncConnections()
+              await saveScope(workspace,pending)
+            } else {
+              pending.delete(id)
+              await saveScope(workspace,pending)
+            }
           }
-          const displayed = [...new Map([...grants, ...entries.slice(0, 100).map(item => [item.id, item])]).values()]
-          return reply(res, 200, { online: connected.get(workspace)?.online() ?? false,
-            sessions: displayed.map(item => ({ ...item, shared: grants.has(item.id), available: available.has(item.id) })) })
+          const currentGrants = saved.get(workspace) ?? grants
+          const displayed = [...new Map([...currentGrants,...entries.filter(item=>memberships.has(item.id) || !otherScopes.has(item.id) || currentGrants.has(item.id))
+            .map(item=>[item.id,item])]).values()].sort((a,b)=>b.updatedAt-a.updatedAt)
+          syncConnections()
+          return reply(res, 200, { online: connected.get(workspace)?.online() ?? false, canCreate:creationScopes.has(workspace),
+            shareUngrouped,
+            groups: groups.map(local=>({id:local.id,title:local.title,shared:groupGrants.get(local.id)===workspace,
+              sharedElsewhere:groupGrants.has(local.id) && groupGrants.get(local.id)!==workspace})),
+            sessions: displayed.map(item => ({ ...item, groups:memberships.get(item.id)??[],
+              shared: exposed.get(workspace)?.has(item.id) ?? false, available: available.has(item.id) })) })
         } catch (error) {
           return reply(res, error?.status === 401 ? 401 : 502, { message: '无法读取或更新授权，请检查 VACP 连接。' })
         }
       })
     },
   }))
-  return { sync, close() { disposed = true; disconnect() } }
+  return { sync, close() { disposed = true; clearTimeout(refreshTimer); disconnect() } }
 }

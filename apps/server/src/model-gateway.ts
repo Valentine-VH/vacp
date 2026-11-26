@@ -5,6 +5,7 @@ import type { ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { pool } from './database.js'
+import type { PoolClient } from 'pg'
 import { field, uuid } from './identity.js'
 import { requireWorkspaceAccess, type WorkspaceRequest } from './workspace-access.js'
 import { accountHash, type PluginRequest } from './agent-plugin-sessions.js'
@@ -12,7 +13,7 @@ import { configureUpstream, upstreamRequest, type UpstreamSecret } from './gatew
 import { gatewayUsage, trackGatewayUsage } from './gateway-usage.js'
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
-const routeColumns = `id,alias,base_url AS "baseUrl",upstream_model AS "upstreamModel",enabled,
+const routeColumns = `id,alias,base_url AS "baseUrl",upstream_model AS "upstreamModel",enabled,is_default AS "isDefault",
   context_window AS "contextWindow",max_output_tokens AS "maxOutputTokens",
   compaction_headroom_tokens AS "compactionHeadroomTokens",reasoning_efforts AS "reasoningEfforts"`
 const keyColumns = 'id,route_id AS "routeId",label,use_case AS "useCase",plugin_session_id IS NULL AS shared,prefix,rpm,created_at AS "createdAt",revoked_at AS "revokedAt"'
@@ -118,9 +119,55 @@ function openSecret(route: Pick<GatewayRoute,'secret_cipher'|'workspace_id'|'id'
   return version === 'v1' ? { key: value } : JSON.parse(value) as UpstreamSecret
 }
 
-async function addRoute(workspaceId: string, userId: string, body: unknown, accountId: string | null = null) {
+function modelAlias(body:unknown) {
   const alias = field(body,'alias',1,80)
   if (!/^[\w./:-]+$/.test(alias)) throw new BadRequestException('模型别名只支持字母、数字及常见分隔符')
+  return alias
+}
+
+type StoredRoute = GatewayRoute & {context_window:number;compaction_headroom_tokens:number}
+
+async function changeRoute<T>(workspace:string,id:string,user:string,change:(db:PoolClient,route:StoredRoute)=>Promise<T>) {
+  if (!uuid.test(id)) throw new NotFoundException()
+  const db=await pool.connect()
+  try {
+    await db.query('BEGIN')
+    const {rows:[current]}=await db.query<StoredRoute>(`
+      SELECT r.* FROM vacp_gateway_routes r JOIN vacp_members m ON m.workspace_id=r.workspace_id
+      WHERE r.workspace_id=$1 AND r.id=$2 AND m.user_id=$3 AND m.role IN ('admin','owner')
+      FOR UPDATE OF r FOR SHARE OF m
+    `,[workspace,id,user])
+    if (!current) throw new NotFoundException()
+    const result=await change(db,current)
+    await db.query('COMMIT')
+    return result
+  } catch(error) {
+    await db.query('ROLLBACK')
+    if ((error as {code?:string}).code==='23505') throw new ConflictException('模型别名已存在')
+    throw error
+  } finally { db.release() }
+}
+
+function editUpstream(current:StoredRoute,rawUrl:string,key:string|undefined,clear:boolean) {
+  const {baseUrl,secret}=configureUpstream(rawUrl,key)
+  if (clear && (key || secret.basic)) throw new BadRequestException('填写新认证与清除认证请选择一种')
+  const sameBase=baseUrl===current.base_url
+  if (sameBase && !key && !clear && !secret.basic && !secret.search) return {baseUrl,cipher:current.secret_cipher}
+  const stored=openSecret(current)
+  const sameOrigin=new URL(baseUrl).origin===new URL(current.base_url).origin
+  if (!sameOrigin && !clear && !key && !secret.basic && (stored.key || stored.basic)) {
+    throw new BadRequestException('上游来源已变更，请填写新 Key、在 URL 中配置认证，或选择清除现有认证')
+  }
+  if (sameOrigin && !clear && !key && !secret.basic) {
+    secret.key=stored.key
+    secret.basic=stored.basic
+  }
+  if (sameBase && !secret.search) secret.search=stored.search
+  return {baseUrl,cipher:seal(secret,current.workspace_id,current.id,baseUrl)}
+}
+
+async function addRoute(workspaceId: string, userId: string, body: unknown, accountId: string | null = null) {
+  const alias = modelAlias(body)
   const upstreamKey = secretField((body as { upstreamKey?: unknown }).upstreamKey)
   const { baseUrl, secret } = configureUpstream(field(body,'baseUrl',8,1000), upstreamKey)
   const upstreamModel = field(body,'upstreamModel',1,200)
@@ -177,6 +224,33 @@ export class ModelGatewayAdminController {
     return {routes:routes.rows,keys:keys.rows}
   }
 
+  @Put('default')
+  @HttpCode(204)
+  async setDefault(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Body() body?:{routeId?:unknown}) {
+    const user=await requireWorkspaceAccess(req,workspace,true)
+    const routeId=body?.routeId
+    if (routeId!==null && (typeof routeId!=='string' || !uuid.test(routeId))) throw new BadRequestException('无效的模型')
+    const db=await pool.connect()
+    try {
+      await db.query('BEGIN')
+      const access=await db.query(`
+        SELECT w.id FROM vacp_workspaces w JOIN vacp_members m ON m.workspace_id=w.id
+        WHERE w.id=$1 AND m.user_id=$2 AND m.role IN ('owner','admin') FOR NO KEY UPDATE OF w FOR SHARE OF m
+      `,[workspace,user.id])
+      if (!access.rowCount) throw new ForbiddenException()
+      if (routeId!==null) {
+        const candidate=await db.query('SELECT id FROM vacp_gateway_routes WHERE workspace_id=$1 AND id=$2 AND enabled FOR UPDATE',[workspace,routeId])
+        if (!candidate.rowCount) throw new NotFoundException('模型不存在或已停用')
+      }
+      await db.query('UPDATE vacp_gateway_routes SET is_default=false WHERE workspace_id=$1 AND is_default',[workspace])
+      if (routeId!==null) await db.query('UPDATE vacp_gateway_routes SET is_default=true WHERE workspace_id=$1 AND id=$2',[workspace,routeId])
+      await db.query('COMMIT')
+    } catch (error) {
+      await db.query('ROLLBACK')
+      throw error
+    } finally { db.release() }
+  }
+
   @Get('usage')
   @Header('Cache-Control','private, no-store')
   async usage(@Req() req:WorkspaceRequest,@Param('workspaceId') workspaceId:string,
@@ -212,31 +286,51 @@ export class ModelGatewayAdminController {
     return route
   }
 
+  @Patch('routes/:id')
+  @Header('Cache-Control','no-store')
+  async edit(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Param('id') id:string,@Body() body:unknown) {
+    const user=await requireWorkspaceAccess(req,workspace,true)
+    const alias=modelAlias(body)
+    const rawUrl=field(body,'baseUrl',8,1000)
+    const model=field(body,'upstreamModel',1,200)
+    const input=body as Record<string,unknown>
+    const key=secretField(input.upstreamKey)
+    const clear=input.clearUpstreamAuth??false
+    if (typeof clear!=='boolean') throw new BadRequestException('无效的上游认证设置')
+    const efforts=reasoningEfforts(body)
+    return changeRoute(workspace,id,user.id,async(db,current)=>{
+      const limits=modelLimits({contextWindow:current.context_window,maxOutputTokens:current.max_output_tokens,
+        compactionHeadroomTokens:current.compaction_headroom_tokens,...input})
+      const {baseUrl,cipher}=editUpstream(current,rawUrl,key,clear)
+      const {rows:[route]}=await db.query(`
+        UPDATE vacp_gateway_routes SET alias=$3,base_url=$4,upstream_model=$5,secret_cipher=$6,
+          context_window=$7,max_output_tokens=$8,compaction_headroom_tokens=$9,
+          reasoning_efforts=COALESCE($10::text[],reasoning_efforts)
+        WHERE workspace_id=$1 AND id=$2 RETURNING ${routeColumns}
+      `,[workspace,id,alias,baseUrl,model,cipher,...limits,efforts])
+      return route
+    })
+  }
+
   @Put('routes/:id')
   async update(@Req() req:WorkspaceRequest,@Param('workspaceId') workspaceId:string,@Param('id') id:string,@Body() body:unknown) {
     const user = await requireWorkspaceAccess(req,workspaceId,true)
-    if (!uuid.test(id)) throw new NotFoundException()
     const input = body as {enabled?:unknown;upstreamKey?:unknown} | null
     if (typeof input?.enabled !== 'boolean') throw new BadRequestException('无效启用状态')
-    const {rows:[current]} = await pool.query<Pick<GatewayRoute,'secret_cipher'|'workspace_id'|'id'|'base_url'>>(
-      'SELECT id,workspace_id,base_url,secret_cipher FROM vacp_gateway_routes WHERE workspace_id=$1 AND id=$2',[workspaceId,id],
-    )
-    if (!current) throw new NotFoundException()
-    let encrypted: string | null = null
-    if (input.upstreamKey !== undefined) {
-      const existing = openSecret(current)
-      const key = secretField(input.upstreamKey)
-      if (!key) throw new BadRequestException('请输入新的上游 Key')
-      encrypted = seal({ key, search: existing.search },workspaceId,id,current.base_url)
-    }
-    const {rows:[route]} = await pool.query(`
-      UPDATE vacp_gateway_routes SET enabled=$3,secret_cipher=COALESCE($4,secret_cipher)
-      WHERE workspace_id=$1 AND id=$2 AND EXISTS (
-        SELECT 1 FROM vacp_members WHERE workspace_id=$1 AND user_id=$5 AND role IN ('admin','owner')
-      ) RETURNING ${routeColumns}
-    `,[workspaceId,id,input.enabled,encrypted,user.id])
-    if (!route) throw new NotFoundException()
-    return route
+    return changeRoute(workspaceId,id,user.id,async(db,current)=>{
+      let encrypted=current.secret_cipher
+      if (input.upstreamKey!==undefined) {
+        const existing=openSecret(current)
+        const key=secretField(input.upstreamKey)
+        if (!key) throw new BadRequestException('请输入新的上游 Key')
+        encrypted=seal({key,search:existing.search},workspaceId,id,current.base_url)
+      }
+      const {rows:[route]}=await db.query(`
+        UPDATE vacp_gateway_routes SET enabled=$3,secret_cipher=$4,is_default=is_default AND $3
+        WHERE workspace_id=$1 AND id=$2 RETURNING ${routeColumns}
+      `,[workspaceId,id,input.enabled,encrypted])
+      return route
+    })
   }
 
   @Post('keys')

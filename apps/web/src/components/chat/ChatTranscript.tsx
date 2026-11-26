@@ -10,6 +10,7 @@ import '@ant-design/x-markdown/themes/light.css'
 import './chat.css'
 
 export type ChatFeedback = NonNullable<ActionsFeedbackProps['value']>
+type ChatFile = NonNullable<FileCardListProps['items']>[number] & {downloadUrl?:string}
 
 export type ChatMessage = {
   id: string | number
@@ -17,11 +18,14 @@ export type ChatMessage = {
   text: string
   status?: 'loading' | 'streaming' | 'success' | 'error' | 'aborted'
   author?: string
+  timestamp?: string
+  own?: boolean
+  quote?: ReactNode
   avatar?: ReactNode
   summary?: ReactNode
   steps?: ThoughtChainProps['items']
   sources?: SourcesProps['items']
-  files?: FileCardListProps['items']
+  files?: ChatFile[]
   feedback?: ChatFeedback
   actions?: ActionsProps['items']
 }
@@ -67,9 +71,20 @@ function accessibleAction(action: NonNullable<ActionsProps['items']>[number]) {
     onClick={() => action.onItemClick?.(action)}>{action.label}</Button> }
 }
 
+function TranscriptFiles({files}:{files:ChatFile[]}) {
+  const items:FileCardListProps['items'] = files.map(({downloadUrl,...file})=>({
+    ...file,
+    description:downloadUrl?.startsWith('/api/v1/') ? ({size})=><Flex align="center" gap={8}>
+      <span>{size}</span><a href={downloadUrl} download={file.name}>下载</a>
+    </Flex> : file.description,
+  }))
+  return <FileCard.List items={items} size={files.some(file=>file.downloadUrl)?'default':'small'} overflow="wrap" />
+}
+
 const MessageContent = memo(function MessageContent({ message }: { message: ChatMessage }) {
   const assistant = message.role === 'assistant'
   return <Flex vertical gap={8}>
+    {message.quote}
     {assistant && message.summary && <Think title="运行摘要">{message.summary}</Think>}
     {assistant && Boolean(message.steps?.length) && <ThoughtChain items={message.steps} />}
     {message.text && (assistant
@@ -77,7 +92,7 @@ const MessageContent = memo(function MessageContent({ message }: { message: Chat
         escapeRawHtml openLinksInNewTab dompurifyConfig={sanitizer}
         streaming={message.status === 'streaming' ? streaming : false} />
       : <div className="vacp-chat-plain">{message.text}</div>)}
-    {message.files?.length ? <FileCard.List items={message.files} size="small" overflow="wrap" /> : null}
+    {message.files?.length ? <TranscriptFiles files={message.files} /> : null}
     {message.sources?.length ? <Sources title="参考来源" defaultExpanded={false} items={safeSources(message.sources)} /> : null}
   </Flex>
 })
@@ -108,11 +123,15 @@ export function ChatTranscript({ messages, assistantName = '助手', empty, onFe
       streaming: live,
       loading: message.status === 'loading',
       loadingRender: () => <Typography.Text type="secondary" role="status">{author} · 生成中</Typography.Text>,
-      placement: assistant ? 'start' : 'end',
+      placement: assistant || message.own===false ? 'start' : 'end',
       shape: assistant ? 'default' : 'corner',
       variant: assistant ? 'borderless' : 'filled',
       avatar: message.avatar ?? (assistant ? <Avatar size={34} className="vacp-chat-avatar">{author.slice(0, 1)}</Avatar> : undefined),
-      header: live ? author + ' · 生成中' : author,
+      header: message.timestamp ? <Flex align="baseline" gap={8} wrap>
+        <span>{author}</span><Typography.Text type="secondary">
+          <time dateTime={message.timestamp}>{new Date(message.timestamp).toLocaleString('zh-CN')}</time>
+        </Typography.Text>
+      </Flex> : live ? author + ' · 生成中' : author,
       classNames: { content: assistant ? 'vacp-chat-assistant' : 'vacp-chat-user' },
       footer,
     }

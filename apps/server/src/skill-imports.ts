@@ -1,21 +1,29 @@
 import { BadGatewayException, BadRequestException, Body, ConflictException, Controller, Param, Post, Req } from '@nestjs/common'
 import { createHash, randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fromBuffer, type Entry } from 'yauzl'
 import { pool } from './database.js'
 import { field } from './identity.js'
 import { requireWorkspaceAccess, type WorkspaceRequest } from './workspace-access.js'
+import { queueSkillInstallation } from './skill-installation.js'
 
 const ZIP_LIMIT = 512 * 1024
 const DOC_LIMIT = 64000
 const sha256 = (data: Uint8Array) => createHash('sha256').update(data).digest('hex')
 const safeCoordinate = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/
-type Source = { kind: 'skillhub' | 'clawhub' | 'zip'; label: string; url?: string; version?: string; license?: string; digest: string }
-type Import = { name: string; description: string; content: string; origin: Source; omitted: number }
+export type SkillOrigin = { kind: 'skillhub' | 'clawhub' | 'zip'; label: string; url?: string; version?: string; license?: string; digest: string }
+type Import = { name: string; description: string; content: string; origin: SkillOrigin; omitted: number }
 
 function object(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? value as Record<string, unknown> : {}
 }
 function text(value: unknown): string { return typeof value === 'string' ? value : '' }
+
+function matchesSkillHubNamespace(value:unknown,namespace:string,slug:string) {
+  const info = object(value)
+  const publicSlug = text(info.publicSlug)
+  return text(info.handle).toLowerCase()===namespace.toLowerCase() && (!publicSlug || publicSlug===slug)
+}
 
 function document(bytes: Buffer) {
   if (!bytes.length || bytes.length > DOC_LIMIT) throw new BadRequestException('SKILL.md 大小必须在 1–64000 字节之间')
@@ -28,54 +36,88 @@ function document(bytes: Buffer) {
   return content
 }
 
-async function readResponse(url: URL, limit: number, allowSkillHubStorage = false) {
-  const signal = AbortSignal.timeout(10000)
-  try {
-    let response = await fetch(url,{ redirect:'manual',signal })
-    if (response.status === 302 && allowSkillHubStorage) {
-      const location = response.headers.get('location')
-      await response.body?.cancel()
-      if (!location) throw new Error('missing redirect')
-      const next = new URL(location)
-      if (next.protocol !== 'https:' || next.username || next.password || next.port ||
-        !/^skillhub-1388575217\.cos(?:\.[a-z0-9-]+)?\.myqcloud\.com$/.test(next.hostname)) throw new Error('invalid redirect')
-      response = await fetch(next,{ redirect:'error',signal })
-    }
-    if (!response.ok || !response.body) {
-      await response.body?.cancel()
-      if ([401,403,404].includes(response.status)) throw new BadRequestException('上游未开放该版本，或需要授权或购买')
-      throw new Error('upstream response')
-    }
-    const reader = response.body.getReader()
-    try {
-      const chunks: Uint8Array[] = []
-      let size = 0
-      while (true) {
-        const chunk = await reader.read()
-        if (chunk.done) return Buffer.concat(chunks, size)
-        size += chunk.value.length
-        if (size > limit) throw new BadRequestException('上游内容大小超限')
-        chunks.push(chunk.value)
-      }
-    } finally {
-      await reader.cancel().catch(() => undefined)
-      reader.releaseLock()
-    }
-  } catch (error) {
-    if (error instanceof BadRequestException) throw error
-    throw new BadGatewayException('无法读取上游技能，请重试或查看来源详情')
+class UpstreamHttpFailure extends Error {
+  constructor(readonly status:number,readonly retryAfter:string|null) {
+    super('Upstream HTTP '+status)
   }
 }
 
-async function json(url: URL) {
-  try { return object(JSON.parse((await readResponse(url, 256 * 1024)).toString('utf8'))) }
+async function readOnce(url:URL,limit:number,allowSkillHubStorage:boolean,signal:AbortSignal) {
+  let response = await fetch(url,{redirect:'manual',signal})
+  if (response.status===302 && allowSkillHubStorage) {
+    const location=response.headers.get('location')
+    await response.body?.cancel()
+    if (!location) throw new Error('missing redirect')
+    const next=new URL(location)
+    if (next.protocol!=='https:' || next.username || next.password || next.port ||
+      !/^skillhub-1388575217\.cos(?:\.[a-z0-9-]+)?\.myqcloud\.com$/.test(next.hostname)) throw new Error('invalid redirect')
+    response=await fetch(next,{redirect:'error',signal})
+  }
+  if (!response.ok || !response.body) {
+    await response.body?.cancel()
+    throw new UpstreamHttpFailure(response.status,response.headers.get('retry-after'))
+  }
+  const reader=response.body.getReader()
+  try {
+    const chunks:Uint8Array[]=[]
+    let size=0
+    for (;;) {
+      const chunk=await reader.read()
+      if (chunk.done) return Buffer.concat(chunks,size)
+      size+=chunk.value.length
+      if (size>limit) throw new BadRequestException('上游内容大小超限')
+      chunks.push(chunk.value)
+    }
+  } finally {
+    await reader.cancel().catch(()=>undefined)
+    reader.releaseLock()
+  }
+}
+
+function retryDelay(error:UpstreamHttpFailure) {
+  const header=error.retryAfter
+  const milliseconds=header && /^\d+$/.test(header) ? Number(header)*1000 : Date.parse(header??'')-Date.now()
+  return Number.isFinite(milliseconds) ? Math.max(0,milliseconds) : error.status===429 ? 1000 : 250
+}
+
+async function readResponse(url:URL,limit:number,stage:string,allowSkillHubStorage=false) {
+  const source=url.hostname==='api.skillhub.cn'?'SkillHub':'ClawHub'
+  const budget=AbortSignal.timeout(12_000)
+  for (let attempt=0;;attempt++) {
+    try {
+      return await readOnce(url,limit,allowSkillHubStorage,AbortSignal.any([budget,AbortSignal.timeout(6000)]))
+    } catch (error) {
+      if (error instanceof BadRequestException) throw error
+      let wait:number|undefined
+      let detail='连接失败'
+      if (error instanceof UpstreamHttpFailure) {
+        if ([401,403,404].includes(error.status)) throw new BadRequestException(source+' 的'+stage+'未开放，或需要授权')
+        detail=error.status===429?'请求过于频繁':'上游返回 '+error.status
+        if (error.status===429 || error.status>=500) wait=retryDelay(error)
+      } else if (error instanceof Error && error.name==='TimeoutError') {
+        detail='请求超时'
+        wait=250
+      } else if (error instanceof TypeError) {
+        wait=250
+      }
+      if (attempt===0 && !budget.aborted && wait!==undefined && wait<=2000) {
+        await delay(wait,undefined,{signal:budget}).catch(()=>undefined)
+        if (!budget.aborted) continue
+      }
+      throw new BadGatewayException(source+' 读取'+stage+'失败（'+detail+'），请稍后重试')
+    }
+  }
+}
+
+async function json(url:URL,stage:string) {
+  try { return object(JSON.parse((await readResponse(url,256*1024,stage)).toString('utf8'))) }
   catch (error) {
     if (error instanceof SyntaxError) throw new BadGatewayException('上游技能信息格式异常')
     throw error
   }
 }
 
-async function external(body: unknown): Promise<Import> {
+async function externalHead(body: unknown) {
   const kind = field(body,'source',7,8)
   if (kind !== 'skillhub' && kind !== 'clawhub') throw new BadRequestException('未知技能来源')
   const owner = field(body,'owner',1,100)
@@ -86,19 +128,45 @@ async function external(body: unknown): Promise<Import> {
   const skillHub = kind === 'skillhub'
   const host = skillHub ? 'https://api.skillhub.cn' : 'https://clawhub.ai'
   const endpoint = new URL('/api/v1/skills/' + encodeURIComponent(slug), host)
-  if (!skillHub) endpoint.searchParams.set('ownerHandle',owner)
-  const info = await json(endpoint)
+  endpoint.searchParams.set(skillHub ? 'namespace' : 'ownerHandle',owner)
+  const info = await json(endpoint,'技能详情')
   const metadata = object(info.skill)
-  if (text(object(info.owner).handle).toLowerCase() !== owner.toLowerCase() || metadata.slug !== slug) {
-    throw new BadRequestException('上游返回的技能作者或标识与所选条目不一致')
+  const matchesPublisher = skillHub ? matchesSkillHubNamespace(info.namespace,owner,slug)
+    : text(object(info.owner).handle).toLowerCase()===owner.toLowerCase()
+  if (!matchesPublisher || metadata.slug !== slug) {
+    throw new BadRequestException(skillHub ? 'SkillHub 返回的命名空间或技能标识与所选条目不一致'
+      : 'ClawHub 返回的作者或技能标识与所选条目不一致')
   }
-  const version = requestedVersion || text(object(info.latestVersion).version)
+  const latestVersion = text(object(info.latestVersion).version)
+  return {kind,owner,slug,skillHub,host,endpoint,metadata,latestVersion,requestedVersion} as const
+}
+
+export function externalCoordinates(origin:SkillOrigin|null) {
+  if (!origin || origin.kind==='zip') throw new BadRequestException('此技能没有可检测的市场来源')
+  const [owner,slug,...rest] = origin.label.split('/')
+  if (rest.length || !owner || !slug) throw new BadRequestException('市场来源坐标无效')
+  return {source:origin.kind,owner,slug}
+}
+
+export async function detectExternalVersion(origin:SkillOrigin|null) {
+  const {latestVersion} = await externalHead(externalCoordinates(origin))
+  if (!safeCoordinate.test(latestVersion)) throw new BadRequestException('该技能没有可验证的市场版本')
+  return latestVersion
+}
+
+export async function external(body:unknown, requireLatest=false):Promise<Import> {
+  const {kind,owner,slug,skillHub,host,endpoint,metadata,latestVersion,requestedVersion}=await externalHead(body)
+  if (requireLatest && requestedVersion!==latestVersion) throw new ConflictException('市场版本已变化，请重新检测')
+  const version = requestedVersion || latestVersion
   if (!safeCoordinate.test(version)) throw new BadRequestException('该技能没有可验证的版本')
   const versionUrl = new URL(endpoint)
   versionUrl.pathname += skillHub ? '/files' : '/versions/' + encodeURIComponent(version)
   if (skillHub) versionUrl.searchParams.set('version',version)
-  const exact = await json(versionUrl)
+  const exact = await json(versionUrl,'版本清单')
   const selected = skillHub ? exact : object(exact.version)
+  if (skillHub && !matchesSkillHubNamespace(exact.namespace,owner,slug)) {
+    throw new BadRequestException('SkillHub 版本文件清单与所选命名空间不一致')
+  }
   if (selected.version !== version || !Array.isArray(selected.files)) throw new BadRequestException('无法确认准确的上游版本')
   const entries = selected.files.map(object)
   const entry = entries.find(item => item.path === 'SKILL.md')
@@ -107,10 +175,10 @@ async function external(body: unknown): Promise<Import> {
   fileUrl.pathname += '/file'
   fileUrl.searchParams.set('path','SKILL.md')
   fileUrl.searchParams.set('version',version)
-  const bytes = await readResponse(fileUrl,DOC_LIMIT,skillHub)
+  const bytes = await readResponse(fileUrl,DOC_LIMIT,'SKILL.md',skillHub)
   const digest = sha256(bytes)
   if (digest !== text(entry.sha256).toLowerCase()) throw new BadGatewayException('来源文件与版本摘要不一致')
-  const link = skillHub ? host + '/' + encodeURIComponent(owner) + '/' + encodeURIComponent(slug)
+  const link = skillHub ? 'https://skillhub.cn/skills/' + encodeURIComponent(owner) + '/' + encodeURIComponent(slug)
     : host + '/' + encodeURIComponent(owner) + '/skills/' + encodeURIComponent(slug)
   return {
     name:(text(metadata.displayName) || slug).slice(0,80),
@@ -207,30 +275,51 @@ export class SkillImportController {
   @Post(':source')
   async confirm(@Req() req: WorkspaceRequest, @Param('workspaceId') workspaceId: string,
     @Param('source') source: string, @Body() body: unknown) {
-    await requireWorkspaceAccess(req,workspaceId,true)
+    const user=await requireWorkspaceAccess(req,workspaceId,true)
     const name = field(body,'name',1,80)
     const description = field(body,'description',1,250)
     const digest = field(body,'digest',64,64)
     const candidate = await this.read(source,body)
     if (candidate.origin.digest !== digest) throw new ConflictException('文件内容已变化，请重新预览')
-    const { rows:[draft] } = await pool.query(`
-      INSERT INTO vacp_skills(id,workspace_id,name,description,content,origin)
-      SELECT $1,$2,$3,$4,$5,$6 WHERE EXISTS (
-        SELECT 1 FROM vacp_members WHERE workspace_id=$2 AND user_id=$7 AND role IN ('owner','admin')
-      )
-      ON CONFLICT DO NOTHING RETURNING id
-    `, [randomUUID(),workspaceId,name,description,candidate.content,candidate.origin,
-      (await requireWorkspaceAccess(req,workspaceId,true)).id])
-    if (draft) return draft
-    await requireWorkspaceAccess(req,workspaceId,true)
-    const { rows:[existing] } = await pool.query<{id:string; digest:string}>(`
-      SELECT id,origin->>'digest' AS digest FROM vacp_skills
-      WHERE workspace_id=$1 AND origin->>'kind'=$2 AND origin->>'label'=$3
-        AND COALESCE(origin->>'version',origin->>'digest')=$4
-    `, [workspaceId,candidate.origin.kind,candidate.origin.label,candidate.origin.version ?? digest])
-    if (!existing) throw new ConflictException('已有同名技能，请换一个仓库名称')
-    if (existing.digest !== digest) throw new ConflictException('同一上游版本的内容与已导入版本不一致')
-    return { id:existing.id }
+    const version=candidate.origin.version??'1.0.0'
+    const db=await pool.connect()
+    try {
+      await db.query('BEGIN')
+      const access=await db.query(`
+        SELECT 1 FROM vacp_members WHERE workspace_id=$1 AND user_id=$2 AND role IN ('owner','admin') FOR SHARE
+      `,[workspaceId,user.id])
+      if (!access.rowCount) throw new ConflictException('工作空间权限已变化，请重新加载')
+      const {rows:[created]}=await db.query<{id:string}>(`
+        INSERT INTO vacp_skills(id,workspace_id,name,description,content,origin) VALUES($1,$2,$3,$4,$5,$6)
+        ON CONFLICT DO NOTHING RETURNING id
+      `,[randomUUID(),workspaceId,name,description,candidate.content,candidate.origin])
+      let draft=created && {...created,name,description,content:candidate.content}
+      if (!draft) {
+        const {rows:[existing]}=await db.query<{id:string;name:string;description:string;content:string;digest:string}>(`
+          SELECT id,name,description,content,origin->>'digest' AS digest FROM vacp_skills
+          WHERE workspace_id=$1 AND origin->>'kind'=$2 AND origin->>'label'=$3
+            AND COALESCE(origin->>'version',origin->>'digest')=$4 FOR UPDATE
+        `,[workspaceId,candidate.origin.kind,candidate.origin.label,candidate.origin.version??digest])
+        if (!existing) throw new ConflictException('已有同名技能，请换一个仓库名称')
+        if (existing.digest!==digest) throw new ConflictException('同一上游版本的内容与已导入版本不一致')
+        const {rows:[release]}=await db.query<{id:string;status:string}>(`
+          SELECT id,review_status AS status FROM vacp_skill_releases WHERE skill_id=$1 AND version=$2
+            AND (install_requested OR review_status<>'pending')
+        `,[existing.id,version])
+        if (release) {
+          await db.query('COMMIT')
+          return {id:existing.id,releaseId:release.id,version,status:release.status,alreadyImported:true}
+        }
+        if (sha256(Buffer.from(existing.content,'utf8'))!==digest) throw new ConflictException('仓库正文已修改，请恢复市场原文或另存为自有技能')
+        draft=existing
+      }
+      const release=await queueSkillInstallation(db,workspaceId,draft.id,user.id,{...draft,version,digest,origin:candidate.origin})
+      await db.query('COMMIT')
+      return {id:draft.id,releaseId:release.id,version,status:release.status,alreadyImported:false}
+    } catch(error) {
+      await db.query('ROLLBACK')
+      throw error
+    } finally {db.release()}
   }
 
   private read(source:string,body:unknown) {

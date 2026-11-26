@@ -2,6 +2,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 
 const base = process.env.VACP_URL ?? 'http://127.0.0.1:3320'
 const token = process.env.VACP_NODE_TOKEN
+const delegationTarget = process.env.VACP_MOCK_DELEGATE_TO
 if (!token) throw new Error('Configure VACP_NODE_TOKEN before starting the Mock Connector')
 
 async function post(path, body) {
@@ -22,10 +23,20 @@ while (true) {
   try {
     const { task } = await post('poll')
     if (task) {
-      const result = await post('tasks/' + task.id + '/complete', {
-        lease: task.lease, result: 'Mock Connector 已收到：' + task.input,
-      })
-      if (result) console.log('Completed task ' + task.id)
+      const sender = task.teamContext?.sender
+      const author = sender ? sender.displayName + '：' : ''
+      if (delegationTarget && task.teamContext?.canDelegate && !task.childResults?.length) {
+        const child=await post('tasks/' + task.id + '/delegate',{
+          lease:task.lease,targetAgentId:delegationTarget,delegationKey:task.id,input:task.input,
+        })
+        if (child) console.log('Delegated task ' + child.id)
+      } else {
+        const reports = task.childResults?.map(child=>child.result ?? '子任务 · '+child.status).join('\n')
+        const result = await post('tasks/' + task.id + '/complete', {
+          lease: task.lease, result: ('Mock Connector 已收到：' + author + task.input + (reports ? '\n'+reports : '')).slice(0,4000),
+        })
+        if (result) console.log('Completed task ' + task.id)
+      }
     }
   } catch (error) {
     if (error.message === 'Invalid node credential') throw error

@@ -2,6 +2,8 @@ import { createVacpClient } from './account-client.js'
 import { Readable } from 'node:stream'
 import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { createWorkspaceModels } from './models.js'
 import { mountRemoteConversations } from './remote-conversations.js'
@@ -13,7 +15,15 @@ export const inject = ['webServer', 'credentials', 'llm', 'profileContext', 'plu
 
 const credential = 'vacp-account/default'
 const path = '/api/vacp-plugin/account'
-const instance = { instanceId: randomUUID(), hostName: hostname().trim().slice(0,160) || '未知主机', version: manifest.version }
+async function profileInstance(dir) {
+  const path = join(dir,'vacp-instance-id')
+  await writeFile(path,randomUUID(),{flag:'wx',mode:0o600}).catch(error=>{
+    if (error.code!=='EEXIST') throw error
+  })
+  const instanceId = (await readFile(path,'utf8')).trim()
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(instanceId)) throw new Error('Invalid VACP instance ID')
+  return {instanceId,hostName:hostname().trim().slice(0,160)||'未知主机',version:manifest.version}
+}
 
 function send(res, status, data) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
@@ -41,16 +51,16 @@ async function readLogin(req) {
   return { address: address.trim(), email: email.trim(), password }
 }
 
-function accountView(account, workspaces, remoteConversations) {
-  return {
-    account: { email: account.email, address: account.address },
-    instanceId: instance.instanceId,
-    remoteConversations,
-    workspaces: workspaces.map(({ id, name, role, models }) => ({ id, name, role, models: models ?? [] })),
-  }
-}
-
 export async function apply(ctx) {
+  const instance = await profileInstance(ctx.profileContext.dir)
+  function accountView(account, workspaces, remoteConversations) {
+    return {
+      account: { email: account.email, address: account.address },
+      instanceId: instance.instanceId,
+      remoteConversations,
+      workspaces: workspaces.map(({ id, name, role, models }) => ({ id, name, role, models: models ?? [] })),
+    }
+  }
   const providers = await createWorkspaceModels(ctx)
   const pluginUpdate = createPluginUpdate(ctx)
   let queue = Promise.resolve()
@@ -84,6 +94,39 @@ export async function apply(ctx) {
     await remote?.sync(account, workspaces)
   }
 
+  async function prepareSessionModel(controller, source, workspace, sessionId, alias, signal) {
+    try {
+      if (typeof alias!=='string' || !/^[\w./:-]{1,80}$/.test(alias)) throw new Error('Invalid gateway model')
+      const current=await run(async()=>{
+        signal.throwIfAborted()
+        const account=await readAccount()
+        if (account?.token!==source.token || account?.address!==source.address) throw new Error('VACP account changed')
+        const workspaces=await createVacpClient(account.address).listWorkspaces(account.token)
+        signal.throwIfAborted()
+        if (!workspaces.some(item=>item.id===workspace && item.models?.includes(alias))) throw new Error('Unavailable gateway model')
+        providers.sync(account,workspaces)
+        return account
+      })
+      if (!current) throw new Error('VACP plugin disposed')
+      const selection={provider:'vacp-'+workspace,model:alias}
+      const resolved=await controller.resolveAgent(sessionId)
+      if (!resolved.agent) throw new Error('DSH session unavailable')
+      const agent=resolved.agent
+      const selected=agent.model.current()
+      if (selected?.provider===selection.provider && selected.model===selection.model) return
+      await ctx.llm.resolveCallConfig(selection)
+      signal.throwIfAborted()
+      await run(async()=>{
+        const active=await readAccount()
+        signal.throwIfAborted()
+        if (active?.token!==current.token || active?.address!==current.address) throw new Error('VACP account changed')
+        await agent.runMaintenance(async()=>{ agent.model.select(selection) })
+      })
+    } catch (cause) {
+      throw Object.assign(new Error('Unable to select the workspace gateway model',{cause}),{code:'VACP_MODEL'})
+    }
+  }
+
   let reporting = false
   function report(account) {
     if (!account || disposed || reporting) return
@@ -99,7 +142,7 @@ export async function apply(ctx) {
   })
   if (process.env.VACP_DSH_REMOTE_CONVERSATIONS === '1') {
     ctx.inject(['sessionController', 'workspaceRegistry', 'fileUploads'], remoteCtx => {
-      const bridge = mountRemoteConversations(remoteCtx, readAccount, run, instance)
+      const bridge = mountRemoteConversations(remoteCtx, readAccount, run, instance, prepareSessionModel)
       remote = bridge
       void run(async () => {
         const account = await readAccount()

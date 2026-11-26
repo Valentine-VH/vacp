@@ -1,42 +1,118 @@
 import { BadRequestException, ConflictException, Controller, Body, ForbiddenException, Get, Header, HttpCode,
-  HttpException, HttpStatus, NotFoundException, Param, PayloadTooLargeException, Post, Req, Res } from '@nestjs/common'
+  HttpException, HttpStatus, NotFoundException, Param, Post, Put, Query, Req, Res } from '@nestjs/common'
 import { createHash, randomUUID } from 'node:crypto'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer } from 'ws'
 import { accountHash, readInstance, rememberInstance } from './agent-plugin-sessions.js'
 import { pool } from './database.js'
-import { uuid } from './identity.js'
+import { actor, uuid } from './identity.js'
 import { requireWorkspaceAccess, type WorkspaceRequest } from './workspace-access.js'
-import { readFileRelaySettings, type FileRelaySettings } from './file-relay-settings.js'
+import { readFileRelaySettings, promptFiles, reserveFileRelay, validFilename } from './file-relay-settings.js'
+import { bindTeamDevice,claimTeamDshTask,finishTeamDshTask,updateTeamDshDraft } from './team-dsh.js'
 
 type Scope = { id: string; userId: string; name: string }
-type SharedSession = { id: string; title: string }
+type SharedSession = { id: string; title: string; updatedAt: number; groups: string[] }
+type LocalGroup = { id: string; name: string }
 type Delivery = 'pending' | 'accepted' | 'rejected' | 'unknown'
 type FileCard = { name: string; bytes: number }
 type Message = { seq: number; role: 'user' | 'assistant'; text: string; files?: FileCard[] }
+type ModelSelection = { provider:string; model:string; reasoningEffort?:string }
+type Choice = {id:string;name:string}
+type PermissionSettings = { current:string; options:Choice[] }
+type ModelCatalogue = { current:ModelSelection|null; fallback:ModelSelection|null;
+  groups:{id:string;name:string;models:(Choice & {reasoning?:{efforts:Choice[];defaultEffort?:string}})[]}[];
+  permissions?:PermissionSettings }
+const traceTypes=['turn/start','turn/end','step/start','step/end','request/header','tool/call',
+  'tool/result','compaction/start','compaction/end','user/message','assistant/message','context/update'] as const
+type TraceEntry = {seq:number;time:number;type:typeof traceTypes[number];turn?:number;step?:number;name?:string;result?:string;callId?:string;compactionId?:string}
+const statFields=['turns','steps','totalTokens','tokensPerSecond','cachePercent','contextPercent'] as const
+type SessionStats = Partial<Record<typeof statFields[number],number>>
 type Frame = { type: 'snapshot'; messages: Message[]; draft: string; running?: boolean }
   | { type: 'message'; message: Message }
   | { type: 'draft'; text: string } | { type: 'draft'; reset: true }
   | { type: 'activity' }
+  | { type: 'model'; current:ModelSelection|null }
+  | { type: 'permission'; current:string }
+  | { type: 'trace'; entry:TraceEntry }
+  | { type: 'telemetry'; stats:SessionStats; trace?:TraceEntry[] }
   | { type: 'state'; result: string }
 type Watch = { session: string; emit: (frame: Frame) => void; end: () => void }
 type Device = Scope & {
-  routeId: string; instanceId?: string; hostName?: string
-  workspace: string; ws: WebSocket; ready: boolean; files: boolean; sessions: Map<string, SharedSession>
+  routeId: string; instanceId?: string; hostName?: string; teamNode?:string
+  workspace: string; ws: WebSocket; ready: boolean; files: boolean; canCreate: boolean; sessions: Map<string, SharedSession>
+  modelRouting: boolean
+  modelPicker: boolean
+  modelQueries: Map<string,{session:string;finish:(result?:unknown)=>void}>
   watches: Map<string, Watch>; prompts: Map<string, (status: Delivery) => void>
+  pendingCatalogue?: Map<string, SharedSession>
+  pendingGroups?: LocalGroup[]
+  groups?: LocalGroup[]
+  teamFiles: Map<string,()=>void>
+  creation?: { id: string; finish: (result?: SharedSession | false) => void }
 }
 
 const devices = new Map<string, Device>()
 const deviceKey = (workspace: string, account: string) => workspace + '/' + account
 const sessionId = (id: unknown): id is string => typeof id === 'string' && /^[a-z0-9_-]{1,160}$/i.test(id)
 const wireLimit = 512 * 1024
-let activeFileRelays = 0
-const validFilename = (name: unknown): name is string => typeof name === 'string' &&
-  name.trim() !== '' && name.length <= 160 && !/[\\/\u0000-\u001f\u007f]/u.test(name) && name !== '.' && name !== '..'
-
+const defaultScope = 'default'
+const createdSessionId = (scope: string, id: string) => 'session-vacp-chat-' + scope + '-' + id
 function object(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? value as Record<string, unknown> : {}
+}
+
+const modelField = (value:unknown):value is string =>
+  typeof value==='string' && value.length>0 && value.length<=200 && !/[\u0000-\u001f\u007f]/u.test(value)
+
+function readModel(value:unknown):ModelSelection|undefined {
+  const {provider,model,reasoningEffort}=object(value)
+  if (modelField(provider) && modelField(model) && (reasoningEffort===undefined || modelField(reasoningEffort))) {
+    return {provider,model,...(reasoningEffort===undefined?{}:{reasoningEffort})}
+  }
+}
+
+function readChoices(values:unknown):Choice[] {
+  return Array.isArray(values)?values.flatMap(value=>{
+    const {id,name}=object(value)
+    return modelField(id) && modelField(name) ? [{id,name}] : []
+  }):[]
+}
+
+function readTrace(value:unknown):TraceEntry|undefined {
+  const {seq,time,type,turn,step,name,result,callId,compactionId}=object(value)
+  const kind=traceTypes.find(entry=>entry===type)
+  if (!kind || typeof seq!=='number' || !Number.isSafeInteger(seq) || seq<0 ||
+    typeof time!=='number' || !Number.isSafeInteger(time) || time<0 || time>8.64e15) return
+  return {seq,time,type:kind,
+    ...(typeof turn==='number' && Number.isSafeInteger(turn) && turn>=0?{turn}:{}),
+    ...(typeof step==='number' && Number.isSafeInteger(step) && step>=0?{step}:{}),
+    ...(typeof name==='string' && /^[\w./:-]{1,100}$/.test(name) && (kind==='request/header' || kind==='tool/call')?{name}:{}),
+    ...(typeof callId==='string' && /^[\w./:-]{1,100}$/.test(callId) && (kind==='tool/call' || kind==='tool/result')?{callId}:{}),
+    ...(typeof compactionId==='string' && /^[\w./:-]{1,100}$/.test(compactionId) &&
+      (kind==='compaction/start' || kind==='compaction/end')?{compactionId}:{}),
+    ...(typeof result==='string' && ['completed','error','canceled','cancelled','aborted'].includes(result)?{result}:{}),
+  }
+}
+
+function readModelCatalogue(value:unknown):ModelCatalogue|undefined {
+  const {current,fallback,groups,permissions}=object(value)
+  if (!Array.isArray(groups)) return
+  const permission=object(permissions)
+  return { current:readModel(current)??null,fallback:readModel(fallback)??null,
+    ...(modelField(permission.current)?{permissions:{current:permission.current,options:readChoices(permission.options)}}:{}),
+    groups:groups.flatMap(value=>{
+      const {id,name,models}=object(value)
+      if (!modelField(id) || !modelField(name) || !Array.isArray(models)) return []
+      return [{id,name,models:models.flatMap(value=>{
+        const {id,name,reasoning}=object(value)
+        if (!modelField(id) || !modelField(name)) return []
+        const {efforts:raw,defaultEffort}=object(reasoning)
+        const efforts=readChoices(raw)
+        return [{id,name,...(efforts.length?{reasoning:{efforts,
+          ...(efforts.some(effort=>effort.id===defaultEffort)?{defaultEffort:defaultEffort as string}:{})}}:{})}]
+      })}]
+    }) }
 }
 
 function readMessage(value: unknown): Message | undefined {
@@ -50,27 +126,6 @@ function readMessage(value: unknown): Message | undefined {
   return {seq, role, text, ...(files.length ? { files } : {})}
 }
 
-function promptFiles(input: unknown, settings: FileRelaySettings) {
-  if (!Array.isArray(input)) throw new BadRequestException('附件格式无效')
-  if (!settings.enabled) throw new ForbiddenException('系统已停用 DSH 附件中转')
-  if (input.length > settings.maxFiles) throw new BadRequestException('每条消息最多发送 ' + settings.maxFiles + ' 个文件')
-  const uploadLimit = settings.maxTotalKiB * 1024
-  const error = '每条消息的文件总大小不能超过 ' + settings.maxTotalKiB + ' KiB'
-  let bytes = 0
-  return input.map(item => {
-    const {name, data} = object(item)
-    if (!validFilename(name) || typeof data !== 'string' || !data.length) {
-      throw new BadRequestException('文件名或内容无效')
-    }
-    if (data.length > 4 * Math.ceil(uploadLimit / 3)) throw new PayloadTooLargeException(error)
-    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw new BadRequestException('文件编码无效')
-    const decoded = Buffer.from(data, 'base64')
-    if (decoded.toString('base64') !== data) throw new BadRequestException('文件编码无效')
-    bytes += decoded.length
-    if (bytes > uploadLimit) throw new PayloadTooLargeException(error)
-    return { name, data }
-  })
-}
 
 function readFrame(value: unknown): Frame | undefined {
   const frame = object(value)
@@ -80,6 +135,25 @@ function readFrame(value: unknown): Frame | undefined {
       draft: frame.draft, ...(frame.running === true ? { running: true } : {}) }
   }
   if (frame.type === 'activity') return { type: 'activity' }
+  if (frame.type === 'model') {
+    const current=frame.current===null ? null : readModel(frame.current)
+    if (current!==undefined) return {type:'model',current}
+  }
+  if (frame.type==='permission' && modelField(frame.current)) return {type:'permission',current:frame.current}
+  if (frame.type==='trace') {
+    const entry=readTrace(frame.entry)
+    if (entry) return {type:'trace',entry}
+  }
+  if (frame.type==='telemetry') {
+    const raw=object(frame.stats)
+    const stats:SessionStats={}
+    for (const key of statFields) {
+      const value=raw[key]
+      if (typeof value==='number' && Number.isFinite(value) && value>=0) stats[key]=value
+    }
+    return {type:'telemetry',stats,...(Array.isArray(frame.trace)
+      ? {trace:frame.trace.slice(-80).map(readTrace).filter(entry=>entry!==undefined)} : {})}
+  }
   if (frame.type === 'message') {
     const message = readMessage(frame.message)
     if (message) return {type: 'message', message}
@@ -96,12 +170,13 @@ function readFrame(value: unknown): Frame | undefined {
 async function scope(workspace: string, account: { tokenHash: string } | { id: string }) {
   const { rows: [result] } = await pool.query<Scope>(`
     SELECT a.id,a.user_id AS "userId",a.device AS name
-    FROM vacp_plugin_accounts a JOIN vacp_members m ON m.user_id=a.user_id AND m.workspace_id=$1
+    FROM vacp_plugin_accounts a
     WHERE a.${'id' in account ? 'id' : 'token_hash'}=$2 AND a.plugin='dsh'
-      AND a.expires_at>now() AND m.role<>'viewer' AND NOT EXISTS (
-        SELECT 1 FROM vacp_plugin_workspace_revocations r WHERE r.account_id=a.id AND r.workspace_id=$1
-      )
-  `, [workspace, 'id' in account ? account.id : account.tokenHash])
+      AND a.expires_at>now() AND ($1::uuid IS NULL OR (
+        EXISTS (SELECT 1 FROM vacp_members m WHERE m.user_id=a.user_id AND m.workspace_id=$1 AND m.role<>'viewer')
+        AND NOT EXISTS (SELECT 1 FROM vacp_plugin_workspace_revocations r WHERE r.account_id=a.id AND r.workspace_id=$1)
+      ))
+  `, [workspace===defaultScope ? null : workspace, 'id' in account ? account.id : account.tokenHash])
   return result
 }
 
@@ -112,18 +187,64 @@ function tell(device: Device, msg: object) {
 }
 
 function receive(device: Device, msg: Record<string, unknown>) {
-  if (msg.type === 'catalog' && Array.isArray(msg.sessions) && msg.sessions.length <= 20) {
-    const sessions = new Map<string, SharedSession>()
+  if (msg.type === 'catalog' && Array.isArray(msg.sessions) && msg.sessions.length <= 200) {
+    const groups = Array.isArray(msg.groups) ? msg.groups.slice(0,1000).flatMap(value=>{
+      const {id,name}=object(value)
+      return sessionId(id) && typeof name==='string' && name.trim() ? [{id,name:name.slice(0,160)}] : []
+    }) : undefined
+    if (msg.first === true) {
+      device.pendingCatalogue = new Map()
+      device.pendingGroups = groups
+    }
+    const sessions = msg.paged === true ? device.pendingCatalogue : new Map<string, SharedSession>()
+    if (!sessions) { device.ws.close(1008); return }
     for (const item of msg.sessions) {
       if (sessionId(item?.id) && typeof item.title === 'string') {
-        sessions.set(item.id, { id: item.id, title: item.title.slice(0, 160) })
+        sessions.set(item.id, { id: item.id, title: item.title.slice(0, 160),
+          updatedAt: Number.isSafeInteger(item.updatedAt) ? item.updatedAt : 0,
+          groups:Array.isArray(item.groups) ? item.groups.slice(0,1000).filter(sessionId) : [] })
       }
     }
+    if (sessions.size>20_000) { device.ws.close(1009); return }
+    if (msg.paged === true && msg.last !== true) return
+    device.groups = msg.paged === true ? device.pendingGroups : groups
+    device.pendingCatalogue = undefined
+    device.pendingGroups = undefined
     device.sessions = sessions
+    device.canCreate = msg.canCreate === true
     device.ready = true
     for (const watch of device.watches.values()) if (!sessions.has(watch.session)) watch.end()
   }
   if (typeof msg.id !== 'string') return
+  if (msg.type==='model-response') {
+    const pending=device.modelQueries.get(msg.id)
+    if (pending && device.sessions.has(pending.session)) pending.finish(msg.result)
+    return
+  }
+  if (msg.type==='team-files-received' && device.teamNode) {
+    device.teamFiles.get(msg.id)?.()
+    return
+  }
+  if (msg.type==='team-draft' && device.teamNode && uuid.test(msg.id) && typeof msg.text==='string' &&
+    msg.text.length<=8000 && typeof msg.revision==='number' && Number.isSafeInteger(msg.revision) &&
+    msg.revision>0 && msg.revision<=100_000) {
+    void updateTeamDshDraft(device.teamNode,msg.id,msg.revision,msg.text).catch(()=>device.ws.terminate())
+    return
+  }
+  if (msg.type === 'create-result' && device.creation?.id === msg.id) {
+    const created = device.sessions.get(createdSessionId(device.workspace, msg.id))
+    device.creation.finish(msg.status === 'created' ? created : false)
+    return
+  }
+  if (msg.type==='team-result' && device.teamNode && uuid.test(msg.id)) {
+    device.teamFiles.get(msg.id)?.()
+    const text=typeof msg.text==='string' ? msg.text.slice(0,8000) : ''
+    const error=msg.status==='completed' && text ? null : msg.reason==='model'
+      ? 'DSH 无法使用已配置的网关模型，请检查模型同步、可用状态和会话。'
+      : 'DSH 未返回可展示结果，请在专用会话查看详情。'
+    void finishTeamDshTask(device.teamNode,msg.id,error ? null : text,error).catch(()=>device.ws.terminate())
+    return
+  }
   if (msg.type === 'frame') {
     const watch = device.watches.get(msg.id)
     if (!watch || !device.sessions.has(watch.session)) return
@@ -161,7 +282,34 @@ export function installDshConnector(server: Server) {
       checking = true
       try {
         if (!await scope(device.workspace, { id: device.id })) ws.close(1008)
-        else tell(device, { type: 'heartbeat' })
+        else {
+          tell(device, { type: 'heartbeat' })
+          if (device.teamNode && device.ws.readyState===WebSocket.OPEN &&
+            devices.get(deviceKey(device.workspace,device.routeId))===device) {
+            const task=await claimTeamDshTask(device.teamNode)
+            if (task) {
+              const {packet,releaseFiles}=task
+              if (packet.model && !device.modelRouting) {
+                releaseFiles?.()
+                await finishTeamDshTask(device.teamNode,packet.id,null,'请更新 DSH 的 VACP 插件，以使用工作空间模型。')
+                return
+              }
+              if (releaseFiles) {
+                const timer=setTimeout(()=>release(),25_000)
+                function release() {
+                  clearTimeout(timer)
+                  device?.teamFiles.delete(packet.id)
+                  releaseFiles?.()
+                }
+                device.teamFiles.set(packet.id,release)
+              }
+              if (!tell(device,{type:'team-prompt',...packet})) {
+                device.teamFiles.get(packet.id)?.()
+                device.ws.terminate()
+              }
+            }
+          }
+        }
       } catch { ws.terminate() }
       finally { checking = false }
     }, 5000)
@@ -172,7 +320,10 @@ export function installDshConnector(server: Server) {
       const key = deviceKey(device.workspace, device.routeId)
       if (devices.get(key) === device) devices.delete(key)
       for (const watch of device.watches.values()) watch.end()
+      for (const query of device.modelQueries.values()) query.finish()
       for (const settle of device.prompts.values()) settle('unknown')
+      for (const release of device.teamFiles.values()) release()
+      device.creation?.finish()
     })
     ws.on('message', async (data, binary) => {
       try {
@@ -180,7 +331,7 @@ export function installDshConnector(server: Server) {
         const msg = object(JSON.parse(data.toString()))
         if (device) { receive(device, msg); return }
         if (authorizing || msg.type !== 'hello' || msg.v !== 1 || typeof msg.workspace !== 'string' ||
-          !uuid.test(msg.workspace) || typeof msg.token !== 'string') {
+          (!uuid.test(msg.workspace) && msg.workspace!==defaultScope) || typeof msg.token !== 'string') {
           ws.close(1008)
           return
         }
@@ -190,15 +341,19 @@ export function installDshConnector(server: Server) {
         if (!account) { ws.close(1008); return }
         const instance = msg.instance === undefined ? undefined : readInstance(msg.instance)
         if (instance) await rememberInstance(account.id,instance)
+        const teamNode=instance && msg.team===true && msg.workspace!==defaultScope
+          ? await bindTeamDevice(msg.workspace,account.id,instance.id,account.name+' · '+instance.hostName+' · '+instance.id.slice(0,8),msg.teamFiles===true)
+          : undefined
         if (ws.readyState !== WebSocket.OPEN) return
         clearTimeout(hello)
         device = { ...account, routeId: instance ? account.id + '~' + instance.id : account.id,
-          instanceId: instance?.id, hostName: instance?.hostName, workspace: msg.workspace, ws, ready: false, files: msg.files === true,
-          sessions: new Map(), watches: new Map(), prompts: new Map() }
+          instanceId: instance?.id, hostName: instance?.hostName,teamNode, workspace: msg.workspace, ws, ready: false, files: msg.files === true,
+          sessions: new Map(), watches: new Map(), prompts: new Map(), teamFiles:new Map(), canCreate: false,
+          modelRouting: msg.modelRouting===true,modelPicker:msg.modelPicker===true,modelQueries:new Map() }
         const key = deviceKey(device.workspace, device.routeId)
         devices.get(key)?.ws.close(4001, 'replaced')
         devices.set(key, device)
-        tell(device, { type: 'welcome', v: 1 })
+        tell(device, { type: 'welcome', v: 1, catalogPages: true })
       } catch { ws.close(1008) }
     })
   })
@@ -209,41 +364,187 @@ export function installDshConnector(server: Server) {
   }
 }
 
-async function getDevice(req: WorkspaceRequest, workspace: string, id: string, session: string) {
-  const user = await requireWorkspaceAccess(req, workspace)
+const chatActor = (req: WorkspaceRequest, workspace: string) =>
+  workspace===defaultScope ? actor(req) : requireWorkspaceAccess(req, workspace)
+
+async function getDevice(req: WorkspaceRequest, workspace: string, id: string, session?: string) {
+  const user = await chatActor(req, workspace)
   const device = devices.get(deviceKey(workspace, id))
-  if (!device || device.userId !== user.id || !device.sessions.has(session) ||
+  if (!device || device.userId !== user.id ||
     !await scope(workspace, { id: device.id }) || devices.get(deviceKey(workspace, id)) !== device ||
-    device.ws.readyState !== WebSocket.OPEN || !device.sessions.has(session)) {
+    device.ws.readyState !== WebSocket.OPEN || (session && !device.sessions.has(session))) {
     throw new NotFoundException('设备离线或会话授权已失效')
   }
   return device
 }
 
-@Controller('api/v1/workspaces/:workspace/dsh-conversations')
+async function onlineDevices(userId: string, workspace?: string, id?: string) {
+  const owned = [...devices.values()].filter(device => device.ready && (!workspace || device.workspace===workspace) &&
+    (id===undefined || device.routeId===id) &&
+    device.userId===userId && device.ws.readyState===WebSocket.OPEN)
+  const allowed = await Promise.all(owned.map(device=>scope(device.workspace,{id:device.id})))
+  return owned.filter((device,index)=>allowed[index] && devices.get(deviceKey(device.workspace,device.routeId))===device &&
+    device.ws.readyState===WebSocket.OPEN)
+}
+
+const deviceInfo = (device: Device) => ({id:device.routeId,name:device.name,hostName:device.hostName,
+  instanceId:device.instanceId ?? device.id})
+
+@Controller(['api/v1/workspaces/:workspace/dsh-conversations','api/v1/dsh-conversations'])
 export class DshConversationsController {
+  @Get('devices')
+  @Header('Cache-Control','no-store')
+  async discover(@Req() req: WorkspaceRequest, @Param('workspace') workspace?: string) {
+    const user = workspace ? await chatActor(req,workspace) : await actor(req)
+    const online = await onlineDevices(user.id,workspace)
+    const ids = [...new Set(online.map(device=>device.workspace).filter(id=>id!==defaultScope))]
+    const {rows} = ids.length ? await pool.query<{id:string;name:string}>(`
+      SELECT w.id,w.name FROM vacp_workspaces w JOIN vacp_members m ON m.workspace_id=w.id
+      WHERE w.id=ANY($1::uuid[]) AND m.user_id=$2 AND m.role<>'viewer'
+    `,[ids,user.id]) : {rows:[]}
+    const names = new Map(rows.map(row=>[row.id,row.name]))
+    const result = new Map<string,ReturnType<typeof deviceInfo> & {scopes:{id:string;name:string}[];groups:LocalGroup[];supportsGroups:boolean}>()
+    for (const device of online) {
+      const name = device.workspace===defaultScope ? '默认（无工作空间）' : names.get(device.workspace)
+      if (name===undefined || devices.get(deviceKey(device.workspace,device.routeId))!==device ||
+        device.ws.readyState!==WebSocket.OPEN) continue
+      const item = result.get(device.routeId) ?? {...deviceInfo(device),scopes:[],groups:[],supportsGroups:false}
+      item.scopes.push({id:device.workspace,name})
+      if (device.groups) {
+        item.supportsGroups=true
+        for (const group of device.groups) {
+          if (!item.groups.some(existing=>existing.id===group.id)) item.groups.push(group)
+        }
+      }
+      result.set(device.routeId,item)
+    }
+    return [...result.values()]
+  }
+
+  @Get('devices/:device/catalogue')
+  @Header('Cache-Control','no-store')
+  async catalogue(@Req() req:WorkspaceRequest,@Param('workspace') workspace:string|undefined,
+    @Param('device') id:string,@Query('group') group?:string) {
+    if (!sessionId(group)) throw new BadRequestException('无效的 DSH 工作区')
+    const user = workspace ? await chatActor(req,workspace) : await actor(req)
+    const sources = (await onlineDevices(user.id,workspace,id))
+      .filter(device=>device.groups?.some(item=>item.id===group))
+      .sort((a,b)=>Number(b.workspace===defaultScope)-Number(a.workspace===defaultScope) || a.workspace.localeCompare(b.workspace))
+    const sessions = new Map<string,SharedSession & {scope:string;files:boolean;modelPicker:boolean}>()
+    for (const source of sources) {
+      for (const session of source.sessions.values()) {
+        if (session.groups.includes(group) && !sessions.has(session.id)) {
+          sessions.set(session.id,{...session,scope:source.workspace,files:source.files,modelPicker:source.modelPicker})
+        }
+      }
+    }
+    return { available:sources.length>0,createScope:sources.find(source=>source.canCreate)?.workspace,
+      sessions:[...sessions.values()].sort((left,right)=>right.updatedAt-left.updatedAt) }
+  }
+
   @Get('file-relay-settings')
   @Header('Cache-Control','no-store')
-  async fileRelay(@Req() req: WorkspaceRequest, @Param('workspace') workspace: string) {
-    await requireWorkspaceAccess(req, workspace)
+  async fileRelay(@Req() req: WorkspaceRequest, @Param('workspace') workspace = defaultScope) {
+    await chatActor(req, workspace)
     const { enabled, maxFiles, maxTotalKiB } = await readFileRelaySettings()
     return { enabled, maxFiles, maxTotalKiB }
   }
 
   @Get()
-  async list(@Req() req: WorkspaceRequest, @Param('workspace') workspace: string) {
-    const user = await requireWorkspaceAccess(req, workspace)
-    const owned = [...devices.values()].filter(device => device.ready && device.workspace === workspace &&
-      device.userId === user.id && device.ws.readyState === WebSocket.OPEN)
-    const allowed = await Promise.all(owned.map(device => scope(workspace, { id: device.id })))
-    return owned.flatMap((device, index) => allowed[index] && devices.get(deviceKey(workspace,device.routeId)) === device
-      ? [{ id: device.routeId, name: device.name, hostName: device.hostName, instanceId: device.instanceId ?? device.id,
-        files: device.files, sessions: [...device.sessions.values()] }]
-      : [])
+  async list(@Req() req: WorkspaceRequest, @Param('workspace') workspace = defaultScope, @Query('device') id?: string) {
+    const user = await chatActor(req, workspace)
+    const online = await onlineDevices(user.id,workspace,id)
+    return online.map(device=>({...deviceInfo(device),files:device.files,canCreate:device.canCreate,
+      sessions:[...device.sessions.values()].sort((left,right)=>right.updatedAt-left.updatedAt)}))
+  }
+
+  @Post(':device/sessions')
+  async create(@Req() req: WorkspaceRequest, @Param('workspace') workspace = defaultScope,
+    @Param('device') id: string, @Body() body?: { id?: unknown; group?: unknown }) {
+    if (typeof body?.id !== 'string' || !uuid.test(body.id)) throw new BadRequestException('无效的新建请求')
+    const device = await getDevice(req, workspace, id)
+    if (!device.canCreate) throw new ForbiddenException('请在该客户端的 Chat 授权中允许新建会话')
+    const group=body.group
+    if (group!==undefined && (!sessionId(group) || !device.groups?.some(item=>item.id===group))) {
+      throw new ForbiddenException('DSH 工作区授权已失效')
+    }
+    const requestId = body.id.toLowerCase()
+    const existing = device.sessions.get(createdSessionId(workspace,requestId))
+    if (existing) {
+      if (group!==undefined && !existing.groups.includes(group)) throw new ConflictException('新建请求已用于其他 DSH 工作区')
+      return {...existing,files:device.files,modelPicker:device.modelPicker}
+    }
+    if (device.creation) throw new ConflictException('该客户端正在创建会话，请稍后重试')
+    const result = await new Promise<SharedSession | false | undefined>(resolve => {
+      const timer = setTimeout(() => finish(), 12000)
+      function finish(result?: SharedSession | false) {
+        clearTimeout(timer)
+        device.creation = undefined
+        resolve(result)
+      }
+      device.creation = { id: requestId, finish }
+      if (!tell(device, { type: 'create', id: requestId, group })) finish()
+    })
+    if (result===false) throw new ConflictException('客户端未能创建会话，请检查授权和会话数量')
+    if (!result) throw new HttpException('暂未确认创建结果，可以安全重试', HttpStatus.GATEWAY_TIMEOUT)
+    if (!device.canCreate || !device.sessions.has(result.id)) throw new ForbiddenException('新建或会话授权已撤销')
+    if (group!==undefined && !result.groups.includes(group)) throw new ConflictException('新会话未加入所选 DSH 工作区')
+    return {...result,files:device.files,modelPicker:device.modelPicker}
+  }
+
+  private async modelRequest(req:WorkspaceRequest,workspace:string,id:string,session:string,
+    update?:{selection:ModelSelection}|{permission:{preset:string;confirmed:boolean}}) {
+    const device=await getDevice(req,workspace,id,session)
+    if (!device.modelPicker) throw new ConflictException('请更新 DSH 的 VACP 插件，以在 Chat 中选择模型')
+    if (device.modelQueries.size>=8) throw new HttpException('客户端正忙，请稍后重试',HttpStatus.TOO_MANY_REQUESTS)
+    const requestId=randomUUID()
+    const result=await new Promise<unknown>(resolve=>{
+      const timer=setTimeout(()=>finish(),10000)
+      function finish(value?:unknown) {
+        clearTimeout(timer)
+        device.modelQueries.delete(requestId)
+        resolve(value)
+      }
+      device.modelQueries.set(requestId,{session,finish})
+      if (!tell(device,{type:'model-request',id:requestId,session,...update})) finish()
+    })
+    if (await getDevice(req,workspace,id,session)!==device) throw new ConflictException('客户端已重新连接，请重试')
+    if (result===undefined) throw new HttpException('DSH 未确认模型请求，请刷新后重试',HttpStatus.GATEWAY_TIMEOUT)
+    return result
+  }
+
+  @Get(':device/:session/model')
+  @Header('Cache-Control','no-store')
+  async models(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
+    @Param('device') id:string,@Param('session') session:string) {
+    const value=readModelCatalogue(await this.modelRequest(req,workspace,id,session))
+    if (!value) throw new ConflictException('无法读取 DSH 模型列表，请在客户端检查可用模型')
+    return value
+  }
+
+  @Put(':device/:session/model')
+  async selectModel(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
+    @Param('device') id:string,@Param('session') session:string,@Body() body:unknown) {
+    const selection=readModel(body)
+    if (!selection) throw new BadRequestException('请选择有效的 DSH 模型')
+    const current=readModel(await this.modelRequest(req,workspace,id,session,{selection}))
+    if (!current) throw new ConflictException('DSH 未能切换模型，请检查会话状态和模型是否可用')
+    return current
+  }
+
+  @Put(':device/:session/permission')
+  async selectPermission(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
+    @Param('device') id:string,@Param('session') session:string,@Body() body:unknown) {
+    const {preset,confirmed}=object(body)
+    if (!modelField(preset)) throw new BadRequestException('请选择有效的 DSH 权限模式')
+    if (preset==='danger-full-access' && confirmed!==true) throw new BadRequestException('请确认启用完全权限')
+    const {current}=object(await this.modelRequest(req,workspace,id,session,{permission:{preset,confirmed:confirmed===true}}))
+    if (!modelField(current)) throw new ConflictException('DSH 未能切换权限，请检查会话状态与宿主配置')
+    return {current}
   }
 
   @Get(':device/:session/stream')
-  async stream(@Req() req: WorkspaceRequest, @Res() reply: { hijack(): void; raw: ServerResponse }, @Param('workspace') workspace: string,
+  async stream(@Req() req: WorkspaceRequest, @Res() reply: { hijack(): void; raw: ServerResponse }, @Param('workspace') workspace = defaultScope,
     @Param('device') id: string, @Param('session') session: string) {
     const device = await getDevice(req, workspace, id, session)
     if (device.watches.size >= 10) throw new ConflictException('此设备已打开太多对话窗口')
@@ -274,7 +575,7 @@ export class DshConversationsController {
 
   @Post(':device/:session/messages')
   @HttpCode(200)
-  async prompt(@Req() req: WorkspaceRequest, @Param('workspace') workspace: string,
+  async prompt(@Req() req: WorkspaceRequest, @Param('workspace') workspace = defaultScope,
     @Param('device') id: string, @Param('session') session: string, @Body() body?: { id?: unknown; text?: unknown; files?: unknown }) {
     const device = await getDevice(req, workspace, id, session)
     if (typeof body?.id !== 'string' || !uuid.test(body.id) || typeof body.text !== 'string' ||
@@ -288,7 +589,7 @@ export class DshConversationsController {
     const fingerprint = createHash('sha256').update(JSON.stringify(
       files.length ? [id, session, body.text, files] : [id, session, body.text],
     )).digest('hex')
-    const keys = [workspace, device.userId, requestId]
+    const keys = [workspace===defaultScope ? null : workspace, device.userId, requestId]
     const inserted = await pool.query(`
       INSERT INTO vacp_remote_prompts(workspace_id,user_id,id,fingerprint,status)
       VALUES($1,$2,$3,$4,'pending') ON CONFLICT DO NOTHING
@@ -296,16 +597,16 @@ export class DshConversationsController {
     if (!inserted.rowCount) {
       const { rows: [previous] } = await pool.query<{ fingerprint: string; status: Delivery }>(`
         SELECT fingerprint,CASE WHEN status='pending' AND created_at<now()-interval '15 seconds'
-          THEN 'unknown' ELSE status END AS status FROM vacp_remote_prompts WHERE workspace_id=$1 AND user_id=$2 AND id=$3
+          THEN 'unknown' ELSE status END AS status FROM vacp_remote_prompts WHERE workspace_id IS NOT DISTINCT FROM $1::uuid AND user_id=$2 AND id=$3
       `, keys)
       if (previous?.fingerprint !== fingerprint) throw new ConflictException('消息 ID 已用于其他内容')
       return { status: previous.status }
     }
-    if (settings && activeFileRelays >= settings.maxConcurrent) {
-      await pool.query(`UPDATE vacp_remote_prompts SET status='rejected' WHERE workspace_id=$1 AND user_id=$2 AND id=$3`, keys)
+    const releaseFiles=settings && reserveFileRelay(settings.maxConcurrent)
+    if (settings && !releaseFiles) {
+      await pool.query(`UPDATE vacp_remote_prompts SET status='rejected' WHERE workspace_id IS NOT DISTINCT FROM $1::uuid AND user_id=$2 AND id=$3`, keys)
       throw new HttpException('附件中转繁忙，请稍后重试', HttpStatus.TOO_MANY_REQUESTS)
     }
-    if (settings) activeFileRelays++
     let delivery: Delivery
     try {
       delivery = await new Promise<Delivery>(resolve => {
@@ -320,9 +621,9 @@ export class DshConversationsController {
         else if (!tell(device, { type: 'prompt', id: requestId, session, text: body.text, ...(files.length ? {files} : {}) })) settle('rejected')
       })
     } finally {
-      if (settings) activeFileRelays--
+      releaseFiles?.()
     }
-    await pool.query('UPDATE vacp_remote_prompts SET status=$4 WHERE workspace_id=$1 AND user_id=$2 AND id=$3',
+    await pool.query('UPDATE vacp_remote_prompts SET status=$4 WHERE workspace_id IS NOT DISTINCT FROM $1::uuid AND user_id=$2 AND id=$3',
       [...keys, delivery])
     return { status: delivery }
   }

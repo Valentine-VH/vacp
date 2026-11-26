@@ -1,6 +1,6 @@
 {
   "name": "@vacp/web",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@ant-design/icons": "6.3.4",
     "@ant-design/x": "2.10.0",
     "@ant-design/x-markdown": "2.10.0",
     "antd": "^6",

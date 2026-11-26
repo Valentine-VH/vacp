@@ -78,12 +78,17 @@ export async function migrateIdentity() {
         CHECK (review_status IN ('pending','approved','rejected','revoked')),
       ADD COLUMN IF NOT EXISTS submitted_by uuid,
       ADD COLUMN IF NOT EXISTS digest text,
-      ADD COLUMN IF NOT EXISTS checked_at timestamptz;
+      ADD COLUMN IF NOT EXISTS checked_at timestamptz,
+      ADD COLUMN IF NOT EXISTS review_mode text NOT NULL DEFAULT 'manual' CHECK (review_mode IN ('auto','manual')),
+      ADD COLUMN IF NOT EXISTS install_requested boolean NOT NULL DEFAULT false;
+    CREATE UNIQUE INDEX IF NOT EXISTS vacp_skill_pending_install ON vacp_skill_releases(skill_id)
+      WHERE install_requested AND review_status='pending';
     CREATE TABLE IF NOT EXISTS vacp_skill_review_events (
       id uuid PRIMARY KEY, release_id uuid NOT NULL REFERENCES vacp_skill_releases(id) ON DELETE CASCADE,
       actor_id uuid NOT NULL, action text NOT NULL CHECK (action IN ('approved','rejected','revoked')),
       reason text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
     );
+    ALTER TABLE vacp_skill_review_events ALTER COLUMN actor_id DROP NOT NULL;
     CREATE TABLE IF NOT EXISTS vacp_skill_scan_jobs (
       release_id uuid PRIMARY KEY REFERENCES vacp_skill_releases(id) ON DELETE CASCADE,
       digest text NOT NULL, generation uuid, lease_until timestamptz,
@@ -126,6 +131,36 @@ export async function migrateIdentity() {
       task_id uuid UNIQUE REFERENCES vacp_mock_tasks(id) ON DELETE SET NULL, created_at timestamptz NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS vacp_chat_messages_recent ON vacp_chat_messages(room_id,created_at DESC,id DESC);
+    CREATE TABLE IF NOT EXISTS vacp_team_files (
+      id uuid PRIMARY KEY,
+      message_id uuid NOT NULL REFERENCES vacp_chat_messages(id) ON DELETE CASCADE,
+      position smallint NOT NULL,
+      name text NOT NULL,
+      content bytea NOT NULL,
+      UNIQUE(message_id,position)
+    );
+    ALTER TABLE vacp_chat_rooms
+      ADD COLUMN IF NOT EXISTS reply_mode text NOT NULL DEFAULT 'mention' CHECK(reply_mode IN ('mention','leader')),
+      ADD COLUMN IF NOT EXISTS leader_node_id uuid REFERENCES vacp_mock_nodes(id) ON DELETE SET NULL,
+      ADD COLUMN IF NOT EXISTS next_sequence bigint NOT NULL DEFAULT 0;
+    ALTER TABLE vacp_chat_messages
+      ADD COLUMN IF NOT EXISTS sequence bigint,
+      ADD COLUMN IF NOT EXISTS sender_name text,
+      ADD COLUMN IF NOT EXISTS client_message_id uuid,
+      ADD COLUMN IF NOT EXISTS request_digest text,
+      ADD COLUMN IF NOT EXISTS reply_to_message_id uuid REFERENCES vacp_chat_messages(id) ON DELETE SET NULL,
+      ADD COLUMN IF NOT EXISTS target_node_id uuid REFERENCES vacp_mock_nodes(id) ON DELETE SET NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS vacp_chat_message_replay
+      ON vacp_chat_messages(room_id,sender_id,client_message_id) WHERE client_message_id IS NOT NULL;
+    ALTER TABLE vacp_mock_tasks ADD COLUMN IF NOT EXISTS team_context jsonb,
+      ADD COLUMN IF NOT EXISTS dispatch_until timestamptz,
+      ADD COLUMN IF NOT EXISTS parent_task_id uuid REFERENCES vacp_mock_tasks(id) ON DELETE CASCADE,
+      ADD COLUMN IF NOT EXISTS delegation_key uuid;
+    ALTER TABLE vacp_mock_tasks ADD COLUMN IF NOT EXISTS live_text text,
+      ADD COLUMN IF NOT EXISTS live_revision integer NOT NULL DEFAULT 0;
+    ALTER TABLE vacp_mock_nodes ADD COLUMN IF NOT EXISTS dsh_team_files boolean NOT NULL DEFAULT false;
+    CREATE UNIQUE INDEX IF NOT EXISTS vacp_team_delegation_key ON vacp_mock_tasks(parent_task_id,delegation_key)
+      WHERE parent_task_id IS NOT NULL;
     CREATE TABLE IF NOT EXISTS vacp_gateway_routes (
       id uuid PRIMARY KEY, workspace_id uuid NOT NULL REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
       alias text NOT NULL, base_url text NOT NULL, upstream_model text NOT NULL, secret_cipher text NOT NULL,
@@ -135,7 +170,9 @@ export async function migrateIdentity() {
       ADD COLUMN IF NOT EXISTS context_window integer NOT NULL DEFAULT 32768,
       ADD COLUMN IF NOT EXISTS max_output_tokens integer NOT NULL DEFAULT 4096,
       ADD COLUMN IF NOT EXISTS compaction_headroom_tokens integer NOT NULL DEFAULT 4096,
-      ADD COLUMN IF NOT EXISTS reasoning_efforts text[] NOT NULL DEFAULT '{}';
+      ADD COLUMN IF NOT EXISTS reasoning_efforts text[] NOT NULL DEFAULT '{}',
+      ADD COLUMN IF NOT EXISTS is_default boolean NOT NULL DEFAULT false CHECK (enabled OR NOT is_default);
+    CREATE UNIQUE INDEX IF NOT EXISTS vacp_gateway_default_route ON vacp_gateway_routes(workspace_id) WHERE is_default;
     CREATE TABLE IF NOT EXISTS vacp_gateway_keys (
       id uuid PRIMARY KEY, workspace_id uuid NOT NULL, route_id uuid NOT NULL,
       label text NOT NULL, prefix text NOT NULL, token_hash text NOT NULL UNIQUE,
@@ -199,6 +236,11 @@ export async function migrateIdentity() {
     );
     CREATE INDEX IF NOT EXISTS vacp_plugin_instances_account_seen
       ON vacp_plugin_account_instances(account_id,last_seen DESC);
+    ALTER TABLE vacp_mock_nodes ADD COLUMN IF NOT EXISTS dsh_account_id uuid REFERENCES vacp_plugin_accounts(id) ON DELETE CASCADE,
+      ADD COLUMN IF NOT EXISTS dsh_instance_id uuid;
+    CREATE UNIQUE INDEX IF NOT EXISTS vacp_team_dsh_node ON vacp_mock_nodes(workspace_id,dsh_account_id,dsh_instance_id)
+      WHERE dsh_account_id IS NOT NULL;
+    ALTER TABLE vacp_mock_tasks ADD COLUMN IF NOT EXISTS runtime_error text;
     ALTER TABLE vacp_plugin_sessions ADD COLUMN IF NOT EXISTS account_id uuid
       REFERENCES vacp_plugin_accounts(id) ON DELETE CASCADE;
     CREATE INDEX IF NOT EXISTS vacp_plugin_sessions_account ON vacp_plugin_sessions(account_id);
@@ -265,6 +307,16 @@ export async function migrateIdentity() {
       created_at timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY(workspace_id,user_id,id)
     );
+    DO $$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='vacp_remote_prompts'::regclass
+        AND conname='vacp_remote_prompts_pkey') THEN
+        ALTER TABLE vacp_remote_prompts DROP CONSTRAINT vacp_remote_prompts_pkey;
+        ALTER TABLE vacp_remote_prompts ALTER COLUMN workspace_id DROP NOT NULL;
+        ALTER TABLE vacp_remote_prompts ADD CONSTRAINT vacp_remote_prompts_scope_key
+          UNIQUE NULLS NOT DISTINCT (workspace_id,user_id,id);
+      END IF;
+    END $$;
     CREATE TABLE IF NOT EXISTS vacp_file_relay_settings (
       singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
       enabled boolean NOT NULL DEFAULT true,
