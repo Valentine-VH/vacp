@@ -1,0 +1,163 @@
+/* In a DSH thread, Back leads to the device, workspace and app navigation. */
+.mobile-workbench:has(.dsh-mobile-heading) > :is(.mw-bar, .mw-nav) {
+  display: none;
+}
+
+.mw-page:has(.dsh-mobile-heading) {
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+}
+
+.mw-page .dsh-workbench .mobile-thread-open .vacp-chat-main {
+  height: auto;
+  gap: 0 !important;
+}
+
+.mw-page .dsh-workbench .vacp-chat-thread-heading {
+  flex: none;
+  min-height: 56px;
+  gap: 2px;
+  padding: 4px 12px 4px 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.dsh-mobile-heading, .dsh-mobile-identity small {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dsh-mobile-identity { flex: 1; min-width: 0; }
+.dsh-mobile-identity strong, .dsh-group-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dsh-mobile-identity strong { font-size: 17px; line-height: 23px; color: var(--ink); }
+.dsh-mobile-identity small { color: var(--muted); font-size: 12px; line-height: 17px; }
+.dsh-connection { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+.dsh-connection::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #bb791f;
+}
+.dsh-connection[data-connected="true"]::before { background: #27875d; }
+.mobile-workbench[data-mode="night"] .dsh-connection[data-connected="true"]::before { background: #77d6a7; }
+.dsh-group-name { border-inline-start: 1px solid var(--line); padding-inline-start: 8px; }
+.dsh-mobile-heading .dsh-trace-trigger { min-height: 44px; color: var(--muted); }
+
+.mw-page .dsh-workbench .mobile-thread-open {
+  & .vacp-chat-transcript {
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+    background: var(--paper);
+  }
+  & .ant-bubble-list-scroll-box {
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+  }
+  & .ant-bubble-list-scroll-box::-webkit-scrollbar { display: none; }
+  & .ant-bubble-list-scroll-content { padding: 6px 16px 12px; }
+  & .ant-bubble-list .ant-bubble { padding-block: 8px; }
+  & .ant-bubble-list .ant-bubble-start {
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 3px 7px;
+    padding-inline: 0;
+  }
+  & .ant-bubble-start .ant-bubble-body { display: contents; }
+  & .ant-bubble-start .ant-bubble-avatar { grid-area: 1 / 1; min-width: 0; }
+  & .vacp-chat-avatar {
+    border-radius: 9px;
+    background: var(--tint); color: var(--accent);
+  }
+  & .ant-bubble-start .ant-bubble-header {
+    grid-area: 1 / 2; margin: 0;
+    color: var(--ink); font-size: 13px; font-weight: 650;
+  }
+  & .ant-bubble-start .ant-bubble-footer { grid-area: 1 / 3; margin: 0; color: var(--muted); }
+  & .ant-bubble-start .ant-bubble-content { grid-area: 2 / 1 / auto / -1; min-width: 0; padding: 0; }
+  & .ant-bubble-end .ant-bubble-body {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    column-gap: 4px;
+  }
+  & .ant-bubble-end .ant-bubble-header {
+    position: absolute;
+    width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  & .ant-bubble-end .ant-bubble-footer { grid-area: 1 / 1; margin: 0; color: var(--muted); }
+  & .vacp-chat-user {
+    grid-area: 1 / 2;
+    border-radius: 16px 16px 5px 16px;
+    padding: 8px 13px;
+    background: var(--tint); color: var(--ink);
+    font-size: 15px; line-height: 1.5;
+  }
+  & .ant-bubble-footer button { min-width: 32px; min-height: 32px; }
+  & .x-markdown {
+    --font-size: 15px;
+    --text-color: var(--ink); --heading-color: var(--ink); --primary-color: var(--accent);
+    --border-color: var(--line); --line-color: var(--line);
+    --table-body-bg: var(--paper); --table-head-bg: var(--tint); --light-bg: var(--tint);
+    --margin-block: 0 0 9px;
+    --margin-ul-ol: 0 0 9px; --padding-ul-ol: 0 0 0 1.45em; --margin-li: 0 0 4px;
+    font-size: 15px; line-height: 1.55;
+  }
+  & .x-markdown :is(ul, ol) :is(ul, ol) { margin-block: 3px; }
+  & .x-markdown :is(pre, table) { max-width: 100%; overflow-x: auto; }
+  & .x-markdown table { display: block; }
+  & .ant-alert { margin: 3px 12px; max-height: 22dvh; overflow-y: auto; }
+}
+
+.vacp-chat-input-dock {
+  flex: none;
+  padding: 4px 10px 6px;
+  & .ant-sender:not(.ant-sender-header) {
+    border-radius: 18px;
+    border-color: var(--line);
+    background: var(--paper);
+    box-shadow: 0 2px 8px color-mix(in srgb, var(--ink) 6%, transparent);
+  }
+  & .ant-sender:not(.ant-sender-header):focus-within { border-color: var(--accent); }
+  & .ant-sender-content { padding: 9px 13px 1px; }
+  & textarea.ant-sender-input { padding: 2px 0; font-size: 16px; line-height: 23px; }
+  & textarea.ant-sender-input::placeholder { color: var(--muted); opacity: .82; }
+  & .ant-sender-footer { padding: 2px 5px 4px; }
+  & .ant-sender-header-content { max-height: min(24dvh, 156px); overflow: auto; }
+  & .vacp-chat-start-tools { min-width: 0; max-width: 48%; }
+  & .vacp-chat-end-tools { flex: 1; min-width: 0; }
+  & .vacp-chat-toolbar .ant-btn { min-height: 42px; }
+  & .vacp-chat-start-tools .ant-btn-icon-only { width: 40px; flex: none; }
+  & :is(.dsh-model-menu-trigger, .dsh-permission-trigger) {
+    max-width: 100%; min-width: 0; gap: 4px; padding-inline: 5px;
+    font-size: 13px; color: var(--muted);
+  }
+  & .dsh-permission-trigger > span:not(.anticon,.ant-btn-icon),
+  & .dsh-model-menu-trigger > span:not(.anticon,.ant-btn-icon) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  & .dsh-model-menu-trigger > .anticon { font-size: 10px; }
+  & .vacp-chat-send-icon {
+    flex: none; width: 42px; height: 42px;
+    font-size: 18px;
+  }
+  & .vacp-chat-send-icon:disabled { color: var(--muted); background: var(--tint); opacity: 1; }
+}
+
+.dsh-telemetry-summary {
+  appearance: none; display: flex; flex: none; align-items: center; justify-content: center; gap: 7px;
+  min-height: 32px; margin: 0 10px 2px; padding: 3px 0;
+  border: 0; border-radius: 8px; background: transparent;
+  color: var(--muted); font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer;
+}
+.dsh-telemetry-summary > span:not(.anticon) + span:not(.anticon)::before { content: '·'; margin-inline-end: 7px; }
+.dsh-telemetry-summary > .anticon:last-child { font-size: 10px; }
+.dsh-stat-details { margin: 0; font-variant-numeric: tabular-nums; }
+.dsh-stat-details > div { display: flex; justify-content: space-between; gap: 14px; padding-block: 8px; }
+.dsh-stat-details dt { color: var(--ant-color-text-secondary); }
+.dsh-stat-details dd { margin: 0; font-weight: 600; }

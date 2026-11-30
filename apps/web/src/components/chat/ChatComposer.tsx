@@ -17,6 +17,7 @@ export type ChatComposerProps = {
   disabled?: boolean
   submitting?: boolean
   generating?: boolean
+  compact?: boolean
   attachments?: AttachmentsProps
   prompts?: PromptsProps
   suggestions?: Pick<SuggestionProps, 'items' | 'onSelect'>
@@ -34,7 +35,7 @@ const composerComponents = { input: ComposerInput }
 const noDropOverlay = () => null
 
 export function ChatComposer({ value, onChange, onSubmit, onStop, placeholder = '输入消息', maxLength,
-  disabled, submitting, generating, attachments, prompts, suggestions, speech, tools, endTools, senderRef }: ChatComposerProps) {
+  disabled, submitting, generating, compact = false, attachments, prompts, suggestions, speech, tools, endTools, senderRef }: ChatComposerProps) {
   const attachmentsRef = useRef<ComponentRef<typeof Attachments>>(null)
   const [attachmentOpen,setAttachmentOpen] = useState(false)
   const [dragging,setDragging] = useState(false)
@@ -62,7 +63,7 @@ export function ChatComposer({ value, onChange, onSubmit, onStop, placeholder = 
     setDragging(false)
   }
 
-  return <Flex vertical gap={8}>
+  return <Flex vertical gap={8} className={compact ? 'vacp-chat-input-dock' : undefined}>
     {Boolean(prompts?.items?.length) && <Prompts {...prompts} />}
     <div className="vacp-chat-composer"
       onDragEnter={event=>{
@@ -91,7 +92,7 @@ export function ChatComposer({ value, onChange, onSubmit, onStop, placeholder = 
         setAttachmentOpen(false)
         onSubmit(text)
       }
-    }} disabled={disabled} loading={submitting} placeholder={placeholder} autoSize={{ minRows: 2, maxRows: 6 }}
+    }} disabled={disabled} loading={submitting} placeholder={placeholder} autoSize={{ minRows: compact ? 1 : 2, maxRows: compact ? 4 : 6 }}
       allowSpeech={speech} suffix={false}
       onPasteFile={attachments ? files=>addFiles(Array.from(files)) : undefined}
       header={attachments && <Sender.Header title={count?'附件 · '+count:'附件'}
@@ -102,9 +103,9 @@ export function ChatComposer({ value, onChange, onSubmit, onStop, placeholder = 
         </div>
       </Sender.Header>}
       footer={(_, { components: { SendButton, SpeechButton } }) => <Flex vertical gap={6}>
-        <Typography.Text type="secondary" className="vacp-chat-hint">Enter 发送 · Shift + Enter 换行</Typography.Text>
-        <Flex justify="space-between" align="center" gap={8} wrap>
-          <Flex gap={8} align="center" wrap>
+        {!compact && <Typography.Text type="secondary" className="vacp-chat-hint">Enter 发送 · Shift + Enter 换行</Typography.Text>}
+        <Flex justify="space-between" align="center" gap={compact ? 4 : 8} wrap={!compact} className="vacp-chat-toolbar">
+          <Flex gap={compact ? 2 : 8} align="center" wrap={!compact} className="vacp-chat-start-tools">
             {attachments && <Badge count={count} size="small">
               <Button size="small" type={attachmentOpen?'default':'text'} icon={<PaperClipOutlined />}
                 disabled={!canAttach && !count} aria-label={count?'附件 · '+count:'附件'} title="附件"
@@ -116,12 +117,14 @@ export function ChatComposer({ value, onChange, onSubmit, onStop, placeholder = 
             </Suggestion>}
             {tools}
           </Flex>
-          <Flex gap={6} align="center" justify="flex-end" wrap className="vacp-chat-end-tools">
+          <Flex gap={compact ? 4 : 6} align="center" justify="flex-end" wrap={!compact} className="vacp-chat-end-tools">
             {endTools}
             {speech && <SpeechButton aria-label="语音输入" disabled={disabled} />}
             {generating && onStop && <Button onClick={onStop}>停止生成</Button>}
-            <SendButton type="primary" shape="default" icon={null} aria-label="发送消息"
-              disabled={cannotSend || (!value.trim() && !readyAttachments)} loading={submitting}>发送消息</SendButton>
+            {compact ? <SendButton aria-label="发送消息" className="vacp-chat-send-icon"
+              disabled={cannotSend || (!value.trim() && !readyAttachments)} loading={submitting} />
+              : <SendButton type="primary" shape="default" icon={null} aria-label="发送消息"
+                disabled={cannotSend || (!value.trim() && !readyAttachments)} loading={submitting}>发送消息</SendButton>}
           </Flex>
         </Flex>
       </Flex>} />

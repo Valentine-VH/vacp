@@ -1,0 +1,189 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Alert, Button, ConfigProvider, Form, Input, Segmented, Typography, theme } from 'antd'
+import zhCN from 'antd/locale/zh_CN'
+import { AppstoreOutlined, FolderOutlined, MessageOutlined, RobotOutlined, TeamOutlined } from '@ant-design/icons'
+import { AppearanceSettings, useAppearance } from '@vacp/mobile-ui'
+import DshConversations from '../DshConversations'
+import { CertificateLoginNotice } from '../SystemCertificates'
+import { AgentTeams } from '../AgentTeams'
+import { AgentDevices } from './MobileDevices'
+import { WorkbenchContext, type Api, type Draft, type User, type WorkbenchTransport } from './transport'
+import '@vacp/mobile-ui/style.css'
+import './workbench.css'
+import './chat-thread.css'
+
+type Space = { id: string; name: string; role: string; permissions: string[] }
+const tabs = [
+  {id:'chat',label:'Chat',Icon:MessageOutlined}, {id:'agent-teams',label:'Team',Icon:TeamOutlined},
+  {id:'agent',label:'Agent',Icon:RobotOutlined}, {id:'more',label:'更多',Icon:AppstoreOutlined},
+] as const
+type Page = typeof tabs[number]['id']
+const reason = (e: unknown) => e instanceof Error ? e.message : '连接失败，请重试'
+const readPage = (): Page => tabs.find(tab=>tab.id===window.location.hash.slice(1))?.id ?? 'chat'
+
+function AuthorizationCodeLogin({authorization,onLogin}: {
+  authorization: NonNullable<WorkbenchTransport['authorization']>; onLogin: (user:User)=>void
+}) {
+  const [challenge,setChallenge]=useState('')
+  const [error,setError]=useState('')
+  const [busy,setBusy]=useState(false)
+  const [attempt,setAttempt]=useState(0)
+  useEffect(()=>{
+    let active=true
+    void authorization.request().then(value=>{if(active)setChallenge(value)}).catch(e=>{if(active)setError(reason(e))})
+    return ()=>{active=false}
+  },[authorization,attempt])
+  async function open() {
+    setBusy(true);setError('')
+    try {
+      const fresh=await authorization.request()
+      setChallenge(fresh)
+      await authorization.open(fresh)
+    } catch(e) {setError(reason(e))}
+    finally {setBusy(false)}
+  }
+  async function redeem({code}: {code:string}) {
+    setBusy(true);setError('')
+    try {onLogin(await authorization.redeem(code.trim(),challenge))}
+    catch(e){setError((e as {status?:number}).status===401 ? '授权码无效、已使用或已过期，请重新打开授权页。' : reason(e))}
+    finally {setBusy(false)}
+  }
+  const request='android:'+challenge
+  return <Form layout="vertical" onFinish={redeem} requiredMark={false}>
+    <Button block htmlType="button" disabled={!challenge || busy} onClick={()=>void open()}>打开授权页 ↗</Button>
+    {challenge && <div className="mw-auth-request">
+      <p>核对识别码 <Typography.Text code>{challenge.slice(0,8).toUpperCase()}</Typography.Text>，授权后返回这里。</p>
+      <details><summary>在其他设备授权</summary><p>在同一服务的网页打开「Agent → 客户端授权」，粘贴此请求。</p>
+        <Typography.Paragraph copyable={{text:request}}>{request}</Typography.Paragraph></details>
+    </div>}
+    {error && <Alert title={error} role="alert" type="error" action={!challenge && <Button onClick={()=>{setError('');setAttempt(n=>n+1)}}>重试</Button>}/>}
+    <Form.Item name="code" label="一次性授权码" rules={[{required:true,message:'请粘贴授权页生成的授权码'},
+      {pattern:/^(?:[a-f\d]{4}[ -]?){4}[a-f\d]{4}$/i,message:'请检查授权码是否完整'}]}>
+      <Input autoComplete="one-time-code" autoCapitalize="characters" maxLength={30} placeholder="粘贴授权码" />
+    </Form.Item>
+    <Button block type="primary" htmlType="submit" disabled={!challenge} loading={busy}>使用授权码登录</Button>
+  </Form>
+}
+
+export function MobileWorkbench({ transport, service, manage }: {
+  transport: WorkbenchTransport; service?: string; manage?: () => void
+}) {
+  const {mode} = useAppearance()
+  const insecureWeb=!manage && !window.isSecureContext
+  const [user,setUser] = useState<User>()
+  const [busy,setBusy] = useState(true)
+  const [error,setError] = useState('')
+  const [attempt,setAttempt] = useState(0)
+  const [loginMode,setLoginMode] = useState('password')
+  useEffect(()=>{
+    if(insecureWeb){setBusy(false);return}
+    let live=true
+    setBusy(true); setError('')
+    void transport.api<User>('auth/me').then(value=>{if(live)setUser(value)}).catch(e=>{
+      if(live && e?.status!==401)setError(reason(e))
+    }).finally(()=>{if(live)setBusy(false)})
+    return ()=>{live=false}
+  },[transport,attempt,insecureWeb])
+  const api:Api = useCallback(async <T,>(path:string, method?:string, body?:object) => {
+    try { return await transport.api<T>(path,method,body) }
+    catch(e) { if((e as {status?:number})?.status===401)setUser(undefined); throw e }
+  },[transport])
+  async function login(values:{email:string;password:string}) {
+    setBusy(true);setError('')
+    try {setUser(await transport.login(values.email.trim(),values.password))}
+    catch(e){setError(reason(e))}
+    finally{setBusy(false)}
+  }
+  async function logout() {
+    setError('')
+    try { await transport.logout();setUser(undefined) }
+    catch(e){if(manage)setUser(undefined);setError(reason(e))}
+  }
+  const night=mode==='night'
+  return <ConfigProvider locale={zhCN} theme={{algorithm:night?theme.darkAlgorithm:theme.defaultAlgorithm,
+    token:{colorPrimary:night?'#77edbf':'#254ad6',borderRadius:12,controlHeight:40,
+      colorText:night?'#edf7f5':'#182437',colorTextSecondary:night?'#a4bbba':'#526176',
+      ...(night&&{colorBgBase:'#0c151a',colorBgContainer:'#132329',colorBgElevated:'#1a2a30'})}}}>
+    <div className="mobile-workbench" data-mode={mode}>
+      {insecureWeb ? <div className="mw-auth"><span className="mw-brand"><i/>VACP</span><h1>连接工作台</h1><p>请使用 HTTPS 网页登录。仅提供 HTTP 的服务可以在 VACP APK 中配对，使用证书指纹建立加密通道。</p></div> : user ? <Dashboard key={user.id} {...{user,transport,api,service,manage,logout}} /> :
+        <div className="mw-auth"><span className="mw-brand"><i/>VACP</span><div className="mw-auth-form">
+          <h1>登录工作台</h1>{service && <p>{service}</p>}
+          {error && <Alert type="error" title={error} action={<Button type="text" onClick={()=>setAttempt(n=>n+1)}>重试连接</Button>} />}
+          {transport.authorization && <Segmented block aria-label="登录方式" value={loginMode} onChange={value=>{setLoginMode(value);setError('')}}
+            options={[{value:'password',label:'账号密码'},{value:'code',label:'授权码登录'}]}/>}
+          {transport.authorization && loginMode==='code' ? <AuthorizationCodeLogin authorization={transport.authorization} onLogin={setUser}/> : <Form layout="vertical" onFinish={login} requiredMark={false}>
+            <Form.Item label="邮箱" name="email" rules={[{required:true,type:'email',message:'请填写有效邮箱'}]}><Input autoComplete="username" inputMode="email" /></Form.Item>
+            <Form.Item label="密码" name="password" rules={[{required:true,message:'请填写密码'}]}><Input.Password autoComplete="current-password" /></Form.Item>
+            <Button type="primary" block htmlType="submit" loading={busy}>登录</Button>
+          </Form>}
+          {manage ? <Button block type="text" onClick={manage}>管理服务连接</Button> : <a href="#workspace">注册或管理账号</a>}
+        </div></div>}
+    </div>
+  </ConfigProvider>
+}
+
+function Dashboard({user,transport,api,service,manage,logout}:{
+  user:User;transport:WorkbenchTransport;api:Api;service?:string;manage?:()=>void;logout:()=>Promise<void>
+}) {
+  const [page,setPage]=useState<Page>(readPage)
+  const [spaces,setSpaces]=useState<Space[]>([])
+  const [spaceId,setSpaceId]=useState('')
+  const [error,setError]=useState('')
+  const [loading,setLoading]=useState(true)
+  const [reload,setReload]=useState(0)
+  const [initialDevice,setInitialDevice]=useState<string>()
+  const space=spaces.find(item=>item.id===spaceId)
+  const ctx=useMemo(()=>({transport,compact:true,drafts:new Map<string,Draft>(),navigation:new Map<string,string>()}),[transport,spaceId])
+  useEffect(()=>{
+    let live=true
+    setLoading(true)
+    void api<Space[]>('workspaces').then(items=>{
+      if(!live)return
+      setSpaces(items);setSpaceId(id=>items.find(w=>w.id===id)?.id??items[0]?.id??'');setError('')
+    }).catch(e=>{if(live)setError(reason(e))}).finally(()=>{if(live)setLoading(false)})
+    return ()=>{live=false}
+  },[api,reload])
+  useEffect(()=>{
+    const change=()=>setPage(readPage())
+    window.addEventListener('hashchange',change)
+    return ()=>window.removeEventListener('hashchange',change)
+  },[])
+  function go(next:Page){setPage(next);window.location.hash=next}
+  return <WorkbenchContext.Provider value={ctx}>
+    <header className="mw-bar"><span className="mw-brand"><i/>VACP</span>
+      <label className="mw-space"><FolderOutlined/><select aria-label="VACP 工作空间" value={spaceId} onChange={event=>{
+        setInitialDevice(undefined);setSpaceId(event.target.value)
+      }}>{spaces.length ? spaces.map(item=><option key={item.id} value={item.id}>{item.name}</option>) : <option value="">无工作空间</option>}</select></label></header>
+    {!manage && user.platformRole==='super_admin' && <CertificateLoginNotice api={api}/>}
+    <main className="mw-page" key={spaceId+'/'+page}>
+      {error && <Alert type="warning" title={error} action={<Button size="small" onClick={()=>setReload(n=>n+1)}>重试</Button>}/>}
+      {page==='chat' && <DshConversations api={api} initialDevice={initialDevice}/>}
+      {page==='agent-teams' && (space ? <AgentTeams workspaceId={space.id} userId={user.id} userEmail={user.email}
+        writable={space.role!=='viewer'} canManage={space.permissions.includes('members:manage')} api={api}/> : <p>{loading?'正在读取工作空间…':'加入工作空间后可使用 Team。'}</p>)}
+      {page==='agent' && <AgentDevices api={api} workspaceId={spaceId} webAuthorization={!manage} open={id=>{setInitialDevice(id);go('chat')}}/>}
+      {page==='more' && <><h1>更多</h1><section className="mw-block"><strong>{user.email}</strong>{service && <p>{service}</p>}
+        {manage ? <Button onClick={manage}>管理服务连接</Button> : <><a href="#workspace">工作空间管理</a>
+          {space && <a href="#apps">下载 Android App</a>}</>}</section>
+        <section className="mw-block"><AppearanceSettings/></section>
+        {manage && <DeviceGrants api={api}/>}<Button block danger onClick={()=>void logout()}>退出登录</Button></>}
+    </main>
+    <nav className="mw-nav" aria-label="应用导航">{tabs.map(({id,label,Icon})=><button key={id} aria-current={page===id?'page':undefined} onClick={()=>go(id)}><Icon/>{label}</button>)}</nav>
+  </WorkbenchContext.Provider>
+}
+
+function DeviceGrants({api}:{api:Api}) {
+  type Grant={id:string;device:string;current:boolean}
+  const [grants,setGrants]=useState<Grant[]>([])
+  const [error,setError]=useState('')
+  const [rev,setRev]=useState(0)
+  useEffect(()=>{
+    let live=true
+    void api<Grant[]>('mobile-devices').then(value=>{if(live){setGrants(value);setError('')}}).catch(e=>{if(live)setError(reason(e))})
+    return ()=>{live=false}
+  },[api,rev])
+  return <section className="mw-block"><h2>移动端登录</h2>{error&&<p role="alert">{error}</p>}
+    {grants.map(g=><div className="mw-grant" key={g.id}>{g.device}
+      {g.current?<small>此设备</small>:<Button size="small" onClick={async()=>{
+        try {await api('mobile-devices/'+g.id,'DELETE');setRev(n=>n+1)} catch(e){setError(reason(e))}
+      }}>撤销</Button>}</div>)}</section>
+}

@@ -91,6 +91,16 @@
   min-width: 0;
 }
 
+.vacp-chat-thread-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.vacp-chat-thread-heading[hidden], .vacp-mobile-back.ant-btn { display: none; }
+.vacp-chat-thread-heading > :last-child { flex: 1; min-width: 0; }
+
 .vacp-chat-empty > * {
   max-width: 100%;
 }
@@ -100,12 +110,29 @@
   overflow: auto;
 }
 
-@media (max-width: 680px) {
-  .vacp-chat-layout {
-    grid-template-columns: minmax(0, 1fr);
+@media (max-width: 760px) {
+  .vacp-chat-layout { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .vacp-mobile-back.ant-btn { display: inline-flex; flex: none; width: 42px; height: 44px; }
+  .vacp-chat-layout:not(.mobile-thread-open)[data-has-sessions] .vacp-chat-main,
+  .vacp-chat-layout.mobile-thread-open .vacp-chat-conversations { display: none; }
+  .vacp-chat-conversations { max-height: none; }
+  .vacp-chat-conversations .ant-conversations-item { min-height: 44px; }
+  .vacp-chat-layout:not(.mobile-thread-open) .vacp-chat-transcript { height: auto; min-height: 136px; }
+
+  .console-shell:has(.mobile-thread-open) { padding-bottom: 0; }
+  .console-shell:has(.mobile-thread-open) :is(.console-header, .console-mobile-nav, .console-hero) { display: none; }
+  .console-shell:has(.mobile-thread-open) .console-page-stack > .ant-space-item:has(> .console-hero) { display: none; }
+  .console-shell:has(.mobile-thread-open) .console-content {
+    padding: env(safe-area-inset-top) max(6px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(6px, env(safe-area-inset-left));
   }
 
   .vacp-chat-transcript {
-    padding: 10px;
+    padding: 8px;
+    min-height: 140px;
   }
+  .mobile-thread-open .vacp-chat-transcript { flex: 1 1 140px; }
+  .vacp-chat-hint { display: none; }
+  .vacp-chat-composer textarea { font-size: 16px; }
+  .vacp-chat-composer .ant-btn { min-height: 36px; }
+  .vacp-chat-assistant .x-markdown table { display: block; max-width: 100%; overflow-x: auto; }
 }

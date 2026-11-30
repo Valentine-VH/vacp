@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, type ReactNode } from 'react'
+import { lazy, memo, Suspense, useState, type ReactNode } from 'react'
 import { Avatar, Button, Flex, Typography } from 'antd'
 import {
   Actions, Bubble, FileCard, Sources, Think, ThoughtChain,
@@ -7,6 +7,7 @@ import {
 } from '@ant-design/x'
 import { XMarkdown, type ComponentProps } from '@ant-design/x-markdown'
 import '@ant-design/x-markdown/themes/light.css'
+import { useWorkbench } from '../../mobile/transport'
 import './chat.css'
 
 export type ChatFeedback = NonNullable<ActionsFeedbackProps['value']>
@@ -33,6 +34,7 @@ export type ChatMessage = {
 export type ChatTranscriptProps = {
   messages: readonly ChatMessage[]
   assistantName?: string
+  assistantAvatarSize?: number
   empty?: ReactNode
   onFeedback?: (message: ChatMessage, value: ChatFeedback) => void
   onRetry?: (message: ChatMessage) => void
@@ -72,13 +74,18 @@ function accessibleAction(action: NonNullable<ActionsProps['items']>[number]) {
 }
 
 function TranscriptFiles({files}:{files:ChatFile[]}) {
+  const {transport}=useWorkbench()
+  const [error,setError]=useState('')
   const items:FileCardListProps['items'] = files.map(({downloadUrl,...file})=>({
     ...file,
     description:downloadUrl?.startsWith('/api/v1/') ? ({size})=><Flex align="center" gap={8}>
-      <span>{size}</span><a href={downloadUrl} download={file.name}>下载</a>
+      <span>{size}</span>{transport.download ? <Button type="link" size="small" onClick={async()=>{
+        try {setError('');await transport.download!(downloadUrl.slice(8),String(file.name??'attachment'))}
+        catch(e){setError(e instanceof Error?e.message:'附件下载失败')}
+      }}>下载</Button> : <a href={downloadUrl} download={file.name}>下载</a>}
     </Flex> : file.description,
   }))
-  return <FileCard.List items={items} size={files.some(file=>file.downloadUrl)?'default':'small'} overflow="wrap" />
+  return <><FileCard.List items={items} size={files.some(file=>file.downloadUrl)?'default':'small'} overflow="wrap" />{error&&<span role="alert">{error}</span>}</>
 }
 
 const MessageContent = memo(function MessageContent({ message }: { message: ChatMessage }) {
@@ -97,7 +104,7 @@ const MessageContent = memo(function MessageContent({ message }: { message: Chat
   </Flex>
 })
 
-export function ChatTranscript({ messages, assistantName = '助手', empty, onFeedback, onRetry }: ChatTranscriptProps) {
+export function ChatTranscript({ messages, assistantName = '助手', assistantAvatarSize = 34, empty, onFeedback, onRetry }: ChatTranscriptProps) {
   const items: BubbleItemType[] = messages.map(message => {
     const assistant = message.role === 'assistant'
     const author = message.author ?? (assistant ? assistantName : '你')
@@ -126,7 +133,7 @@ export function ChatTranscript({ messages, assistantName = '助手', empty, onFe
       placement: assistant || message.own===false ? 'start' : 'end',
       shape: assistant ? 'default' : 'corner',
       variant: assistant ? 'borderless' : 'filled',
-      avatar: message.avatar ?? (assistant ? <Avatar size={34} className="vacp-chat-avatar">{author.slice(0, 1)}</Avatar> : undefined),
+      avatar: message.avatar ?? (assistant ? <Avatar size={assistantAvatarSize} className="vacp-chat-avatar">{author.slice(0, 1)}</Avatar> : undefined),
       header: message.timestamp ? <Flex align="baseline" gap={8} wrap>
         <span>{author}</span><Typography.Text type="secondary">
           <time dateTime={message.timestamp}>{new Date(message.timestamp).toLocaleString('zh-CN')}</time>

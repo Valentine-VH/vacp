@@ -229,3 +229,16 @@
   max-width: min(200px, 46vw);
   color: var(--ant-color-text-secondary, #6b7280);
 }
+
+@media (max-width:760px) {
+  .dsh-conversations .dsh-scope-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .dsh-client-select { width: 100%; max-width: none; }
+  .dsh-workbench:has(.mobile-thread-open) > .ant-card-head,
+  .dsh-conversations:has(.mobile-thread-open) > .dsh-scope-field { display: none; }
+  .console-content .dsh-workbench:has(.mobile-thread-open) > .ant-card-body { padding: 8px; }
+  .dsh-workbench .mobile-thread-open .vacp-chat-main {
+    height: max(340px, calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 18px));
+  }
+  .dsh-model-menu-trigger { max-width: min(180px, 48vw); }
+  .dsh-conversation-status .ant-tag { margin-inline-end: 0; }
+}

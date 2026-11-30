@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Card, Dropdown, Empty, Form, Input, List, Modal, Select, Space, Tag, Typography } from 'antd'
+import { ArrowLeftOutlined, TeamOutlined } from '@ant-design/icons'
+import { chatRequestId, useWorkbench, watch, saveDraft, useThreadBack } from './mobile/transport'
+import { PetCompanion, useMobileViewport, type PetState } from '@vacp/mobile-ui'
 import { ChatComposer, ChatTranscript, useChatAttachments, type ChatFileLimits, type ChatMessage, type ChatSenderRef } from './components/chat'
 import './agent-teams.css'
 
@@ -31,6 +34,8 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
   const base = 'workspaces/' + workspaceId + '/agent-teams'
   const [rooms,setRooms] = useState<Room[]>([])
   const [selected,setSelected] = useState('')
+  const [mobileThreadOpen,setMobileThreadOpen] = useState(false)
+  const [mobileMembersOpen,setMobileMembersOpen] = useState(false)
   const [messages,setMessages] = useState<Message[]>([])
   const [directory,setDirectory] = useState<Participant[]>([])
   const [creating,setCreating] = useState<'group'|'direct'>()
@@ -46,11 +51,23 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
   const [refreshError,setRefreshError] = useState('')
   const [messageError,setMessageError] = useState('')
   const [fileLimits,setFileLimits] = useState<ChatFileLimits>()
-  const attachments = useChatAttachments(fileLimits,busy,setError)
+  const {transport,compact,drafts}=useWorkbench()
+  const closeRoom=useThreadBack(mobileThreadOpen,selected??'',()=>{setMobileThreadOpen(false);setMobileMembersOpen(false);if(compact)setSelected('')})
+  const draftKey=selected ? base+'/rooms/'+selected : ''
+  const attachments = useChatAttachments(fileLimits,busy,setError,draftKey)
+  function edit(value:string){setText(value);saveDraft(drafts,draftKey,{text:value})}
   const clearAttachments = attachments.clear
   const composer = useRef<ChatSenderRef>(null)
   const pendingMessage = useRef<{key:string; id:string} | null>(null)
   const current = rooms.find(room=>room.id===selected)
+  const mobile = useMobileViewport()
+  const lastTask = messages.at(-1)
+  const jobState = lastTask?.agentStatus
+  let petState: PetState = 'idle'
+  if (busy || jobState === 'queued') petState = 'thinking'
+  if (jobState === 'running' || lastTask?.childTasks.some(task => task.status === 'running')) petState = 'working'
+  if (jobState === 'unknown') petState = 'notification'
+  if (jobState === 'failed' || jobState === 'expired') petState = 'error'
 
   useEffect(()=>{
     let active=true
@@ -90,16 +107,14 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
   useEffect(()=>{
     setMessages([])
     setMessageError('')
-    clearAttachments()
-    setTarget(undefined)
+    setTarget(drafts?.get(draftKey)?.target)
     setReply(undefined)
-    pendingMessage.current=null
-    setText('')
+    pendingMessage.current=drafts?.get(draftKey)?.attempt??null
+    setText(drafts?.get(draftKey)?.text??'')
     if (!selected) return
     let active=true
     let loading=false, refreshAgain=false
     const path=base+'/rooms/'+selected
-    const source=new EventSource('/api/v1/'+path+'/updates')
     async function refresh() {
       if (!active) return
       if (loading) {refreshAgain=true;return}
@@ -117,11 +132,11 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
         if(refreshAgain){refreshAgain=false;void refresh()}
       }
     }
-    source.onmessage=()=>void refresh()
+    const unsubscribe=watch(transport,path+'/updates',()=>void refresh())
     const timer=setInterval(refresh,2500)
     void refresh()
-    return ()=>{active=false;source.close();clearInterval(timer)}
-  },[base,api,selected,clearAttachments])
+    return ()=>{active=false;unsubscribe();clearInterval(timer)}
+  },[base,api,selected,transport,draftKey,drafts])
 
   async function run(action:()=>Promise<void>) {
     setBusy(true)
@@ -162,7 +177,7 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
         : {kind:'group',name:values.name,userIds:values.userIds??[],agentIds:values.agentIds??[]}
       const created = await api<{id:string}>(base+'/rooms','POST',data)
       setRooms(await api(base+'/rooms'))
-      setSelected(created.id)
+      openRoom(created.id)
       setCreating(undefined)
       setCreationPicker(undefined)
       setEnrolling(false)
@@ -176,10 +191,12 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
       const files=await attachments.encode()
       const payload={content:value.trim(),agentId:targetAgent?.id,replyToMessageId:reply?.id,files}
       const key=JSON.stringify([current.id,payload])
-      if (pendingMessage.current?.key!==key) pendingMessage.current={key,id:crypto.randomUUID()}
+      if (pendingMessage.current?.key!==key) pendingMessage.current={key,id:chatRequestId()}
+      saveDraft(drafts,draftKey,{attempt:pendingMessage.current})
       const clientMessageId=pendingMessage.current.id
       await api(base+'/rooms/'+current.id+'/messages','POST',{...payload,clientMessageId})
-      setText('')
+      edit('')
+      saveDraft(drafts,draftKey,{attempt:undefined,target:undefined})
       clearAttachments()
       setTarget(undefined)
       setReply(undefined)
@@ -192,6 +209,7 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
     if (participant?.kind==='agent') {
       if (participant.canInvoke===false) return
       setTarget(participant.id)
+      saveDraft(drafts,draftKey,{target:participant.id})
       requestAnimationFrame(()=>composer.current?.focus())
       return
     }
@@ -209,8 +227,8 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
       return
     }
     setError('')
-    if (!participant) setTarget(undefined)
-    setText(draft)
+    if (!participant) {setTarget(undefined);saveDraft(drafts,draftKey,{target:undefined})}
+    edit(draft)
     requestAnimationFrame(()=>{
       input?.focus()
       input?.setSelectionRange(start+mentionText.length,start+mentionText.length)
@@ -256,23 +274,37 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
     for (const child of msg.childTasks??[]) items.push(agentBubble(child.id,child.agentName+' · 子任务',child.status,child.result,child.draft))
     return items
   })
-  return <div className="agent-teams">
-    <Card size="small" title="会话" className="agent-teams-sidebar">
+  function openRoom(id:string) {
+    setError('')
+    setSelected(id)
+    setMobileMembersOpen(false)
+    setMobileThreadOpen(true)
+  }
+
+  return <div className={`agent-teams${current && mobileThreadOpen ? ' mobile-thread-open' : ''}`}>
+    <Card size="small" title={compact?<h1>团队会话</h1>:'会话'} extra={mobile && !mobileThreadOpen && <PetCompanion />} className="agent-teams-sidebar">
       {writable && <Space wrap>
         <Button type="primary" disabled={busy} onClick={()=>void open('group')}>新建群聊</Button>
         <Button disabled={busy} onClick={()=>void open('direct')}>发起私聊</Button>
       </Space>}
       {refreshError && <Alert type="warning" title={refreshError} />}
+      {compact && rooms.length>0 ? <div className="mw-room-list">{rooms.map(room=><button className="mw-row" key={room.id} disabled={busy} onClick={()=>openRoom(room.id)}>
+        <TeamOutlined/><span><strong>{title(room)}</strong><small>{room.participants.map(p=>p.name).join('、')}</small></span><small>{room.kind==='group'?'群聊':'私聊'}</small></button>)}</div> :
       <List<Room> dataSource={rooms} locale={{emptyText:'暂无会话'}} renderItem={room=>
         <List.Item>
           <Button block type={selected===room.id?'primary':'text'} disabled={busy}
-            aria-pressed={selected===room.id} onClick={()=>{setError('');setSelected(room.id)}}>
+            aria-pressed={selected===room.id} onClick={()=>openRoom(room.id)}>
             <span className="agent-teams-room-name">{title(room)}</span><span>{room.kind==='group'?'群聊':'私聊'}</span>
           </Button>
         </List.Item>
-      } />
+      } />}
     </Card>
-    <Card title={current ? title(current) : 'Team'} className="agent-teams-thread"
+    <Card title={<div className="vacp-chat-thread-heading">
+      <Button className="vacp-mobile-back" type="text" icon={<ArrowLeftOutlined />} aria-label="返回 Team 会话列表"
+        onClick={closeRoom} />
+      {mobile && mobileThreadOpen && <PetCompanion key={selected} activity={petState} />}
+      <Typography.Text ellipsis strong>{current ? title(current) : 'Team'}</Typography.Text>
+    </div>} className="agent-teams-thread"
       extra={canManage && current?.kind==='group' && <Button size="small" disabled={busy} onClick={()=>{setError('');setSettings(current)}}>房间设置</Button>}>
       {error && <Alert type="error" title={error} showIcon />}
       {!current ? <Empty description="选择一个会话，或创建群聊与私聊" /> : <>
@@ -289,7 +321,7 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
           <div className="agent-teams-conversation">
             {messageError && <Alert type="warning" title={messageError} showIcon />}
             <ChatTranscript messages={transcript} />
-            {writable && <ChatComposer value={text} onChange={setText} onSubmit={value=>void send(value)}
+            {writable && <ChatComposer value={text} onChange={edit} onSubmit={value=>void send(value)}
               senderRef={composer} submitting={busy} disabled={busy} maxLength={2000}
               attachments={attachments.props} tools={<>
                 {reply && <Space className="agent-teams-quote">
@@ -298,12 +330,17 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
                 </Space>}
                 {targetAgent && <Space wrap>
                   <Tag color="blue">@{targetAgent.name}</Tag>
-                  <Button type="text" size="small" disabled={busy} onClick={()=>setTarget(undefined)}>取消点名</Button>
+                  <Button type="text" size="small" disabled={busy} onClick={()=>{setTarget(undefined);saveDraft(drafts,draftKey,{target:undefined})}}>取消点名</Button>
                 </Space>}
                 {fileLimits?.enabled===false && <Tag>附件中转已停用</Tag>}
               </>} />}
           </div>
-          {current.kind==='group' && <aside className="agent-teams-members" aria-label="群成员">
+          {current.kind==='group' && <aside className="agent-teams-members" aria-label="群成员"
+            data-mobile-expanded={mobileMembersOpen || undefined}>
+            <Button className="agent-teams-members-toggle" type="text" icon={<TeamOutlined />}
+              aria-expanded={mobileMembersOpen} onClick={()=>setMobileMembersOpen(value=>!value)}>
+              群成员 · {current.participants.length}
+            </Button>
             <div className="agent-teams-members-heading">
               <h3>群成员 <span>{current.participants.length}</span></h3>
               {writable && <Dropdown trigger={['contextMenu','click']} destroyOnHidden
@@ -359,13 +396,13 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
       {(!peopleOptions.length || !agentOptions.length) && <Space orientation="vertical" style={{width:'100%',marginBottom:16}}>
         {!peopleOptions.length && <Alert type="info" showIcon title="当前工作空间只有你"
           description={canManage ? '你会自动加入会话。其他用户注册后，可在工作空间成员中添加。' : '你会自动加入会话。其他用户需由工作空间管理员添加。'}
-          action={canManage && <Button size="small" href="#workspace" disabled={busy}>管理成员</Button>} />}
+          action={!compact && canManage && <Button size="small" href="#workspace" disabled={busy}>管理成员</Button>} />}
         {!agentOptions.length && <Alert type="info" showIcon title="当前工作空间暂无 Team 执行节点"
-          description="可选择已开启 Team 执行的在线 DSH 客户端，或登记测试 Agent。"
-          action={canManage && !enrolling && <Button size="small" disabled={busy}
+          description={compact?"在 DSH 插件中开启 Team 执行后即可邀请该客户端。":"可选择已开启 Team 执行的在线 DSH 客户端，或登记测试 Agent。"}
+          action={!compact && canManage && !enrolling && <Button size="small" disabled={busy}
             onClick={()=>{setError('');setEnrolling(true)}}>登记测试 Agent</Button>} />}
       </Space>}
-      {canManage && agentOptions.length>0 && !enrolling && <Button size="small" disabled={busy} style={{marginBottom:12}}
+      {!compact && canManage && agentOptions.length>0 && !enrolling && <Button size="small" disabled={busy} style={{marginBottom:12}}
         onClick={()=>{setError('');setEnrolling(true)}}>登记测试 Agent</Button>}
       {enrolling && <Card size="small" title="登记测试 Agent" style={{marginBottom:16}}>
         {enrollment ? <>

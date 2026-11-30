@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createVacpClient } from './account-client.js'
+import { isDshOwner } from './owner.js'
 import { runTeamPrompt, teamSessionPrefix } from './team-run.js'
 import { sessionStats, traceEvent } from './session-telemetry.js'
 
@@ -100,7 +101,7 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
     const queued = publishing.then(async () => {
       if (!online || connection!==socket) return
       const sessions = [...shares().values()].filter(entry => allowed(entry.id))
-      const canCreateNow = canCreate()
+      const canCreateNow = canCreate(ungrouped)
       const groups = listGroups()
       const snapshot = JSON.stringify([canCreateNow,groups,sessions])
       if (lastCatalogue===snapshot) return
@@ -125,9 +126,9 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
 
   async function create({id,group}, connection) {
     let status = 'rejected'
-    if (workspaceId.test(id) && canCreate()) {
+    if (workspaceId.test(id) && canCreate(group)) {
       try {
-        await createSession(id, group, () => !disposed && socket===connection && online && canCreate())
+        await createSession(id, group, () => !disposed && socket===connection && online && canCreate(group))
         status = 'created'
       } catch {
         // The local authorization screen retains control of scope and session grants.
@@ -234,13 +235,23 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
       if (permission!==undefined) {
         const service=getPermissions()
         const preset=permission?.preset
-        if (service?.catalog().options.some(option=>option.value===preset) &&
+        const permitted=()=>permission?.member!==true ||
+          listGroups().some(group=>group.workspaceShared && group.membersCanChangePermissions &&
+            shares().get(session)?.groups.includes(group.id))
+        if (permitted() && service?.catalog().options.some(option=>option.value===preset) &&
           (preset!=='danger-full-access' || permission.confirmed===true)) {
           const resolved=await controller.resolveAgent(session)
           if (!valid() || !resolved.agent) return
           result=await resolved.agent.runMaintenance(async()=>{
-            if (!valid()) return null
-            return {current:service.setPreset({sessionId:session,preset}).currentValue}
+            if (!valid() || !permitted()) return null
+            if (typeof service.setPreset==='function') {
+              return {current:service.setPreset({sessionId:session,preset}).currentValue}
+            }
+            if (typeof service.set==='function' && typeof service.current==='function') {
+              service.set(resolved.agent.session,preset)
+              return {current:service.current(resolved.agent.session)}
+            }
+            return null
           })
         }
       } else {
@@ -259,13 +270,16 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
           const projection=await controller.projections({sessionId:session},signal)
           const current=projection?.values?.modelSelection?.next
           const currentPermission=projection?.values?.permissions?.currentValue
-          const permissionCatalog=currentPermission && getPermissions()?.catalog()
+          const service=currentPermission && getPermissions()
+          const canSwitch=typeof service?.setPreset==='function' ||
+            (typeof service?.set==='function' && typeof service?.current==='function')
+          const options=canSwitch ? service.catalog().options : []
           result={current:current??null,fallback:catalogue.default??null,
             groups:catalogue.groups.map(group=>({id:group.id,name:group.name,models:group.models.map(model=>({
               id:model.id,name:model.name,reasoning:model.reasoning,
             }))})),
-            ...(permissionCatalog?{permissions:{current:currentPermission,
-              options:permissionCatalog.options.map(({value,name})=>({id:value,name}))}}:{})}
+            ...(currentPermission?{permissions:{current:currentPermission,
+              options:options.map(({value,name})=>({id:value,name}))}}:{})}
         }
       }
     } catch {
@@ -407,6 +421,9 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
   let saved = new Map()
   let creationScopes = new Set()
   let groupGrants = new Map()
+  let creationGroups = new Set()
+  let workspaceMemberGroups = new Set()
+  let memberPermissionGroups = new Set()
   let shareUngrouped = false
   let nativeEntries = new Map()
   let exposed = new Map()
@@ -473,28 +490,36 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
     refreshSoon()
   }, { global: true })
 
-  async function saveScopeRecord(shares, creation, groups, includeUngrouped = shareUngrouped) {
+  async function saveScopeRecord(shares, creation, groups, includeUngrouped = shareUngrouped,
+    groupSettings = { creation:creationGroups, members:workspaceMemberGroups, permissions:memberPermissionGroups }) {
     await ctx.credentials.modifyRecord(key, async () => ({
-      kind:'grant', payload:{ identity, creation:[...creation], shareUngrouped:includeUngrouped, groupGrants:Object.fromEntries(groups), shares:Object.fromEntries(
+      kind:'grant', payload:{ identity, creation:[...creation], groupCreation:[...groupSettings.creation],
+        workspaceMemberGroups:[...groupSettings.members], memberPermissionGroups:[...groupSettings.permissions],
+        shareUngrouped:includeUngrouped, groupGrants:Object.fromEntries(groups), shares:Object.fromEntries(
         [...shares].map(([id, entries]) => [id,[...entries.values()]])) },
     }))
   }
 
-  async function saveScope(scope, grants, allowCreation = creationScopes.has(scope), groups = groupGrants) {
+  async function saveScope(scope, grants, allowCreation = creationScopes.has(scope)) {
     const next = new Map(saved).set(scope, grants)
     const creation = new Set(creationScopes)
     if (allowCreation) creation.add(scope)
     else creation.delete(scope)
-    await saveScopeRecord(next,creation,groups)
+    await saveScopeRecord(next,creation,groupGrants)
     creationScopes = creation
-    groupGrants = groups
     saved = next
     syncConnections()
   }
 
+  function canCreateIn(scope, group) {
+    if (group===undefined || group===ungrouped) return creationScopes.has(scope)
+    return groupGrants.get(group)===scope && creationGroups.has(group) &&
+      (workspaceCatalogues.get(scope)?.some(item=>item.id===group) ?? false)
+  }
+
   function createInScope(scope, request, group, valid) {
     return run(async () => {
-      if (!valid() || !workspaces.has(scope)) throw new Error('Chat scope unavailable')
+      if (!valid() || !workspaces.has(scope) || !canCreateIn(scope,group)) throw new Error('Chat scope unavailable')
       const target = group!==undefined && group!==ungrouped ? group : undefined
       if (target && groupGrants.get(target)!==scope) throw new Error('DSH workspace unavailable')
       const grants = saved.get(scope) ?? new Map()
@@ -523,7 +548,11 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
     const memberships = membership(groups)
     const catalogues = new Map([...workspaces].map(scope=>[scope,[]]))
     for (const group of groups) {
-      catalogues.get(groupGrants.get(group.id))?.push({id:group.id,name:group.title==='default-workspace'?'默认工作区':group.title})
+      const scope = groupGrants.get(group.id)
+      const workspaceShared = scope!==defaultScope && workspaceMemberGroups.has(group.id)
+      catalogues.get(scope)?.push({id:group.id,name:group.title==='default-workspace'?'默认工作区':group.title,
+        canCreate:creationGroups.has(group.id),workspaceShared,
+        membersCanChangePermissions:workspaceShared && memberPermissionGroups.has(group.id)})
     }
     exposed = new Map([...workspaces].map(scope=>[scope,new Map()]))
     for (const [id, entry] of nativeEntries) {
@@ -551,7 +580,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
     for (const [scope, catalogue] of catalogues) {
       if (creationScopes.has(scope) || (scope===defaultScope && shareUngrouped) ||
         [...exposed.get(scope).values()].some(entry=>entry.groups.includes(ungrouped))) {
-        catalogue.push({id:ungrouped,name:'未分组'})
+        catalogue.push({id:ungrouped,name:'未分组',canCreate:creationScopes.has(scope)})
       }
     }
     workspaceCatalogues = catalogues
@@ -571,7 +600,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
         const source=account
         connected.set(id,connect(ctx.sessionController,ctx.fileUploads,source,id,
         ()=>exposed.get(id)??new Map(),isAvailable,instance,team,
-        ()=>creationScopes.has(id),(request,group,valid)=>createInScope(id,request,group,valid),
+        group=>canCreateIn(id,group),(request,group,valid)=>createInScope(id,request,group,valid),
         ()=>workspaceCatalogues.get(id)??[],prepareSessionModel &&
         ((session,model,signal)=>prepareSessionModel(ctx.sessionController,source,id,session,model,signal)),
         ()=>ctx.get('permissionPresets')))
@@ -580,7 +609,8 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
   }
 
   async function sync(current, spaces = []) {
-    const fingerprint = current && createHash('sha256').update(current.address + '\n' + current.token).digest('hex')
+    const fingerprint = current && createHash('sha256').update((current.serverAddress??current.address) + '\n' + current.token).digest('hex')
+    if (account?.address!==current?.address) disconnect()
     if (identity !== fingerprint) {
       disconnect()
       identity = undefined
@@ -588,14 +618,22 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
       saved = new Map()
       creationScopes = new Set()
       groupGrants = new Map()
+      creationGroups = new Set()
+      workspaceMemberGroups = new Set()
+      memberPermissionGroups = new Set()
       shareUngrouped = false
       nativeEntries = new Map()
       if (record?.kind === 'grant' && record.payload?.identity === fingerprint) {
         for (const [id, shares] of Object.entries(record.payload.shares)) {
           saved.set(id,new Map(shares.map(item=>[item.id,{...item,updatedAt:item.updatedAt??0}])))
         }
-        creationScopes = new Set(record.payload.creation ?? [])
+        const legacyCreation = new Set(record.payload.creation ?? [])
+        if (legacyCreation.has(defaultScope)) creationScopes.add(defaultScope)
         groupGrants = new Map(Object.entries(record.payload.groupGrants ?? {}))
+        creationGroups = Array.isArray(record.payload.groupCreation) ? new Set(record.payload.groupCreation)
+          : new Set([...groupGrants].filter(([,scope])=>legacyCreation.has(scope)).map(([group])=>group))
+        workspaceMemberGroups = new Set(record.payload.workspaceMemberGroups ?? [])
+        memberPermissionGroups = new Set(record.payload.memberPermissionGroups ?? [])
         shareUngrouped = record.payload.shareUngrouped === true
         if (shareUngrouped || groupGrants.size || [...saved.values()].some(shares=>shares.size)) {
           await refreshNative().catch(()=>{})
@@ -622,7 +660,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: route, auth: 'required',
     async handler(req, res, peer) {
-      if (peer?.principal.kind !== 'owner') return reply(res, 403, { message: '仅 DSH 所有者可授权会话。' })
+      if (!isDshOwner(ctx.connection, req, peer)) return reply(res, 403, { message: '请在 DSH 所有者会话中授权会话。' })
       if (!['GET', 'POST', 'DELETE'].includes(req.method)) return reply(res, 405, { message: '请求方式无效。' })
       const params = new URL(req.url, 'http://localhost').searchParams
       const workspace = params.get('workspace') ?? ''
@@ -630,11 +668,17 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
       const creation = params.get('creation')
       const group = params.get('group')
       const includeUngrouped = params.get('ungrouped')
+      const shareMembers = params.get('members')
+      const memberPermissions = params.get('memberPermissions')
+      const memberChange = shareMembers ?? memberPermissions
+      const invalidMemberChange = memberChange!==null && (workspace===defaultScope || group===null ||
+        req.method!=='POST' || !['0','1'].includes(memberChange) || creation!==null || includeUngrouped!==null ||
+        (shareMembers!==null && memberPermissions!==null))
       if ((workspace!==defaultScope && !workspaceId.test(workspace)) || (req.method !== 'GET' &&
-        (req.headers['x-vacp-account-action'] !== '1' ||
+        (req.headers['x-vacp-account-action'] !== '1' || invalidMemberChange ||
           (includeUngrouped!==null ? workspace!==defaultScope || req.method!=='POST' || !['0','1'].includes(includeUngrouped) :
-            group!==null ? !group || group.length>160 :
-            creation===null ? !nativeId.test(id) : req.method!=='POST' || !['0','1'].includes(creation))))) {
+            group!==null ? !group || group.length>160 || (creation!==null && (req.method!=='POST' || !['0','1'].includes(creation))) :
+            creation===null ? !nativeId.test(id) : workspace!==defaultScope || req.method!=='POST' || !['0','1'].includes(creation))))) {
         return reply(res, 400, { message: '请求无效。' })
       }
       await run(async () => {
@@ -671,9 +715,41 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
                 return reply(res,409,{message:'该 DSH 工作区已授权到其他范围，请到原范围撤销。'})
               }
               const next = new Map(groupGrants)
-              if (req.method==='POST') next.set(group,workspace)
-              else next.delete(group)
-              await saveScope(workspace,pending,creationScopes.has(workspace),next)
+              const nextCreation = new Set(creationGroups)
+              const nextMembers = new Set(workspaceMemberGroups)
+              const nextPermissions = new Set(memberPermissionGroups)
+              if (creation!==null) {
+                if (currentScope!==workspace) return reply(res,409,{message:'请先共享此 DSH 工作区。'})
+                if (creation==='1') nextCreation.add(group)
+                else nextCreation.delete(group)
+              } else if (shareMembers!==null) {
+                if (currentScope!==workspace) return reply(res,409,{message:'请先共享此 DSH 工作区。'})
+                if (shareMembers==='1') nextMembers.add(group)
+                else {
+                  nextMembers.delete(group)
+                  nextPermissions.delete(group)
+                }
+              } else if (memberPermissions!==null) {
+                if (currentScope!==workspace || !nextMembers.has(group)) {
+                  return reply(res,409,{message:'请先将此 DSH 工作区共享给成员。'})
+                }
+                if (memberPermissions==='1') nextPermissions.add(group)
+                else nextPermissions.delete(group)
+              } else if (req.method==='POST') {
+                next.set(group,workspace)
+                if (workspace!==defaultScope) nextMembers.add(group)
+              } else {
+                next.delete(group)
+                nextCreation.delete(group)
+                nextMembers.delete(group)
+                nextPermissions.delete(group)
+              }
+              await saveScopeRecord(saved,creationScopes,next,shareUngrouped,
+                {creation:nextCreation,members:nextMembers,permissions:nextPermissions})
+              groupGrants = next
+              creationGroups = nextCreation
+              workspaceMemberGroups = nextMembers
+              memberPermissionGroups = nextPermissions
             } else if (creation!==null) {
               await saveScope(workspace,pending,creation==='1')
             } else if (req.method === 'POST') {
@@ -699,6 +775,10 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
           return reply(res, 200, { online: connected.get(workspace)?.online() ?? false, canCreate:creationScopes.has(workspace),
             shareUngrouped,
             groups: groups.map(local=>({id:local.id,title:local.title,shared:groupGrants.get(local.id)===workspace,
+              workspaceShared:workspace!==defaultScope && groupGrants.get(local.id)===workspace && workspaceMemberGroups.has(local.id),
+              membersCanChangePermissions:workspace!==defaultScope && groupGrants.get(local.id)===workspace &&
+                workspaceMemberGroups.has(local.id) && memberPermissionGroups.has(local.id),
+              canCreate:canCreateIn(workspace,local.id),
               sharedElsewhere:groupGrants.has(local.id) && groupGrants.get(local.id)!==workspace})),
             sessions: displayed.map(item => ({ ...item, groups:memberships.get(item.id)??[],
               shared: exposed.get(workspace)?.has(item.id) ?? false, available: available.has(item.id) })) })

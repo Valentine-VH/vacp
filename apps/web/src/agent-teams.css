@@ -7,6 +7,7 @@
 .agent-teams-conversation { min-width:0; }
 .agent-teams-members { min-width:0; padding-inline-start:14px; border-inline-start:1px solid #e7ebf4; }
 .agent-teams-members-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; }
+.agent-teams-members-toggle.ant-btn { display:none; }
 .agent-teams-members h3 { margin:0; font-size:14px; font-weight:600; }
 .agent-teams-members h3 span { margin-inline-start:5px; color:#53617a; font-weight:400; }
 .agent-teams-members ul { list-style:none; margin:0; padding:0; max-height:420px; overflow:auto; }
@@ -28,9 +29,29 @@ button.agent-teams-member:focus-visible { outline:2px solid #5955c9; outline-off
 .agent-teams-member-menu { margin-inline-start:auto; color:#53617a; }
 .agent-teams-conversation .vacp-chat-transcript { margin-bottom:12px; }
 .agent-teams-quote { margin:6px 0; padding:4px 8px; border-inline-start:2px solid #979fbc; color:#53617a; overflow-wrap:anywhere; }
-@media (max-width:760px) { .agent-teams { grid-template-columns:minmax(0,1fr); } }
 @media (max-width:1020px) {
   .agent-teams-room-group { grid-template-columns:minmax(0,1fr); gap:12px; }
   .agent-teams-members { order:-1; padding:0 0 8px; border:0; border-block-end:1px solid #e7ebf4; }
   .agent-teams-members ul { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); max-height:144px; }
+}
+@media (max-width:760px) {
+  .agent-teams { grid-template-columns:minmax(0,1fr); }
+  .agent-teams:not(.mobile-thread-open) .agent-teams-thread,
+  .agent-teams.mobile-thread-open .agent-teams-sidebar { display:none; }
+  .agent-teams-sidebar .ant-list-item .ant-btn { min-height:44px; }
+  .agent-teams.mobile-thread-open .agent-teams-thread {
+    display:flex;
+    flex-direction:column;
+    min-height:max(340px, calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
+  }
+  .console-content .agent-teams-thread > .ant-card-head { padding-inline:6px 12px; }
+  .console-content .agent-teams-thread > .ant-card-body { padding:8px; }
+  .agent-teams-thread > .ant-card-body,
+  .agent-teams-room-group, .agent-teams-conversation { display:flex; flex:1; flex-direction:column; }
+  .agent-teams-conversation { min-width:0; }
+  .agent-teams-roster.ant-space { margin-bottom:6px; }
+  .agent-teams-room-group { gap:6px; }
+  .agent-teams-members { padding-bottom:0; }
+  .agent-teams-members-toggle.ant-btn { display:inline-flex; }
+  .agent-teams-members:not([data-mobile-expanded]) :is(.agent-teams-members-heading, ul) { display:none; }
 }

@@ -4,6 +4,7 @@ import { promisify } from 'node:util'
 type FastifyRequest = { headers: { cookie?: string } }
 type FastifyReply = { header(name: string, value: string): unknown }
 import { pool } from './database.js'
+import { isMobileRequest, mobileActor } from './mobile-access.js'
 
 const derive = promisify(scrypt)
 const hash = (token: string) => createHash('sha256').update(token).digest('hex')
@@ -35,9 +36,19 @@ function cookie(req: FastifyRequest) {
   return /(?:^|;\s*)vacp_session=([\w-]{43})(?:;|$)/.exec(req.headers.cookie ?? '')?.[1]
 }
 
+export function browserSessionHash(req: FastifyRequest) {
+  const token = cookie(req)
+  if (!token) throw new UnauthorizedException()
+  return hash(token)
+}
+
 export type PlatformRole = 'super_admin' | 'user'
 
 export async function actor(req: FastifyRequest): Promise<{id: string, email: string, platformRole: PlatformRole}> {
+  if (isMobileRequest(req)) {
+    const {id,email,platformRole} = await mobileActor(req)
+    return {id,email,platformRole}
+  }
   const token = cookie(req)
   if (!token) throw new UnauthorizedException()
   const { rows } = await pool.query('SELECT u.id,u.email,u.platform_role AS "platformRole" FROM vacp_sessions s JOIN vacp_users u ON u.id=s.user_id WHERE s.token=$1 AND s.expires_at > now()', [hash(token)])
@@ -66,17 +77,34 @@ export class IdentityController {
     const address = email(body)
     const password = field(body, 'password', 1, 128, false)
     if (Array.from(password).length < 8) throw new BadRequestException('新账户密码至少 8 个字符')
+    const bootstrapToken = body && typeof body === 'object' ? Reflect.get(body, 'bootstrapToken') : undefined
+    const bootstrapDigest = process.env.VACP_BOOTSTRAP_TOKEN_SHA256
+    const protectBootstrap = process.env.NODE_ENV === 'production' || bootstrapDigest !== undefined
     const salt = randomBytes(16).toString('hex')
     const secret = await derive(password, salt, 64) as Buffer
     const db = await pool.connect()
     try {
       await db.query('BEGIN')
       await db.query('SELECT pg_advisory_xact_lock(643211)')
+      const { rows: [state] } = await db.query<{ initialized: boolean }>(protectBootstrap
+        ? "SELECT EXISTS (SELECT 1 FROM vacp_users WHERE platform_role='super_admin') AS initialized"
+        : 'SELECT EXISTS (SELECT 1 FROM vacp_users) AS initialized')
+      if (bootstrapToken !== undefined && state.initialized) {
+        throw new ConflictException('超管已初始化，请通过普通注册入口创建账户')
+      }
+      if (protectBootstrap && !state.initialized) {
+        if (!bootstrapDigest || !/^[a-f0-9]{64}$/.test(bootstrapDigest) ||
+            typeof bootstrapToken !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(bootstrapToken) ||
+            !timingSafeEqual(Buffer.from(hash(bootstrapToken), 'hex'), Buffer.from(bootstrapDigest, 'hex'))) {
+          throw new ConflictException('首次注册需要有效的一次性超管注册链接')
+        }
+      }
+      const role: PlatformRole = state.initialized ? 'user' : 'super_admin'
       const { rows: [created] } = await db.query(`
         INSERT INTO vacp_users(id,email,salt,secret,platform_role)
-        VALUES($1,$2,$3,$4,CASE WHEN EXISTS (SELECT 1 FROM vacp_users) THEN 'user' ELSE 'super_admin' END)
+        VALUES($1,$2,$3,$4,$5)
         ON CONFLICT(email) DO NOTHING RETURNING id,email,platform_role AS "platformRole"
-      `, [randomUUID(), address, salt, secret])
+      `, [randomUUID(), address, salt, secret, role])
       if (!created) throw new ConflictException('Email already registered')
       await db.query('COMMIT')
       return created

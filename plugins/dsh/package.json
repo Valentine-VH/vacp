@@ -9,7 +9,7 @@
     "./client": "./client.js",
     "./account-client": "./account-client.js"
   },
-  "files": ["host.js", "client.js", "account-client.js", "models.js", "remote-conversations.js", "session-telemetry.js", "team-run.js", "plugin-update.js", "cordis.patch.yml"],
+  "files": ["host.js", "client.js", "account-client.js", "encrypted-transport.js", "owner.js", "models.js", "remote-conversations.js", "session-telemetry.js", "team-run.js", "plugin-update.js", "cordis.patch.yml"],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {

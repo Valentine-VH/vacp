@@ -1,4 +1,4 @@
-import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Header, HttpCode, NotFoundException, Param, Patch, Post, Put, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common'
+import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Header, HttpCode, Logger, NotFoundException, Param, Patch, Post, Put, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common'
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import type { ServerResponse } from 'node:http'
@@ -13,6 +13,15 @@ import { configureUpstream, upstreamRequest, type UpstreamSecret } from './gatew
 import { gatewayUsage, trackGatewayUsage } from './gateway-usage.js'
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
+const gatewayLogger = new Logger('ModelGateway')
+
+function upstreamErrorCode(error: unknown): string {
+  if (!(error instanceof Error)) return 'UNKNOWN'
+  const cause = error.cause ?? error
+  if (cause && typeof cause === 'object' && 'code' in cause &&
+    typeof cause.code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(cause.code)) return cause.code
+  return error.name === 'TimeoutError' ? 'TIMEOUT' : 'UNKNOWN'
+}
 const routeColumns = `id,alias,base_url AS "baseUrl",upstream_model AS "upstreamModel",enabled,is_default AS "isDefault",
   context_window AS "contextWindow",max_output_tokens AS "maxOutputTokens",
   compaction_headroom_tokens AS "compactionHeadroomTokens",reasoning_efforts AS "reasoningEfforts"`
@@ -497,6 +506,7 @@ export class ModelGatewayController {
     const closed = new AbortController()
     const relay = trackGatewayUsage(res.raw,route,closed)
     if (closed.signal.aborted) return
+    let stage = 'configuration'
     try {
       const {url, headers, dispatcher} = upstreamRequest(route.base_url, openSecret(route))
       const {max_tokens, max_completion_tokens, ...upstreamInput} = input
@@ -508,9 +518,12 @@ export class ModelGatewayController {
         body:JSON.stringify({...upstreamInput,model:route.upstream_model,[outputField]:cap}),
         signal:AbortSignal.any([closed.signal,AbortSignal.timeout(120000)]),
       } as const
+      stage = 'request'
       const upstream = await fetch(url,request)
+      stage = 'response'
       if (!upstream.ok || !upstream.body) {
         await upstream.body?.cancel()
+        gatewayLogger.warn(`route=${route.id} upstream_status=${upstream.status}`)
         return upstream.status===429
           ? sendError(res,429,'Upstream provider rate limit reached','upstream_rate_limit')
           : sendError(res,502,'Upstream model request failed','upstream_error')
@@ -519,12 +532,14 @@ export class ModelGatewayController {
       const expected = input.stream ? 'text/event-stream' : 'application/json'
       if (contentType !== expected) {
         await upstream.body.cancel()
+        gatewayLogger.warn(`route=${route.id} upstream_response_format=unexpected`)
         return sendError(res,502,'Unexpected upstream response format','upstream_format')
       }
       return res.header('Content-Type',expected).header('Cache-Control','no-store')
         .header('X-Accel-Buffering','no').send(Readable.from(relay(upstream.body,input.stream === true)))
-    } catch {
+    } catch (error) {
       if (closed.signal.aborted) return
+      gatewayLogger.warn(`route=${route.id} stage=${stage} error=${upstreamErrorCode(error)}`)
       return sendError(res,502,'Unable to reach the configured model','upstream_error')
     }
   }

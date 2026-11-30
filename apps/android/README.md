@@ -1,0 +1,75 @@
+# VACP Android 移动工作台
+
+VACP 0.0.1 支持 Android 10 及以上。APK 与移动 Web 共用 React 工作台，提供登录、工作空间切换、Chat、Team、Agent 和外观设置。
+
+## 第一次使用
+
+1. 在 APK 的连接页点「添加服务」，输入服务名称和地址。也可用「导入配对配置」粘贴管理员提供的 JSON。
+2. 对于 HTTP 地址，通过可信渠道核对服务端证书的 SHA-256 指纹。对于 HTTPS 地址，默认使用 Android 系统信任，也可固定该服务的叶证书指纹。
+3. 保存后点「验证加密连接」，再点「进入工作台」。可以输入邮箱密码，也可以选「授权码登录 → 打开授权页」。在浏览器登录 VACP，核对 App 显示的八位识别码，点「同意授权并生成授权码」，复制回 App 登录。以后打开 App 会恢复所选服务和有效登录。
+4. 在 **Chat** 先选 Agent 客户端，再选 DSH 工作区，打开近期会话或新建会话。**Team** 按 VACP 工作空间和房间收发消息。**Agent** 显示设备、实例和连接状态。点 **更多** 可切换外观、管理服务、退出或撤销同一账号的其他移动端登录。
+
+首次打开使用白纸，可切换夜航或跟随系统。角色默认关闭。私有测试构建可通过 `VACP_PET_PACKS_DIR` 打包原版鲸娘。移动 Web 直接在手机浏览器打开 VACP 的 HTTPS 地址即可使用。开发时可在桌面浏览器打开 `http://127.0.0.1:5176/?view=mobile#chat`。
+
+超管启用或更换证书后，在控制台「App」复制当前 Android 配对配置，通过可信渠道交给用户导入。HTTP 部署默认与 DSH 共用隧道证书，单独设置 `VACP_MOBILE_TLS_CERT` 和 `VACP_MOBILE_TLS_KEY` 时取移动入口自己的指纹。HTTPS 部署的配对文件使用 Android 系统信任。[部署配对配置](../../docs/operations.md#dsh-加密直连)
+
+## 服务端连接
+
+也可以在另一台已登录的电脑上授权。展开 App 的「在其他设备授权」，复制授权请求，在同一 VACP 服务的网页打开「Agent → 客户端授权」并粘贴。网页确认使用 HTTPS 或本机回环地址。仅提供公网 HTTP 的部署可以在服务所在电脑打开回环控制台。授权码有效五分钟，限本次请求兑换一次。App 通过已配对的加密通道兑换。
+
+| 入口 | APK 配置 | 服务端配置 |
+| --- | --- | --- |
+| HTTPS | 填写 HTTPS 地址。自签证书可填写该服务的叶证书指纹，证书须在有效期内且覆盖所填主机名 | 同机 HTTPS 反代到 API 时设置 `VACP_MOBILE_HTTPS_ORIGIN` 为完整的外部 HTTPS Origin（包括非标准端口）。反代到 API 的连接使用回环地址，覆盖而非追加客户端的 `X-Forwarded-Proto` 和 `Host` |
+| HTTP + WebSocket | 填写 HTTP 地址与指纹。原生客户端在 WebSocket 内建立 TLS 1.3，再发送账号、附件和事件流 | 默认共用已启用的 DSH 配对证书。使用独立移动证书时设置 `VACP_MOBILE_TLS_CERT` 与 `VACP_MOBILE_TLS_KEY`。反向代理将 `/api/v1/mobile/secure` 的 WebSocket Upgrade 透传给 API |
+
+HTTPS 反代可用 `proxy_set_header X-Forwarded-Proto $scheme` 和 `proxy_set_header Host $http_host`。两种部署都应允许长连接，直连 HTTPS 的事件流需关闭反向代理缓冲。普通远程 HTTP 网页会提示使用 HTTPS 或 APK。
+
+配对配置支持 `v: 1` 和 `v: 2`。例如采用系统信任的 HTTPS 服务：
+
+```json
+{"v":2,"name":"团队工作台","origin":"https://vacp.example.com","fingerprint":""}
+```
+
+仅用于本地联调的证书与指纹可按下列方式生成。把私钥留在服务器，通过独立可信渠道提供指纹。证书轮换后，请在连接页重新核对并保存指纹。
+
+```sh
+openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj "/CN=localhost" \
+  -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
+  -keyout mobile-test.key.pem -out mobile-test.crt.pem
+openssl x509 -in mobile-test.crt.pem -noout -fingerprint -sha256
+```
+
+## 构建与安装
+
+使用项目指定的 Node.js 和 pnpm、JDK 21、Android SDK 36、Build Tools 35.0.0 和 Platform Tools。在仓库根目录运行：
+
+```sh
+pnpm install --frozen-lockfile
+pnpm --filter @vacp/android typecheck
+pnpm --filter @vacp/android build
+pnpm --filter @vacp/android sync:android
+cd apps/android/android
+bash gradlew :app:assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Windows PowerShell 可在当前终端指定 `ANDROID_HOME`、`JAVA_HOME`，在同一 Gradle 目录运行 `.\gradlew.bat :app:assembleDebug`。相同包名和签名可用 `adb install -r` 覆盖升级并保留服务与外观。GitHub Actions 的 **Android mobile workbench** 工作流生成 `vacp-android-0.0.1-debug`。
+
+### 在控制台提供 APK 下载
+
+将构建完成的 APK 放在服务端的 `plugins/releases/`，或 `VACP_AGENT_PLUGIN_DIR` 指定的发布目录。从临时文件重命名为 `vacp-android-0.0.1-debug.apk`（开发包）或 `vacp-android-0.0.1.apk`（已签名的发布包）。工作空间成员从侧栏的「App」下载，手机浏览器也可从「更多 → 下载 Android App」进入。页面读取当前最高版本，同一版本优先展示发布包。
+
+## 本地联调
+
+启动测试 API、PostgreSQL 和独立的 DSH 开发实例，在插件中登录并授权 DSH 工作区。模拟器可用 `adb reverse tcp:3320 tcp:3320` 将电脑的测试 API 映射到模拟器，在 APK 配对中填写 `http://127.0.0.1:3320` 和测试证书指纹。端口随测试实例调整。
+
+要在 APK 中打开已有 DSH 开发实例的会话，请连接该实例正在使用的 VACP 后端。若 APK 已固定该后端的 DSH 开发证书指纹，在启动该后端的 PowerShell 环境中复用同一对 PEM 文件：
+
+```powershell
+$env:VACP_MOBILE_TLS_CERT = $env:VACP_DSH_TLS_CERT
+$env:VACP_MOBILE_TLS_KEY = $env:VACP_DSH_TLS_KEY
+```
+
+两个 DSH 变量应已指向现有文件。用原数据库和端口启动更新后的 API，使移动入口生效。若 APK 配对地址使用 Web 开发端口 `5176`，运行 `adb reverse tcp:5176 tcp:5176`。在 APK 的连接页点「验证加密连接」，即可在登录前检查 WebSocket、证书指纹和服务就绪状态。若网页可用但 APK 报握手失败，请检查该后端是否启用了 `/api/v1/mobile/secure`，以及 Web 代理是否将该路径的 Upgrade 转发到同一后端。
+
+本轮在 Android API 36 模拟器验证了覆盖安装、证书校验、设备登录与撤销、DSH 会话流式回复、断线恢复与去重，以及 Team 房间附件的系统文件保存。DSH 开发实例使用本地可重复的流式模型。真机和公网受信证书入口仍需部署环境验收。[移动 Web 与 Android 规格](../../docs/spec/mobile-web-and-android.md)

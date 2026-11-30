@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { saveDraft, useWorkbench } from '../../mobile/transport'
 import { Upload } from 'antd'
 import type { AttachmentsProps } from '@ant-design/x'
 
@@ -14,9 +15,11 @@ function readFile(file:File) {
   })
 }
 
-export function useChatAttachments(limits:ChatFileLimits|undefined,disabled:boolean,onError:(error:string)=>void) {
-  const [items,setItems]=useState<Items>([])
-  const clear=useCallback(()=>setItems([]),[])
+export function useChatAttachments(limits:ChatFileLimits|undefined,disabled:boolean,onError:(error:string)=>void, draftKey='') {
+  const {drafts}=useWorkbench()
+  const [items,setItems]=useState<Items>(()=>drafts?.get(draftKey)?.files??[])
+  useEffect(()=>setItems(drafts?.get(draftKey)?.files??[]),[draftKey,drafts])
+  const clear=useCallback(()=>{setItems([]);saveDraft(drafts,draftKey,{files:undefined})},[draftKey,drafts])
   const maxFiles=limits?.maxFiles??0
   const maxBytes=(limits?.maxTotalKiB??0)*1024
   const hint='最多 '+maxFiles+' 个文件，合计 '+limits?.maxTotalKiB+' KiB'
@@ -38,7 +41,9 @@ export function useChatAttachments(limits:ChatFileLimits|undefined,disabled:bool
       const next=fileList.filter(file=>file.status!=='removed')
       if (exceeds(next)) {onError(hint+'。');return}
       onError('')
-      setItems(next.map(file=>({...file,status:'done'})))
+      const selected:Items=next.map(file=>({...file,status:'done'}))
+      setItems(selected)
+      saveDraft(drafts,draftKey,{files:selected})
     },
   } : undefined
   async function encode() {

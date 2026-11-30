@@ -4,6 +4,16 @@
       "cache": false,
       "persistent": true
     },
+    "@vacp/server#dev": {
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": ["DATABASE_URL", "WEB_ORIGIN", "NODE_ENV", "VACP_*"]
+    },
+    "@vacp/web#dev": {
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": ["VACP_DEV_API_PORT", "VACP_PET_PACKS_DIR"]
+    },
     "build": {
       "dependsOn": [
         "^build"

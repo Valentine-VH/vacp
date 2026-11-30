@@ -1,0 +1,180 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash, X509Certificate } from 'node:crypto'
+import { once } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, request } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { Module } from '@nestjs/common'
+import { NestFactory } from '@nestjs/core'
+import { FastifyAdapter } from '@nestjs/platform-fastify'
+import { parsePairing } from '../../android/src/connections.ts'
+import { restoreSavedGrant, transportConfig } from '../../../plugins/dsh/encrypted-transport.js'
+
+const script = fileURLToPath(new URL('../../../scripts/deploy-pairing.mjs', import.meta.url))
+const filename = 'vacp-plugin-dsh-0.0.1.tgz'
+const tlsVars = ['VACP_DSH_TLS_CERT', 'VACP_DSH_TLS_KEY', 'VACP_MOBILE_TLS_CERT', 'VACP_MOBILE_TLS_KEY', 'VACP_DSH_TLS_FORWARD_PORT']
+const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+
+function fixture(t, origin) {
+  const root = mkdtempSync(join(tmpdir(), 'vacp-pairing-'))
+  t.after(() => rmSync(root, {recursive:true, force:true}))
+  const env = {...process.env, VACP_PUBLIC_ORIGIN:origin, VACP_DEPLOY_DIR:join(root,'state'),
+    VACP_AGENT_PLUGIN_DIR:join(root,'releases'), VACP_PAIRING_NAME:'配对测试'}
+  for (const key of tlsVars) delete env[key]
+  function deploy(overrides={}) {
+    return spawnSync(process.execPath,[script], {env:{...env,...overrides}, encoding:'utf8'})
+  }
+  return {root, env, deploy, archive:join(env.VACP_AGENT_PLUGIN_DIR,filename), pairing:join(env.VACP_DEPLOY_DIR,'android-pairing.json')}
+}
+
+function success(result) { assert.equal(result.status, 0, result.stderr || result.error?.message) }
+
+function supplyDeploymentCertificate(f) {
+  const cwd=join(f.env.VACP_DEPLOY_DIR,'tls')
+  mkdirSync(cwd,{recursive:true})
+  execFileSync(process.env.VACP_OPENSSL_BIN || 'openssl',['req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256',
+    '-nodes','-days','2','-subj','/CN=Pairing Test','-keyout','key.pem','-out','cert.pem'],{cwd,stdio:'pipe'})
+}
+
+test('generic packages require manual pins and only restore the historical pin for an existing grant', () => {
+  const previous = {address:'http://stars.valhalla.space:5777',fingerprint:''}
+  assert.throws(() => transportConfig(previous.address), /fingerprint/)
+  assert.throws(() => transportConfig('https://other.example'), /fingerprint/)
+  assert.match(restoreSavedGrant(previous).fingerprint, /^[a-f0-9]{64}$/)
+  const explicit = {...previous, fingerprint:'1'.repeat(64)}
+  assert.equal(restoreSavedGrant(explicit).fingerprint, explicit.fingerprint)
+  assert.equal(restoreSavedGrant({address:'https://other.example',fingerprint:''}).fingerprint, '')
+})
+
+test('provisioning reuses keys, validates supplied pairs and preserves the last working release on a configuration error', t => {
+  const a = fixture(t, 'http://alpha.example.test:5777')
+  const b = fixture(t, 'https://beta.example.test')
+  const unconfigured=a.deploy({VACP_PUBLIC_ORIGIN:''})
+  success(unconfigured)
+  assert.match(unconfigured.stdout,/等待配置公开下载地址/)
+  success(a.deploy())
+  assert.equal(existsSync(a.archive),false)
+  assert.equal(existsSync(join(a.env.VACP_DEPLOY_DIR,'tls')),false)
+  supplyDeploymentCertificate(a)
+  supplyDeploymentCertificate(b)
+  success(a.deploy())
+  const original = digest(readFileSync(a.archive))
+  const first = parsePairing(readFileSync(a.pairing,'utf8'))
+  const tlsPath = (fixture, file) => join(fixture.env.VACP_DEPLOY_DIR,'tls',file+'.pem')
+  const originalKey = digest(readFileSync(tlsPath(a,'key')))
+  success(a.deploy())
+  assert.equal(originalKey, digest(readFileSync(tlsPath(a,'key'))))
+  assert.equal(original, digest(readFileSync(a.archive)))
+  success(b.deploy())
+  assert.equal(parsePairing(readFileSync(b.pairing,'utf8')).fingerprint, '')
+  const separate = {VACP_MOBILE_TLS_CERT:tlsPath(b,'cert'),VACP_MOBILE_TLS_KEY:tlsPath(b,'key')}
+  success(a.deploy(separate))
+  assert.notEqual(parsePairing(readFileSync(a.pairing,'utf8')).fingerprint, first.fingerprint)
+  assert.equal(original, digest(readFileSync(a.archive)))
+  // Changing the deployment's TLS identity and public origin must rebuild the package.
+  const replacement = {VACP_DSH_TLS_CERT:tlsPath(b,'cert'),VACP_DSH_TLS_KEY:tlsPath(b,'key'),VACP_PUBLIC_ORIGIN:'http://other.example.test'}
+  success(a.deploy(replacement))
+  const updated = digest(readFileSync(a.archive))
+  assert.notEqual(updated, original)
+  assert.equal(parsePairing(readFileSync(a.pairing,'utf8')).origin, replacement.VACP_PUBLIC_ORIGIN)
+  for (const overrides of [
+    {VACP_DSH_TLS_CERT:tlsPath(b,'cert')},
+    {...replacement,VACP_DSH_TLS_KEY:tlsPath(a,'key')},
+  ]) {
+    const pending=a.deploy(overrides)
+    success(pending)
+    assert.match(pending.stdout,/等待有效的 DSH 配对证书/)
+    assert.equal(digest(readFileSync(a.archive)), updated)
+  }
+  assert.notEqual(a.deploy({VACP_PUBLIC_ORIGIN:'https://demo.example/path'}).status,0)
+  assert.notEqual(a.deploy({VACP_PUBLIC_ORIGIN:'http://user@demo.example'}).status,0)
+})
+
+test('a downloaded DSH package, Web certificate and live TLS tunnel agree on the publishing origin and pin', async t => {
+  const adapter = new FastifyAdapter()
+  let protectedRequests = 0
+  adapter.getInstance().get('/health/live',() => { protectedRequests++; return {status:'ok'} })
+  let apiPort
+  const ingress = createServer((req,res) => {
+    const upstream = request({host:'127.0.0.1',port:apiPort,path:req.url,method:req.method,headers:req.headers}, response => {
+      res.writeHead(response.statusCode,response.headers)
+      response.pipe(res)
+    })
+    upstream.on('error',() => res.destroy())
+    req.pipe(upstream)
+  })
+  ingress.listen(0,'127.0.0.1')
+  await once(ingress,'listening')
+  const origin = 'http://127.0.0.1:' + ingress.address().port
+  const f = fixture(t,origin)
+  const cleanups = [() => { ingress.closeAllConnections(); ingress.close() }]
+  t.after(async () => { for (const stop of cleanups.reverse()) await stop() })
+  supplyDeploymentCertificate(f)
+  success(f.deploy())
+  const keys = [...tlsVars,'VACP_DEPLOY_DIR','VACP_AGENT_PLUGIN_DIR','VACP_PUBLIC_ORIGIN']
+  for (const key of keys) {
+    const previous = process.env[key]
+    if (f.env[key] === undefined) delete process.env[key]
+    else process.env[key] = f.env[key]
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous })
+  }
+  const {DshCertificateController,AgentPluginsController} = await import('../dist/agent-plugins.js')
+  const {installEncryptedDshTransport} = await import('../dist/dsh-encrypted-transport.js')
+  const {pool} = await import('../dist/database.js')
+  t.mock.method(pool,'query',async sql => {
+    if (sql.includes('FROM vacp_sessions')) return {rows:[{id:'member'}]}
+    if (sql.includes('FROM vacp_members WHERE')) return {rows:[{role:'member'}]}
+    if (sql.startsWith('DELETE FROM vacp_plugin_install_links')) return {rows:[]}
+    if (sql.includes('INSERT INTO vacp_plugin_install_links')) return {rows:[{expiresAt:new Date(Date.now()+600000)}]}
+    if (sql.includes('SELECT 1 FROM vacp_plugin_install_links')) return {rowCount:1}
+    throw new Error('Unexpected test query')
+  })
+  class TestModule {}
+  Module({controllers:[DshCertificateController,AgentPluginsController]})(TestModule)
+  const api = await NestFactory.create(TestModule,adapter,{logger:false})
+  await api.listen(0,'127.0.0.1')
+  apiPort = adapter.getInstance().server.address().port
+  cleanups.push(() => api.close(), installEncryptedDshTransport(ingress,apiPort))
+  const certResponse = await fetch(origin+'/api/v1/pairing/dsh/certificate.pem')
+  assert.equal(certResponse.status,200)
+  assert.match(certResponse.headers.get('content-disposition'),/attachment.*\.pem/)
+  const pem = await certResponse.text()
+  assert.doesNotMatch(pem, /PRIVATE KEY/)
+  const fingerprint = digest(new X509Certificate(pem).raw)
+  const base = origin+'/api/v1/workspaces/55555555-5555-4555-8555-555555555555/agent-plugins'
+  const headers = {cookie:'vacp_session='+'x'.repeat(43), 'x-forwarded-host':'some-alias.invalid'}
+  const [catalog] = await (await fetch(base,{headers})).json()
+  assert.equal(catalog.certificate.fingerprint,fingerprint)
+  assert.equal(catalog.releases[0].presetOrigin,origin)
+  const grant = await (await fetch(base+'/dsh/versions/0.0.1/install-link',{method:'POST',headers})).json()
+  assert.equal(grant.origin,origin)
+  const download = await fetch(new URL(grant.path,grant.origin))
+  assert.equal(download.status,200)
+  const downloaded = Buffer.from(await download.arrayBuffer())
+  assert.equal(digest(downloaded),catalog.releases[0].sha256)
+  const path = join(f.root,'download.tgz')
+  writeFileSync(path,downloaded)
+  execFileSync('tar',['-xzf',path,'-C',f.root])
+  const pkg = await import(pathToFileURL(join(f.root,'package','encrypted-transport.js')).href)
+  assert.equal(pkg.presetVacpAddress,origin)
+  assert.deepEqual(pkg.transportConfig(origin+'/'),{address:origin,fingerprint})
+  assert.equal(parsePairing(readFileSync(f.pairing,'utf8')).fingerprint,fingerprint)
+  for (const other of [origin.replace('127.0.0.1','localhost'),origin.replace('http:','https:'), 'http://127.0.0.1:1']) {
+    assert.throws(() => pkg.transportConfig(other), /fingerprint/)
+    assert.equal(pkg.transportConfig(other,fingerprint).fingerprint,fingerprint)
+  }
+  const tunnel = await pkg.startEncryptedTransport(pkg.transportConfig(origin))
+  cleanups.push(() => tunnel.close())
+  assert.equal((await fetch(tunnel.address+'/health/live')).status,200)
+  const wrong = await pkg.startEncryptedTransport(pkg.transportConfig(origin, '0'.repeat(64)))
+  cleanups.push(() => wrong.close())
+  await assert.rejects(fetch(wrong.address+'/health/live',{signal:AbortSignal.timeout(5000)}))
+  assert.equal(protectedRequests,1)
+  // Updating PEM files on disk does not change the identity advertised by the running listener.
+  writeFileSync(join(f.env.VACP_DEPLOY_DIR,'tls','cert.pem'),'replaced on disk')
+  assert.equal(await (await fetch(origin+'/api/v1/pairing/dsh/certificate.pem')).text(),pem)
+})

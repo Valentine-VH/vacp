@@ -1,89 +1,90 @@
 # VACP · Vector Agent Control Plane
 
-VACP 是面向 DeepSeek Harness（DSH）和 OpenCode 的智能体控制平面。团队可以在工作空间中管理成员与权限，分发插件和技能，并通过统一入口配置模型与 MCP 服务。DSH 和 OpenCode 继续承担各自的宿主运行职责。
+VACP 把团队成员、模型和工具放在同一个工作空间里管理。用户可以从浏览器或 Android 手机续聊自己授权的 DeepSeek Harness（DSH）会话，也可以在 Team 房间中与其他成员和 Agent 协作。Agent 在接入的宿主上执行，VACP 负责身份、授权、资源分发和消息转发。
 
-VACP **v0.0.1** 包含服务端、Web 控制台、DSH 插件和 OpenCode 插件，四个组件的版本均为 **0.0.1**。下表列出当前仓库提供的功能。跨宿主任务委派、OpenViking 接入和移动端任务查看见 [愿景 PoC 计划](docs/spec/vision-poc-plan.md)。
+当前版本为 **0.0.1**。Web 控制台采用 React、Ant Design 和 Ant Design X，API 使用 NestJS、Fastify 和 PostgreSQL。
 
 ## 当前能力
 
-| 模块 | 当前支持 |
+| 入口 | 可以做什么 |
 | --- | --- |
-| 身份与工作空间 | 注册登录、成员与角色、工作空间所有权交接，以及超管的系统管理入口 |
-| Agent 与插件市场 | 分发 DSH、OpenCode 版本包及 SHA-256 校验值，管理 GitHub 插件来源，按工作空间查看和撤销设备会话 |
-| Chat 与 AgentTeams | Web 端打开获授权的 DSH 会话。工作空间内支持群聊与私聊，AgentTeams 的 Agent 回复由 Mock Connector 提供 |
-| 模型网关 | OpenAI 兼容的模型列表与对话接口，支持工作空间级线路、流式响应、按凭据限流和用量记录 |
-| 技能仓库与市场 | 从 SkillHub、ClawHub 或 ZIP 导入 `SKILL.md`，经 Cisco Skill Scanner 异步扫描和管理员审核后安装，支持版本撤销 |
-| MCP 服务 | 登记 Streamable HTTP 服务，配置 Bearer Token 或 API Key，按工作空间授权并由服务端转发认证 |
-| 移动端 | uni-app H5 首页 |
+| 工作空间、系统 | 管理成员、角色和工作空间所有权。平台超管可管理用户、全局文件中转限制和客户端配对证书。 |
+| Chat | 选择在线 DSH 客户端，再选该设备上的 DSH 工作区。查看近期会话、新建或续聊原会话，使用附件、流式回复和执行轨迹。 |
+| Team | 邀请成员和 Agent 进入房间，通过 @ 或 Leader 规则触发回复。每个房间中的 Agent 使用独立会话与上下文。[Team 协作规则](docs/spec/team-collaboration.md) |
+| Agent、插件 | 查看登录设备、实例和授权状态。分发 DSH、OpenCode 插件包和校验值，按工作空间浏览 GitHub 插件来源。OpenCode 插件提供仓库查询与下载工具。[OpenCode 使用说明](plugins/opencode/README.md) |
+| 工具 | 从 SkillHub、ClawHub 或 ZIP 导入技能。Cisco Skill Scanner 异步扫描，按审核策略自动通过或进入人工复核。可撤销版本，也可配置带 Bearer Token 或 API Key 的 MCP 服务。 |
+| 模型 | 配置工作空间上游、默认模型、网关 Key 和请求频率，查看用量。网关提供 `/v1/models` 和支持流式响应的 `/v1/chat/completions`。 |
+| App | 下载 Android APK 并复制本实例的配对配置。移动 Web 和 APK 均支持登录、Chat、Team、Agent，以及白纸／夜航外观。[Android 安装与构建](apps/android/README.md) |
+
+跨宿主任务委派和 OpenViking 知识库接入属于后续阶段。[愿景 PoC 计划](docs/spec/vision-poc-plan.md)
 
 ## 快速启动
 
-需要 **Node.js 26.13.1**、**pnpm 11.28.5** 和 **Docker Compose v2**。以下步骤使用 PowerShell 7，在仓库根目录运行。使用本机已有的 PostgreSQL 数据卷时，输入初始化该卷时使用的数据库密码。
+使用仓库指定的 **Node.js 26.13.1**、**pnpm 11.28.5** 和 **Docker Compose v2**。在当前终端选择 Node 版本即可。以下命令从仓库根目录运行，使用 PowerShell 7.1 或更高版本。
 
 ```powershell
-$env:POSTGRES_PASSWORD = Read-Host 'PostgreSQL password' -MaskInput
+$env:POSTGRES_PASSWORD = Read-Host '本地 PostgreSQL 密码' -MaskInput
 $vacpDatabasePassword = [uri]::EscapeDataString($env:POSTGRES_PASSWORD)
 $env:DATABASE_URL = "postgres://vacp:${vacpDatabasePassword}@127.0.0.1:55439/vacp"
 
-npm exec --yes --package=pnpm@11.28.5 -- pnpm install --frozen-lockfile
-npm exec --yes --package=pnpm@11.28.5 -- pnpm infra:up
-npm exec --yes --package=pnpm@11.28.5 -- pnpm dev
+pnpm install --frozen-lockfile
+pnpm infra:up
+pnpm dev
 ```
 
-`infra:up` 启动 PostgreSQL 和技能扫描容器，首次运行会构建扫描镜像。
+已有数据库卷时，填写创建该卷时使用的密码。`infra:up` 启动 PostgreSQL 和技能扫描容器，首次启动会构建扫描镜像。`pnpm dev` 启动开发服务。需要临时使用指定版本的 pnpm 时，可将命令开头的 `pnpm` 替换为 `npm exec --yes --package=pnpm@11.28.5 -- pnpm`。
 
-| 服务 | 本地地址 |
+| 本地入口 | 地址 |
 | --- | --- |
-| Web 控制台 | [127.0.0.1:5176](http://127.0.0.1:5176) |
-| 移动端 H5 | [127.0.0.1:5177](http://127.0.0.1:5177) |
-| API | `http://127.0.0.1:3320` |
-| API 健康检查 | [存活](http://127.0.0.1:3320/health/live) · [就绪及数据库连接](http://127.0.0.1:3320/health/ready) |
+| Web 控制台 | [打开控制台](http://127.0.0.1:5176) |
+| 移动 Web | [在桌面预览移动工作台](http://127.0.0.1:5176/?view=mobile#chat) |
+| API | [存活检查](http://127.0.0.1:3320/health/live) · [就绪及数据库连接](http://127.0.0.1:3320/health/ready) |
 
-打开 Web 控制台注册账号。空数据库中第一个注册的账号将成为超管，后续注册账号默认为普通用户。创建工作空间后，可从侧栏配置模型、技能、MCP 服务和插件。
+### 第一次连通 DSH
+
+1. 在本地控制台点「创建账户」。空开发数据库的首个注册用户成为超管，后续用户默认是普通用户。登录后创建一个工作空间。
+2. 从登录提示或「系统 → 证书管理」创建配对证书。确认客户端能访问的公开地址，预览 SHA-256 指纹和有效期，再启用。API 会发布预置此地址与指纹的 DSH 安装包。签发环境需要 npm、OpenSSL 和仓库中的 `plugins/dsh`。
+3. 在「插件 → VACP 发布」打开 DSH 安装指南，将十分钟有效的下载链接粘贴到 DSH 的「添加插件」。启用后打开 DSH 左侧的 VACP，用账号密码或网页一次性授权码登录。连接其他 VACP 地址时，从目标实例核对并填写指纹。
+4. 在 DSH 的「Chat 授权」开启所需工作区。回到 VACP 的「Chat」，选择在线设备和 DSH 工作区，打开或新建会话。要用手机体验，在「App」下载已发布的 APK 并导入配对配置。
+
+## 部署配置
+
+仓库根目录的 `.env` 可配置对外地址，例如 `VACP_PUBLIC_ORIGIN=https://vacp.example.org`。API 在缺少配对证书时仍可启动，超管登录后会收到提示。换证时，先准备好匹配的插件包再切换握手证书。固定旧指纹的 DSH 和共用证书的 Android 客户端需更新指纹。[部署示例](.env.example) · [配对、存储与换证](docs/operations.md#dsh-加密直连)
+
+| 配置 | 作用 |
+| --- | --- |
+| `DATABASE_URL`、`POSTGRES_PASSWORD` | API 的数据库连接串、本地 Compose 初始化数据库所用的密码 |
+| `VACP_PUBLIC_ORIGIN`、`WEB_ORIGIN` | 客户端下载和连接的公开地址，以及可单独指定的控制台来源 |
+| `VACP_SERVER_PORT`、`VACP_DEV_API_PORT` | 开发 API 监听端口与 Web 代理目标端口，默认均为 `3320` |
+| `VACP_BOOTSTRAP_TOKEN_SHA256` | 生产环境或启用首次注册保护时，用于创建首位超管的令牌摘要 |
+| `VACP_OPENSSL_BIN` | 可选，指定 API 用于签发配对证书的 OpenSSL 可执行文件路径 |
+| `VACP_GATEWAY_ENCRYPTION_KEY`、`VACP_MCP_ENCRYPTION_KEY` | 生产环境分别用于加密上游模型与 MCP 凭据的密钥 |
+| `VACP_DEPLOY_DIR`、`VACP_AGENT_PLUGIN_DIR` | 需要持久化的配对目录，以及存放 APK 和其他插件包的发布目录。默认分别为 `.vacp-deploy`、`plugins/releases`。 |
+
+生产控制台使用 HTTPS 和 `NODE_ENV=production`。首次注册需使用一次性超管链接。反向代理需转发 `/api`、`/v1`、`/health`，并为客户端加密通道启用 WebSocket Upgrade。在仅有 HTTP 的接入点，DSH 和 Android 可在 WebSocket 内建立固定证书指纹的 TLS 1.3 通道。[生产首位超管](docs/operations.md#首次创建生产超管) · [配置与联调手册](docs/operations.md)
 
 ### 开发检查
 
 ```powershell
-npm exec --yes --package=pnpm@11.28.5 -- pnpm typecheck
-npm exec --yes --package=pnpm@11.28.5 -- pnpm build
+pnpm typecheck
+pnpm build
+$env:VACP_TEST_DATABASE_URL = $env:DATABASE_URL
+node --test "apps/server/test/*.test.mjs"
 ```
+
+用开发或测试数据库运行最后两行。数据库角色需要能够创建临时 schema。服务端测试从 `apps/server/dist` 加载构建产物，证书用例还需要 npm 和 OpenSSL。Android 原生 APK 的组装步骤见[移动端构建说明](apps/android/README.md#构建与安装)。
+
+## 仓库导航
+
+| 目录 | 内容 |
+| --- | --- |
+| `apps/server`、`apps/web` | API 与 Web 控制台 |
+| `apps/web/src/mobile`、`packages/mobile-ui`、`apps/android` | React 移动工作台、共用外观组件和 Capacitor Android 工程 |
+| `plugins/dsh`、`plugins/opencode`、`plugins/releases` | 宿主插件源码和[发布目录说明](plugins/releases/README.md) |
+| `infra/compose` | 本地 PostgreSQL、Cisco 技能扫描器及任务交换目录配置 |
+| `connectors/mock`、`poc/identity`、`apps/mobile` | 模拟节点、身份 PoC 和早期 uni-app H5 原型 |
+| `docs/spec` | [身份架构](docs/spec/identity-architecture.md)、[工作空间治理](docs/spec/workspace-governance.md)、[技能审核](docs/spec/skill-review-and-distribution.md)、[移动端设计](docs/spec/mobile-web-and-android.md) |
 
 ## Agent 插件账号登录
 
-在「插件市场 → VACP 发布」下载与宿主对应的版本包。安装包由部署环境提供，从源码启动的实例可以按发布说明打包和放置文件。[插件打包、安装与下载](plugins/releases/README.md)
-
-在插件中填写 VACP 服务地址，使用现有 VACP 账号登录。插件会为选中的工作空间建立独立会话。同一用户可以同时登录多个宿主或设备，管理员可在「Agent → 已登录设备」查看当前工作空间的会话。账号兑换、空间会话和资源 API 见 [插件认证与资源接口](docs/operations.md#agent-插件账号登录)。
-
-## 部署配置
-
-| 配置 | 用途 |
-| --- | --- |
-| `DATABASE_URL` | Server 的 PostgreSQL 连接地址 |
-| `POSTGRES_PASSWORD` | 本地 Docker Compose 的 PostgreSQL 初始化密码 |
-| `WEB_ORIGIN` | 控制台的实际 Origin，开发默认为 `http://127.0.0.1:5176` |
-| `VACP_SERVER_PORT` / `VACP_DEV_API_PORT` | API 监听端口与 Vite 的开发代理目标，默认均为 `3320` |
-| `VACP_GATEWAY_ENCRYPTION_KEY` / `VACP_MCP_ENCRYPTION_KEY` | 生产环境的模型网关及 MCP 加密密钥 |
-| `VACP_AGENT_PLUGIN_DIR` | 可选，插件安装包目录，默认是仓库下的 `plugins/releases` |
-
-部署时可由反向代理同源提供 Web，转发 `/api`、`/v1` 和 `/health`。DSH 连接需要转发 WebSocket，模型流式响应需要关闭代理缓冲。HTTPS 部署时设置 `NODE_ENV=production` 以启用 Secure 会话 Cookie。数据库凭据和生产加密密钥由部署环境注入。上游模型和 MCP 的凭据在工作空间中配置，由服务端加密存储。备份时请单独保管加密密钥。[配置和联调手册](docs/operations.md)
-
-## 仓库结构
-
-| 路径 | 内容 |
-| --- | --- |
-| `apps/server` | NestJS + Fastify API、工作空间权限和资源管理 |
-| `apps/web` | React + Vite 控制台，使用 Ant Design 和 Ant Design X |
-| `apps/mobile` | uni-app H5 |
-| `plugins/dsh`、`plugins/opencode` | 独立构建和发布的宿主插件 |
-| `connectors/mock` | 模拟节点、任务领取和回复回写 |
-| `packages` | 共享协议、Connector SDK 和 API Client 的包目录 |
-| `infra/compose` | PostgreSQL 和技能扫描容器 |
-| `docs/spec` | 产品与技术规格 |
-| `poc/identity` | 独立的早期身份 PoC |
-
-## 文档
-
-- [项目启动规格](VACP_Codex_Kickoff.md) · [愿景 PoC 实施计划](docs/spec/vision-poc-plan.md)
-- [身份与系统架构](docs/spec/identity-architecture.md) · [工作空间治理](docs/spec/workspace-governance.md)
-- [技能审核与分发](docs/spec/skill-review-and-distribution.md) · [扫描器选型与验收](docs/spec/skill-scanner-selection.md)
-- [DSH 插件规格](docs/spec/dsh-plugin.md) · [OpenCode 插件说明](plugins/opencode/README.md) · [插件隔离联调](docs/plugin-development-sandbox.md)
+DSH 与 Android 支持邮箱密码和网页授权码。使用授权码时，在客户端打开授权页，核对八位识别码，在网页确认后将一次性授权码粘回客户端。同一账号可登录多个设备，工作空间访问仍按成员角色校验。[插件认证与资源接口](docs/operations.md#agent-插件账号登录) · [DSH 隔离联调](docs/plugin-development-sandbox.md)

@@ -1,28 +1,53 @@
-import { Controller, Get, Header, NotFoundException, Param, Req, StreamableFile, UnauthorizedException } from '@nestjs/common'
-import { createHash } from 'node:crypto'
-import { open, readdir, stat } from 'node:fs/promises'
+import { Controller, Get, Header, NotFoundException, Param, Post, Req, ServiceUnavailableException, StreamableFile, UnauthorizedException } from '@nestjs/common'
+import { createHash, randomBytes } from 'node:crypto'
+import { open, readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { certificateInfo, generationDirectory, releaseDirectory } from './deployment-pairing.js'
+import { publishedGeneration, servingIdentity, servingOrigin } from './system-certificates.js'
 import { accountHash, type PluginRequest } from './agent-plugin-sessions.js'
 import { pool } from './database.js'
 import { uuid } from './identity.js'
 import { requireWorkspaceAccess, type WorkspaceRequest } from './workspace-access.js'
-import { listPluginSources } from './agent-plugin-github.js'
+import { downloadGitHubPlugin, listPluginSources } from './agent-plugin-github.js'
 
 const plugins = [
   { id:'dsh', name:'DeepSeek Harness', packageName:'@vacp/plugin-dsh' },
   { id:'opencode', name:'OpenCode', packageName:'@vacp/plugin-opencode' },
 ] as const
-const directory = process.env.VACP_AGENT_PLUGIN_DIR ||
-  fileURLToPath(new URL('../../../plugins/releases/', import.meta.url))
+const directory = releaseDirectory()
 const versionPattern = /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/
+const androidPackageName = /^vacp-android-(\d{1,6}\.\d{1,6}\.\d{1,6})(-debug)?\.apk$/
+const installTokenPattern = /^[A-Za-z0-9_-]{43}$/
+const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex')
+const versionedFilename = (id: string, version: string) => `vacp-plugin-${id}-${version}.tgz`
 
 function missing(error: unknown) {
   return error instanceof Error && 'code' in error && error.code === 'ENOENT'
 }
 
+function packageDirectory(filename:string) {
+  if (!filename.startsWith('vacp-plugin-dsh-')) return directory
+  const active=publishedGeneration()
+  return active && filename===versionedFilename('dsh',active.version) ? generationDirectory(active.id) : directory
+}
+
+async function packageOrigin(folder:string, filename: string, sha256: string) {
+  const identity=servingIdentity('dsh')
+  const origin=servingOrigin()
+  if (!origin || !identity) return undefined
+  try {
+    const receipt = JSON.parse(await readFile(join(folder, filename+'.'+sha256+'.pairing.json'),'utf8'))
+    if (receipt?.sha256 === sha256 && receipt.origin === origin &&
+        receipt.fingerprint === certificateInfo(identity.leaf).fingerprint) return origin
+  } catch (error) {
+    // An old or manually copied package may not have valid deployment metadata.
+    if (!missing(error) && !(error instanceof SyntaxError)) throw error
+  }
+}
+
 async function releaseInfo(filename: string, version: string) {
-  const file = await open(join(directory,filename),'r').catch(error => {
+  const folder=packageDirectory(filename)
+  const file = await open(join(folder,filename),'r').catch(error => {
     if (!missing(error)) throw error
     return null
   })
@@ -32,7 +57,9 @@ async function releaseInfo(filename: string, version: string) {
     if (!info.isFile() || info.size === 0) return null
     const hash = createHash('sha256')
     for await (const chunk of file.createReadStream({autoClose:false})) hash.update(chunk)
-    return {version,filename,bytes:info.size,sha256:hash.digest('hex')}
+    const sha256 = hash.digest('hex')
+    const presetOrigin = filename === versionedFilename('dsh',version) ? await packageOrigin(folder,filename,sha256) : undefined
+    return {version,filename,bytes:info.size,sha256,presetOrigin}
   } finally {
     await file.close()
   }
@@ -42,25 +69,37 @@ function byVersion(a: string,b: string) {
   return b.localeCompare(a,'en',{numeric:true})
 }
 
-async function catalog() {
-  const entries = await readdir(directory,{withFileTypes:true}).catch(error => {
+function releaseEntries() {
+  return readdir(directory,{withFileTypes:true}).catch(error => {
     if (!missing(error)) throw error
     return []
   })
+}
+
+async function catalog() {
+  const entries = await releaseEntries()
   return Promise.all(plugins.map(async plugin => {
     const prefix = 'vacp-plugin-'+plugin.id+'-'
     const filename = 'vacp-plugin-'+plugin.id+'.tgz'
+    const identity=plugin.id==='dsh' ? servingIdentity('dsh') : undefined
+    if (plugin.id==='dsh' && !identity) return {...plugin,filename,origin:servingOrigin(),certificate:null,available:false,releases:[]}
     const versions = entries.filter(entry=>entry.isFile() && entry.name.startsWith(prefix) && entry.name.endsWith('.tgz'))
       .map(entry=>entry.name.slice(prefix.length,-4))
       .filter(version=>versionPattern.test(version))
       .sort(byVersion)
+    const active=plugin.id==='dsh' && publishedGeneration()
+    if (active) {
+      const index=versions.indexOf(active.version)
+      if (index!==-1) versions.splice(index,1)
+      versions.unshift(active.version)
+    }
     const releases = (await Promise.all(versions.map(version=>releaseInfo(prefix+version+'.tgz',version))))
       .filter(release=>release!==null)
     const previous = releases.length ? null : await stat(join(directory,filename)).catch(error => {
       if (!missing(error)) throw error
       return null
     })
-    return {...plugin,filename:releases[0]?.filename ?? filename,
+    return {...plugin,...(identity ? {origin:servingOrigin(),certificate:certificateInfo(identity.leaf)} : {}),filename:releases[0]?.filename ?? filename,
       available:releases.length>0 || Boolean(previous?.isFile() && previous.size>0),releases}
   }))
 }
@@ -69,21 +108,30 @@ async function download(id: string, version?: string) {
   if (!plugins.some(plugin=>plugin.id===id) || (version!==undefined && !versionPattern.test(version))) {
     throw new NotFoundException('插件版本不存在')
   }
-  const filename = version ? 'vacp-plugin-'+id+'-'+version+'.tgz' : (await catalog()).find(plugin=>plugin.id===id)!.filename
-  const file = await open(join(directory,filename),'r').catch(error => {
-    if (missing(error)) throw new NotFoundException('插件尚未发布')
+  requirePairing(id)
+  const filename = version ? versionedFilename(id,version) : (await catalog()).find(plugin=>plugin.id===id)!.filename
+  return streamPackage(filename,'application/gzip','插件尚未发布')
+}
+
+async function streamPackage(filename:string, contentType:string, unavailable:string) {
+  const file = await open(join(packageDirectory(filename),filename),'r').catch(error => {
+    if (missing(error)) throw new NotFoundException(unavailable)
     throw error
   })
   try {
     const info = await file.stat()
-    if (!info.isFile() || !info.size) throw new NotFoundException('插件尚未发布')
+    if (!info.isFile() || !info.size) throw new NotFoundException(unavailable)
     return new StreamableFile(file.createReadStream(),{
-      type:'application/gzip',disposition:`attachment; filename="${filename}"`,length:info.size,
+      type:contentType,disposition:`attachment; filename="${filename}"`,length:info.size,
     })
   } catch (error) {
     await file.close()
     throw error
   }
+}
+
+function requirePairing(id:string) {
+  if (id==='dsh' && !servingIdentity('dsh')) throw new ServiceUnavailableException('DSH 配对证书需要超管处理')
 }
 
 async function requireCatalogAccess(req: PluginRequest,workspace: string) {
@@ -102,6 +150,37 @@ async function requireCatalogAccess(req: PluginRequest,workspace: string) {
 
 @Controller('api/v1/workspaces/:workspaceId/agent-plugins')
 export class AgentPluginsController {
+  @Get('apps/android')
+  @Header('Cache-Control','private, no-store')
+  async androidApp(@Req() req: WorkspaceRequest, @Param('workspaceId') workspace: string) {
+    await requireWorkspaceAccess(req,workspace)
+    const origin=servingOrigin()
+    const mobile=servingIdentity('mobile')
+    const pairing=origin && (origin.startsWith('https:') || mobile)
+      ? {v:2,name:process.env.VACP_PAIRING_NAME || 'VACP',origin,fingerprint:origin.startsWith('http:') && mobile ? certificateInfo(mobile.leaf).fingerprint : ''} : null
+    const entries = await releaseEntries()
+    const candidates = entries.flatMap(entry => {
+      const match = entry.isFile() && androidPackageName.exec(entry.name)
+      return match && versionPattern.test(match[1])
+        ? [{filename:entry.name,version:match[1],debug:Boolean(match[2])}] : []
+    }).sort((a,b)=>byVersion(a.version,b.version) || Number(a.debug)-Number(b.debug))
+    for (const candidate of candidates) {
+      const release = await releaseInfo(candidate.filename,candidate.version)
+      if (release) return {release:{...release,variant:candidate.debug ? 'debug' : 'release'},pairing}
+    }
+    return {release:null,pairing}
+  }
+
+  @Get('apps/android/:filename')
+  @Header('Cache-Control','private, no-store')
+  @Header('X-Content-Type-Options','nosniff')
+  async androidDownload(@Req() req: WorkspaceRequest, @Param('workspaceId') workspace:string, @Param('filename') filename:string) {
+    await requireWorkspaceAccess(req,workspace)
+    const match = androidPackageName.exec(filename)
+    if (!match || !versionPattern.test(match[1])) throw new NotFoundException('Android 安装包不存在')
+    return streamPackage(filename,'application/vnd.android.package-archive','Android 安装包尚未发布')
+  }
+
   @Get()
   @Header('Cache-Control','no-store')
   async list(@Req() req: WorkspaceRequest, @Param('workspaceId') workspace: string) {
@@ -122,6 +201,55 @@ export class AgentPluginsController {
     await requireWorkspaceAccess(req,workspace)
     return download(id,version)
   }
+
+  @Post(':id/versions/:version/install-link')
+  @Header('Cache-Control','no-store')
+  async createInstallLink(@Req() req: WorkspaceRequest, @Param('workspaceId') workspace: string,
+    @Param('id') id: string, @Param('version') version: string) {
+    const user = await requireWorkspaceAccess(req,workspace)
+    if (!plugins.some(plugin=>plugin.id===id) || !versionPattern.test(version)) throw new NotFoundException('插件版本不存在')
+    requirePairing(id)
+    const filename = versionedFilename(id,version)
+    if (!await releaseInfo(filename,version)) throw new NotFoundException('插件尚未发布')
+    const token = randomBytes(32).toString('base64url')
+    await pool.query('DELETE FROM vacp_plugin_install_links WHERE expires_at <= now()')
+    const { rows: [grant] } = await pool.query<{ expiresAt: Date }>(`
+      INSERT INTO vacp_plugin_install_links(token_hash,workspace_id,user_id,plugin_id,version,expires_at)
+      SELECT $1,workspace_id,user_id,$4,$5,now() + interval '10 minutes'
+      FROM vacp_members WHERE workspace_id=$2 AND user_id=$3 FOR KEY SHARE
+      RETURNING expires_at AS "expiresAt"
+    `,[tokenHash(token),workspace,user.id,id,version])
+    if (!grant) throw new NotFoundException('工作空间不可用')
+    return { path:`/api/v1/workspaces/${workspace}/agent-plugins/${id}/versions/${version}/install/${token}/${filename}`, origin:id==='dsh' ? servingOrigin() : undefined, expiresAt:grant.expiresAt }
+  }
+
+  @Get(':id/versions/:version/install/:ticket/:filename')
+  @Header('Cache-Control','private, no-store')
+  async downloadInstallLink(@Param('workspaceId') workspace: string, @Param('id') id: string,
+    @Param('version') version: string, @Param('ticket') ticket: string, @Param('filename') filename: string) {
+    if (!uuid.test(workspace) || !installTokenPattern.test(ticket) || filename !== versionedFilename(id,version)) {
+      throw new NotFoundException('安装链接无效或已过期')
+    }
+    const found = await pool.query(`SELECT 1 FROM vacp_plugin_install_links
+      WHERE token_hash=$1 AND workspace_id=$2 AND plugin_id=$3 AND version=$4 AND expires_at>now()`,
+    [tokenHash(ticket),workspace,id,version])
+    if (!found.rowCount) throw new NotFoundException('安装链接无效或已过期')
+    return download(id,version)
+  }
+}
+
+@Controller('api/v1/pairing/dsh')
+export class DshCertificateController {
+  @Get('certificate.pem')
+  @Header('Cache-Control','no-store')
+  @Header('X-Content-Type-Options','nosniff')
+  certificate() {
+    const identity=servingIdentity('dsh')
+    if (!identity) throw new NotFoundException('DSH 配对证书尚未就绪')
+    return new StreamableFile(Buffer.from(identity.leaf.toString()), {
+      type:'application/x-pem-file', disposition:'attachment; filename="vacp-dsh-certificate.pem"',
+    })
+  }
 }
 
 @Controller('api/v1/agent-plugin-auth/account/workspaces/:workspaceId/plugins')
@@ -131,6 +259,15 @@ export class AgentPluginRepositoryController {
   async sources(@Req() req: PluginRequest, @Param('workspaceId') workspace: string) {
     await requireCatalogAccess(req,workspace)
     return listPluginSources(workspace)
+  }
+
+  @Get('sources/:id/:host/download/:sha256')
+  @Header('Cache-Control','private, no-store')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async githubRelease(@Req() req: PluginRequest, @Param('workspaceId') workspace: string,
+    @Param('id') id: string, @Param('host') host: string, @Param('sha256') sha256: string) {
+    await requireCatalogAccess(req, workspace)
+    return downloadGitHubPlugin(workspace, id, host, sha256)
   }
 
   @Get()

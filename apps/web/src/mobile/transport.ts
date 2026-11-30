@@ -1,0 +1,97 @@
+import { createContext, useContext, useEffect, useRef } from 'react'
+
+export function chatRequestId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2,'0')).join('')
+  return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-')
+}
+
+export type Api = <T>(path: string, method?: string, body?: object) => Promise<T>
+export type User = { id: string; email: string; platformRole: string }
+export type Subscribe = (path: string, data: (text: string) => void, disconnected: () => void) => () => void
+export type WorkbenchTransport = {
+  api: Api
+  login: (email: string, password: string) => Promise<User>
+  authorization?: {
+    request: () => Promise<string>
+    open: (challenge: string) => Promise<void>
+    redeem: (code: string, challenge: string) => Promise<User>
+  }
+  logout: () => Promise<void>
+  subscribe: Subscribe
+  download?: (path: string, name: string) => Promise<void>
+}
+
+export const webApi: Api = async (path, method = 'GET', body) => {
+  const response = await fetch('/api/v1/' + path, {
+    method, headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined, cache: 'no-store',
+  })
+  if (!response.ok) {
+    const detail = await response.json().catch(() => null)
+    throw Object.assign(new Error([detail?.message ?? '请求失败 · ' + response.status].flat().join(' · ')), { status: response.status })
+  }
+  return response.status === 204 ? undefined : response.json()
+}
+
+export const webTransport: WorkbenchTransport = {
+  api: webApi, login: (email, password) => webApi('auth/login','POST',{email,password}),
+  logout: () => webApi('auth/logout','POST'),
+  subscribe(path, data, disconnected) {
+    const source = new EventSource('/api/v1/' + path)
+    source.onmessage = event => data(event.data)
+    source.onerror = () => { source.close(); disconnected() }
+    return () => source.close()
+  },
+}
+
+export type Draft = { text?: string; files?: import('antd').UploadFile[]; attempt?: { key: string; id: string }; target?: string }
+export type Drafts = Map<string,Draft>
+export function saveDraft(drafts: Drafts | undefined, key: string, change: Partial<Draft>) {
+  if (!drafts || !key) return
+  const updated = { ...drafts.get(key), ...change }
+  drafts.delete(key)
+  if (updated.text || updated.files?.length || updated.attempt || updated.target) drafts.set(key,updated)
+  if (drafts.size>16) drafts.delete(drafts.keys().next().value!)
+}
+
+export const WorkbenchContext = createContext<{transport: WorkbenchTransport; compact: boolean; drafts?: Drafts; navigation?: Map<string,string>}>(
+  { transport: webTransport, compact: false })
+export const useWorkbench = () => useContext(WorkbenchContext)
+
+// Add an actual history entry so the Android back gesture and the in-page arrow agree.
+export function useThreadBack(open:boolean, key:string, back:()=>void) {
+  const {compact}=useWorkbench()
+  const onBack=useRef(back)
+  onBack.current=back
+  useEffect(()=>{
+    if(!compact || !open || !key) return
+    if(history.state?.vacpThread!==key) history.pushState({...history.state,vacpThread:key},'')
+    const pop=()=>onBack.current()
+    window.addEventListener('popstate',pop)
+    return ()=>window.removeEventListener('popstate',pop)
+  },[compact,open,key])
+  return ()=>{if(compact && history.state?.vacpThread===key) history.back();else onBack.current()}
+}
+
+// Each subscription starts with an authoritative snapshot. Resuming a stream never sends a prompt.
+export function watch(transport: WorkbenchTransport, path: string, data: (text: string) => void, lost = () => {}) {
+  let stopped = false
+  let timer: ReturnType<typeof setTimeout>
+  let close = () => {}
+  function connect() {
+    clearTimeout(timer)
+    close()
+    if (stopped || document.visibilityState === 'hidden') return
+    close = transport.subscribe(path, text => { if (!stopped) data(text) }, () => {
+      if (!stopped) { lost(); clearTimeout(timer); timer = setTimeout(connect, 1800) }
+    })
+  }
+  const resume = () => { lost(); connect() }
+  connect()
+  document.addEventListener('visibilitychange', resume)
+  window.addEventListener('online', resume)
+  return () => { stopped = true; clearTimeout(timer); close(); document.removeEventListener('visibilitychange',resume); window.removeEventListener('online',resume) }
+}

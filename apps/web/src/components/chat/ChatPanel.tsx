@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react'
-import { Flex, Typography } from 'antd'
+import { Button, Flex, Typography } from 'antd'
+import { ArrowLeftOutlined } from '@ant-design/icons'
+import { PetCompanion, useMobileViewport, type PetState } from '@vacp/mobile-ui'
 import { Conversations, Welcome, type ConversationsProps, type WelcomeProps } from '@ant-design/x'
 import { ChatComposer, type ChatComposerProps } from './ChatComposer'
 import { ChatTranscript, type ChatTranscriptProps } from './ChatTranscript'
@@ -13,20 +15,32 @@ export type ChatPanelProps = ChatTranscriptProps & {
   welcome?: WelcomeProps
   header?: ReactNode
   status?: ReactNode
+  mobileThreadOpen?: boolean
+  onMobileBack?: () => void
+  petState?: PetState
 }
 
-export function ChatPanel({ composer, composerFooter, conversations, conversationActions, conversationFooter, welcome, header, status, empty, ...transcript }: ChatPanelProps) {
-  return <div className={conversations ? 'vacp-chat-layout' : undefined}>
+export function ChatPanel({ composer, composerFooter, conversations, conversationActions, conversationFooter, welcome, header, status, empty,
+  mobileThreadOpen, onMobileBack, petState, ...transcript }: ChatPanelProps) {
+  const mobile = useMobileViewport()
+  return <div className={conversations ? `vacp-chat-layout${mobileThreadOpen ? ' mobile-thread-open' : ''}` : undefined}
+    data-has-sessions={Boolean(conversations?.items?.length) || undefined}>
     {conversations && <aside aria-label="会话列表" className="vacp-chat-conversations">
       <Flex align="center" justify="space-between" gap={8} wrap className="vacp-chat-list-heading">
         <Typography.Text strong>会话</Typography.Text>
+        {mobile && !mobileThreadOpen && <PetCompanion />}
         {conversationActions}
       </Flex>
       <Conversations {...conversations} />
       {conversationFooter}
     </aside>}
     <Flex vertical gap={12} className="vacp-chat-main">
-      {header}
+      <div className="vacp-chat-thread-heading" hidden={!header}>
+        {onMobileBack && <Button className="vacp-mobile-back" type="text" icon={<ArrowLeftOutlined />}
+          aria-label="返回 Chat 会话列表" onClick={onMobileBack} />}
+        {mobile && mobileThreadOpen && <PetCompanion activity={petState} />}
+        {header}
+      </div>
       <ChatTranscript {...transcript} empty={welcome ? <Welcome {...welcome} /> : empty} />
       {status}
       {composer && <ChatComposer {...composer} />}

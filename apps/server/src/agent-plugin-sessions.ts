@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, ForbiddenException, Get, Header, HttpCode, NotFoundException, Param, Post, Put, Req, UnauthorizedException, BadRequestException } from '@nestjs/common'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { authenticateCredentials, field, uuid } from './identity.js'
+import { field, uuid } from './identity.js'
+import { withClientLogin } from './client-login-codes.js'
 import { pool } from './database.js'
 import { requireWorkspaceAccess, type WorkspaceRequest } from './workspace-access.js'
 
@@ -172,13 +173,14 @@ export class AgentPluginAccountController {
     if (plugin!=='dsh' && plugin!=='opencode') throw new BadRequestException('未知插件')
     const device=field(body,'device',1,80)
     const version=field(body,'version',1,40)
-    const user=await authenticateCredentials(body)
-    const accountToken=token('vacp_account_')
-    const {rows:[account]}=await pool.query(`
-      INSERT INTO vacp_plugin_accounts(id,user_id,plugin,device,plugin_version,token_hash)
-      VALUES($1,$2,$3,$4,$5,$6) RETURNING expires_at AS "expiresAt"
-    `,[randomUUID(),user.id,plugin,device,version,digest(accountToken)])
-    return {user:{id:user.id,email:user.email},accountToken,expiresAt:account.expiresAt}
+    return withClientLogin(plugin,body,async (db,user)=>{
+      const accountToken=token('vacp_account_')
+      const {rows:[account]}=await db.query(`
+        INSERT INTO vacp_plugin_accounts(id,user_id,plugin,device,plugin_version,token_hash)
+        VALUES($1,$2,$3,$4,$5,$6) RETURNING expires_at AS "expiresAt"
+      `,[randomUUID(),user.id,plugin,device,version,digest(accountToken)])
+      return {user:{id:user.id,email:user.email},accountToken,expiresAt:account.expiresAt}
+    })
   }
 
   @Get('workspaces')

@@ -1,0 +1,16 @@
+.vacp-appearance-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-width: 0; margin: 0; padding: 7px 12px 10px; border: 1px solid var(--appearance-line,#aeb7c7); border-radius: 10px; }
+.vacp-appearance-settings legend { width: auto; float: none; margin: 0; padding: 0 4px; border: 0; color: inherit; font: 650 13px/1.4 system-ui,sans-serif; }
+.vacp-appearance-settings label, .vacp-pet-clips { display: inline-flex; align-items: center; gap: 6px; font: 13px/1.5 system-ui,sans-serif; }
+.vacp-appearance-settings select, .vacp-pet-clips select { padding: 4px; min-height: 32px; max-width: 100%; border: 1px solid var(--appearance-line,#aeb7c7); border-radius: 6px; background-color: var(--appearance-bg,Canvas); color: inherit; font: inherit; }
+.vacp-appearance-settings .vacp-pet-switch input { appearance: none; flex: none; width: 34px; height: 20px; min-height: 0; margin: 0; padding: 2px; border: 1px solid #818b98; border-radius: 16px; background: #798390; cursor: pointer; }
+.vacp-pet-switch input:checked { background: var(--appearance-accent,#3653ce); }
+.vacp-pet-switch input::before { content: ""; display: block; width: 14px; height: 14px; border-radius: 50%; background: white; }
+.vacp-pet-switch input:checked::before { transform: translateX(13px); }
+.vacp-pet { display: flex; align-items: center; gap: 6px; min-width: 0; color: inherit; line-height: 1.2; }
+.vacp-pet-body { flex: none; display: grid; place-items: center; width: 52px; height: 50px; min-height: 0; padding: 0; color: inherit; background: transparent; border: 0; cursor: pointer; }
+.vacp-pet canvas { display: block; max-width: 100%; width: auto; height: 48px; object-fit: contain; image-rendering: pixelated; }
+.vacp-pet-label { display: grid; gap: 3px; font-size: 13px; }
+.vacp-pet-label small { font-size: 11px; opacity: .8; }
+.vacp-pet-clips { margin-left: auto; flex-wrap: wrap; }
+.vacp-pet-error, .vacp-pet-loading { font: 12px/1.5 system-ui,sans-serif; }
+.vacp-pet-error button { margin-inline-start: 5px; border: 0; background: transparent; color: inherit; text-decoration: underline; }

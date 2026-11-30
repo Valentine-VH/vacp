@@ -25,8 +25,8 @@ export function createVacpClient(serverAddress) {
   }
 
   return {
-    login: ({ email, password, device, version }) =>
-      send('/account/login', { method: 'POST', body: { email, password, device, version, plugin: 'dsh' } }),
+    login: ({ email, password, code, verifier, device, version }) =>
+      send('/account/login', { method: 'POST', body: { ...(code ? {code,verifier} : {email,password}), device, version, plugin: 'dsh' } }),
     listWorkspaces: accountToken => send('/account/workspaces', { token: accountToken }),
     reportInstance: (accountToken, body) => send('/account/instance', { method: 'PUT', token: accountToken, body }),
     addWorkspaceModel: (accountToken, workspaceId, body) => send(
@@ -38,6 +38,9 @@ export function createVacpClient(serverAddress) {
       send('/account/workspaces/' + encodeURIComponent(workspaceId) + '/plugins', { token: accountToken }),
     listPluginSources: (accountToken, workspaceId) =>
       send('/account/workspaces/' + encodeURIComponent(workspaceId) + '/plugins/sources', { token: accountToken }),
+    fetchGitHubPlugin: (accountToken, workspaceId, id, host, sha256) => send(
+      '/account/workspaces/' + encodeURIComponent(workspaceId) + '/plugins/sources/' + encodeURIComponent(id)
+      + '/' + encodeURIComponent(host) + '/download/' + encodeURIComponent(sha256), { token: accountToken, raw: true }),
     fetchPlugin: (accountToken, workspaceId, id, version) => send(
       '/account/workspaces/' + encodeURIComponent(workspaceId) + '/plugins/' + encodeURIComponent(id)
       + '/versions/' + encodeURIComponent(version) + '/download', { token: accountToken, raw: true }),

@@ -10,6 +10,7 @@ export const systemSections = [
   { key:'system-roles', label:'角色' },
   { key:'system-menus', label:'菜单' },
   { key:'system-status', label:'系统' },
+  { key:'system-certificates', label:'证书管理' },
 ] as const
 
 type Section = typeof systemSections[number]['key']
@@ -127,6 +128,8 @@ export function SystemAdmin({ section, api, userId, onSelfChanged }: {
         <Statistic title="超管" value={status.superAdmins} />
         <Statistic title="工作空间" value={status.workspaces} />
       </Space>}
+      <Divider />
+      <Button href="#system-certificates">管理 DSH 配对证书</Button>
       <Divider />
       <Card size="small" title="全局设置 · DSH 附件中转">
         {saved && <Alert type="success" title="设置已保存" showIcon style={{marginBottom:12}} />}

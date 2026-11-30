@@ -3,12 +3,17 @@
   "version": "0.0.1",
   "private": true,
   "type": "module",
+  "exports": {
+    "./mobile-workbench": "./src/mobile/MobileWorkbench.tsx",
+    "./mobile-transport": "./src/mobile/transport.ts"
+  },
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5176 --strictPort",
     "build": "vite build",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@vacp/mobile-ui": "workspace:*",
     "@ant-design/icons": "6.3.4",
     "@ant-design/x": "2.10.0",
     "@ant-design/x-markdown": "2.10.0",

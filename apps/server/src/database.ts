@@ -26,6 +26,26 @@ export async function migrateIdentity() {
       token text PRIMARY KEY, user_id uuid NOT NULL REFERENCES vacp_users(id) ON DELETE CASCADE,
       expires_at timestamptz NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS vacp_client_login_codes (
+      code_hash text PRIMARY KEY, client text NOT NULL CHECK (client IN ('android','dsh')),
+      challenge text NOT NULL, browser_session text NOT NULL REFERENCES vacp_sessions(token) ON DELETE CASCADE,
+      expires_at timestamptz NOT NULL, UNIQUE(browser_session,client,challenge)
+    );
+    CREATE INDEX IF NOT EXISTS vacp_client_login_codes_expiry ON vacp_client_login_codes(expires_at);
+    CREATE TABLE IF NOT EXISTS vacp_mobile_sessions (
+      id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES vacp_users(id) ON DELETE CASCADE,
+      device text NOT NULL, access_hash text UNIQUE NOT NULL, refresh_hash text UNIQUE NOT NULL,
+      access_until timestamptz NOT NULL, expires_at timestamptz NOT NULL, last_seen timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS vacp_mobile_user ON vacp_mobile_sessions(user_id);
+    CREATE OR REPLACE FUNCTION vacp_clear_mobile_on_password_change() RETURNS trigger LANGUAGE plpgsql AS $fn$
+    BEGIN
+      DELETE FROM vacp_mobile_sessions WHERE user_id=NEW.id;
+      DELETE FROM vacp_client_login_codes WHERE browser_session IN (SELECT token FROM vacp_sessions WHERE user_id=NEW.id);
+      RETURN NEW;
+    END $fn$;
+    CREATE OR REPLACE TRIGGER vacp_mobile_password_change AFTER UPDATE OF secret ON vacp_users
+      FOR EACH ROW WHEN (OLD.secret IS DISTINCT FROM NEW.secret) EXECUTE FUNCTION vacp_clear_mobile_on_password_change();
     CREATE TABLE IF NOT EXISTS vacp_workspaces (id uuid PRIMARY KEY, name text NOT NULL);
     CREATE TABLE IF NOT EXISTS vacp_members (
       workspace_id uuid REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
@@ -35,6 +55,16 @@ export async function migrateIdentity() {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS vacp_workspace_owner ON vacp_members(workspace_id) WHERE role='owner';
     CREATE INDEX IF NOT EXISTS vacp_members_user ON vacp_members(user_id);
+    CREATE TABLE IF NOT EXISTS vacp_plugin_install_links (
+      token_hash text PRIMARY KEY,
+      workspace_id uuid NOT NULL,
+      user_id uuid NOT NULL,
+      plugin_id text NOT NULL,
+      version text NOT NULL,
+      expires_at timestamptz NOT NULL,
+      FOREIGN KEY (workspace_id, user_id) REFERENCES vacp_members(workspace_id, user_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS vacp_plugin_install_links_expires ON vacp_plugin_install_links(expires_at);
     CREATE TABLE IF NOT EXISTS vacp_ownership_transfers (
       id uuid PRIMARY KEY,
       workspace_id uuid NOT NULL REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
@@ -297,6 +327,16 @@ export async function migrateIdentity() {
       source jsonb NOT NULL,
       added_at timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY(workspace_id,repo_id,host)
+    );
+    CREATE TABLE IF NOT EXISTS vacp_plugin_github_releases (
+      workspace_id uuid NOT NULL,
+      repo_id bigint NOT NULL,
+      host text NOT NULL,
+      release jsonb NOT NULL,
+      content bytea NOT NULL CHECK(octet_length(content) BETWEEN 1 AND 12582912),
+      PRIMARY KEY(workspace_id,repo_id,host),
+      FOREIGN KEY(workspace_id,repo_id,host)
+        REFERENCES vacp_plugin_github_sources(workspace_id,repo_id,host) ON DELETE CASCADE
     );
     CREATE TABLE IF NOT EXISTS vacp_remote_prompts (
       workspace_id uuid NOT NULL REFERENCES vacp_workspaces(id) ON DELETE CASCADE,

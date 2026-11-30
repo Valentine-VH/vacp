@@ -4,7 +4,24 @@
 
 ## 系统管理
 
-空数据库首次注册的账户是超管，后续账号默认是普通用户。已有且只有一个账户的数据库升级时，该账户会成为超管。超管可访问系统管理的工作空间、用户、角色、菜单和系统页，并从用户页调整平台角色。系统必须保留至少一位超管。平台角色与工作空间角色独立，空间业务接口继续校验成员关系。
+本地开发默认由空数据库中首个注册账户成为超管，后续账号默认为普通用户。已有且只有一个账户的数据库升级时，该账户会成为超管。超管可在「系统」下管理工作空间、用户、角色、菜单、全局设置和配对证书。系统必须保留至少一位超管。工作空间业务接口另行校验成员角色。
+
+### 首次创建生产超管
+
+在 `NODE_ENV=production` 或已设置 `VACP_BOOTSTRAP_TOKEN_SHA256` 的实例上，首位超管需要一次性注册链接。在管理员的本地终端运行以下命令，生成一对匹配的配置值和链接片段。
+
+```sh
+node --input-type=module -e "
+import { randomBytes, createHash } from 'node:crypto'
+const token = randomBytes(32).toString('base64url')
+console.log('VACP_BOOTSTRAP_TOKEN_SHA256=' + createHash('sha256').update(token).digest('hex'))
+console.log('#setup=' + token)
+"
+```
+
+1. 将第一行摘要加入 API 环境并启动服务。已运行的 API 需要重新加载环境。
+2. 将第二行片段附在控制台地址后，例如 `https://vacp.example.org/#setup=<令牌>`。由预定的超管打开链接，填写邮箱和密码，点击「创建超管」。
+3. 创建成功后，后续账号走普通注册入口。超管登录时可按提示创建 DSH 配对证书。
 
 ## 模型网关
 
@@ -16,11 +33,46 @@
 
 ## 插件市场
 
-侧栏「插件市场 → VACP 发布」提供 DeepSeek Harness 和 OpenCode 的版本包、SHA-256 和安装指南。客户端通过工作空间权限访问同一目录。DSH 内的「VACP → 插件仓库」支持校验后下载，OpenCode 安装包内的 `cli.js` 支持终端登录、列出版本和校验下载。发布目录和接口见 [Agent 插件发布说明](../plugins/releases/README.md)。
+侧栏「插件 → VACP 发布」提供 DeepSeek Harness 和 OpenCode 的版本包、SHA-256 和安装指南。客户端通过工作空间权限访问同一目录。DSH 内的「VACP → 插件仓库」支持校验后下载，OpenCode 安装包内的 `cli.js` 支持终端登录、列出版本和校验下载。发布目录和接口见 [Agent 插件发布说明](../plugins/releases/README.md)。
 
-「插件市场 → GitHub 来源」支持按仓库名搜索（例如 `DSH-*`）或按客户端发现热门插件。工作空间所有者和管理员可从搜索结果添加条目，也可以直接提交公开仓库地址。成员可查看仓库和 Releases，按作者说明安装。服务端需要访问 `api.github.com`，可选环境变量 `VACP_GITHUB_TOKEN` 用于提高 API 频率限制。
+工作空间成员从侧栏的「App」下载 VACP Android 安装包。APK 与插件使用同一发布目录，更新安装包后刷新页面即可。文件命名见 [Android 发布说明](../apps/android/README.md#在控制台提供-apk-下载)。
+
+「插件 → GitHub 来源」支持按仓库名搜索（例如 `DSH-*`）或按客户端发现热门插件。工作空间所有者和管理员可从搜索结果添加条目，也可以直接提交公开仓库地址。成员可查看仓库和 Releases，按作者说明安装。服务端需要访问 `api.github.com`，可选环境变量 `VACP_GITHUB_TOKEN` 用于提高 API 频率限制。
 
 ## Agent 插件账号登录
+
+### DSH 加密直连
+
+DSH 从安装包读取发布实例的地址和证书 SHA-256 指纹。首次登录时，协议、主机和有效端口都相同才使用预置指纹。即使把下载到的 `.tgz` 复制到另一台电脑安装，默认服务仍是原发布实例。连接其他地址时，在目标实例的「插件 → VACP 发布 → DeepSeek Harness」复制服务证书指纹，粘贴到 DSH 登录表单。账号密码和授权码两种登录都经过这项校验。
+
+**首次部署。** 在仓库根目录的 `.env` 填入用户能访问的下载地址，例如 `VACP_PUBLIC_ORIGIN=http://vacp.example.org:5777`。提供 HTTPS 的站点可填写 `https://vacp.example.org`。API 运行环境需包含项目的 `plugins/dsh` 源码、npm 和支持 `req -addext` 的 OpenSSL。可通过 `VACP_OPENSSL_BIN` 指定 OpenSSL 的绝对路径。
+
+```sh
+pnpm --filter @vacp/server build
+pnpm --filter @vacp/server start
+```
+
+超管登录或恢复 Web 会话时，系统检查配对证书的有效期、可读性和公私钥匹配情况。缺少证书、证书过期、尚未生效或配置无效时，控制台可以继续使用，DSH 加密入口和插件安装暂停。打开「系统 → 证书管理」，选择「创建证书」或「更换证书」。可以在服务端生成一年有效的证书，也可使用 `VACP_DSH_TLS_CERT` 和 `VACP_DSH_TLS_KEY` 指向的 PEM。部署预设的公开地址会显示在表单中，未预设时由超管确认地址。
+
+预览显示候选指纹和有效期，十分钟内由同一位超管确认。API 先验证证书并准备插件包，再切换生效版本。打包失败可重试，并发操作以先成功的确认为准。确认生效后，加密入口、网页公钥和 DSH 下载包使用同一张证书。新装客户端默认连接公开地址。已有部署提供的有效证书可继续使用，部署脚本可调用 `pnpm deploy:pairing` 重新打包。没有可用证书时，脚本提示超管在网页处理。
+
+**容器和代理。** API 用户需要对整个 `VACP_DEPLOY_DIR` 有读写权限。请将此目录持久化并备份，限制目录和备份的访问权限。系统将生效版本记录在 `active.json`，证书、私钥和匹配的插件包保存在 `generations/<版本标识>/`。已有的外部 PEM 仍可只读挂载。多 API 实例需要共用 PostgreSQL、同一个配对卷和相同的公开地址。示例路径相对于 Compose 文件。
+
+```yaml
+environment:
+  VACP_PUBLIC_ORIGIN: ${VACP_PUBLIC_ORIGIN}
+  VACP_DEPLOY_DIR: /var/lib/vacp/pairing
+  VACP_AGENT_PLUGIN_DIR: /var/lib/vacp/releases
+volumes:
+  - ./.vacp-deploy:/var/lib/vacp/pairing
+  - ./plugins/releases:/var/lib/vacp/releases:ro
+```
+
+反向代理需转发 `/api/v1/dsh-connector/secure` 的 WebSocket Upgrade。DSH 在 WS 或 WSS 内协商 TLS 1.3，校验 VACP 服务证书及有效期后才发送账号和模型请求。使用 WSS 时，外层代理的 HTTPS 证书还需受客户端信任。可通过 `VACP_DSH_TLS_FORWARD_PORT` 选择本机转发端口。若控制台从单独的管理地址访问，按现有方式配置 `WEB_ORIGIN`，安装指南仍使用 `VACP_PUBLIC_ORIGIN` 签发下载地址。
+
+**核对与轮换。** 在「插件 → VACP 发布」复制生效证书的 SHA-256，或从 `/api/v1/pairing/dsh/certificate.pem` 下载公钥。公网 HTTP 首次分发时，通过独立可信渠道核对安装包摘要和证书指纹。超管在证书管理页确认换证后，现有隧道重新握手，其他 API 实例会在新握手或下一次检查时切换。已登录 DSH 用户在账号页点「更新证书指纹」。使用同一隧道证书的 Android 用户在「App」复制新的配对配置。独立配置的 Android 证书继续单独管理。
+
+本模式保护 DSH 插件与 VACP 之间的跨主机通信。浏览器到 VACP、VACP 到模型或 MCP 上游，以及 Team 在数据库中的存储，各自使用独立的安全配置。
 
 用户在插件中填写 VACP 服务地址并用现有邮箱和密码登录。Owner / Admin 在「模型网关」「技能管理」「MCP 服务」维护各自资源。「VACP Agent → 已登录设备」在插件登录后即显示有权访问当前工作空间的设备。工作空间管理员可查看成员的设备，普通成员可查看自己的设备。撤销作用于当前工作空间。只读成员的工作空间不会进入插件模型目录。
 

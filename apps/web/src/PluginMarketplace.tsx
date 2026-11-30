@@ -1,21 +1,45 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Card, List, Modal, Space, Tabs, Tag, Typography } from 'antd'
+import { Alert, Button, Card, List, Modal, Space, Spin, Tabs, Tag, Typography } from 'antd'
 import { GitHubPluginSources } from './GitHubPluginSources'
 
-type PluginRelease = { version:string; filename:string; bytes:number; sha256:string }
-type Plugin = { id:string; name:string; filename:string; available:boolean; releases?:PluginRelease[] }
+type PluginRelease = { version:string; filename:string; bytes:number; sha256:string; presetOrigin?:string }
+type Certificate = { fingerprint:string; validTo:string }
+type Plugin = { id:string; name:string; filename:string; available:boolean; releases?:PluginRelease[]; origin?:string; certificate?:Certificate|null }
 type Api = <T>(path:string, method?:string, body?:object) => Promise<T>
+type InstallLink = { path:string; expiresAt:string; origin?:string }
+type Guide = { workspaceId:string; plugin:Plugin; release:PluginRelease } & (
+  { status:'loading' } | { status:'ready'; url:string; expiresAt:string } | { status:'error'; error:string }
+)
 
-function installPrompt(origin: string, downloadPath: string, plugin: Plugin) {
+function dshLoginHint(origin: string, release: PluginRelease) {
+  return release.presetOrigin === origin
+    ? '插件已预置此下载地址的证书指纹。更换服务地址时，请填写目标 VACP 的证书指纹。'
+    : '如需填写指纹，请到目标 VACP 的「插件 → VACP 发布」复制 DSH 服务证书的 SHA-256。'
+}
+
+function ServerCertificate({plugin}:{plugin:Plugin}) {
+  const certificate = plugin.certificate
+  if (!certificate) return <Typography.Text type="secondary">此实例尚未提供 DSH 服务证书</Typography.Text>
+  return <Space orientation="vertical" size={4} style={{maxWidth:'100%'}}>
+    <Space wrap><Typography.Text strong>DSH 服务证书</Typography.Text>
+      <Typography.Text type="secondary">有效至 {new Date(certificate.validTo).toLocaleDateString()}</Typography.Text>
+      <a href="/api/v1/pairing/dsh/certificate.pem" download>下载证书（PEM）</a></Space>
+    <Typography.Text copyable={{text:certificate.fingerprint,tooltips:['复制证书指纹','已复制']}}
+      style={{overflowWrap:'anywhere'}}>证书 SHA-256 <code>{certificate.fingerprint}</code></Typography.Text>
+  </Space>
+}
+
+function installPrompt(origin: string, url: string, plugin: Plugin, release: PluginRelease) {
   return [
     '请在我指定的 '+plugin.name+' 实例中安装 VACP 插件。',
-    '1. 使用我已登录的浏览器从以下地址下载插件包，并记下下载文件的完整本地路径。',
-    new URL(downloadPath, origin).href,
-    '   如果下载需要登录，请让我先在 VACP 完成登录。',
+    '以下链接在签发后 10 分钟内可直接下载。如果过期，请让我重新打开「安装指南」。',
+    url,
     ...(plugin.id === 'dsh' ? [
-      '2. 在目标 DeepSeek Harness Desktop 打开「插件 → 添加插件」，输入下载的 .tgz 文件完整路径，然后点击「安装」。安装完成后点击「立即启用」。',
-      '3. 确认左侧出现「VACP」，打开该页面，把服务地址填为 '+origin+'，停留在登录表单，由我输入邮箱和密码。',
+      '1. 在目标 DeepSeek Harness Desktop 打开「插件 → 添加插件」，粘贴上面的链接。如果需要本地文件，先通过链接下载 .tgz，再输入文件完整路径。',
+      '2. 点击「安装」，完成后点击「立即启用」。已安装 VACP 插件时，也请用新链接重新安装。如果 DSH 提示重启，请重启后继续。',
+      '3. 确认左侧出现「VACP」，打开该页面，把服务地址设为 '+origin+'。'+dshLoginHint(origin,release)+'停留在登录表单，由我输入邮箱和密码。',
     ] : [
+      '1. 通过链接下载 .tgz 安装包。',
       '2. 将 .tgz 解压到用户指定的插件目录，在目标 OpenCode 项目的 opencode.json(c) 中加入解压后的 package 目录。OpenCode V2 使用 plugins，V1.18.29 及以上使用 plugin。',
       '3. 检查目标实例是否加载了 vacp_plugin_catalog。可使用包里的 cli.js 列出或下载仓库版本，凭据由我在终端输入。',
     ]),
@@ -28,12 +52,40 @@ export function PluginMarketplace({ workspaceId, writable, api }: { workspaceId:
   const [busy,setBusy] = useState(true)
   const [error,setError] = useState('')
   const [revision,setRevision] = useState(0)
-  const [guide,setGuide] = useState<Plugin>()
+  const [currentGuide,setGuide] = useState<Guide>()
+  const guide = currentGuide?.workspaceId === workspaceId ? currentGuide : undefined
   const base = 'workspaces/' + workspaceId + '/agent-plugins'
   const origin = window.location.origin
   const downloadPath = (id: string, version?: string) => '/api/v1/' + base + '/' + id
     + (version ? '/versions/' + encodeURIComponent(version) : '') + '/download'
-  const guidePath = guide ? downloadPath(guide.id, guide.releases?.[0]?.version) : ''
+  const guideOrigin = guide?.status === 'ready' ? new URL(guide.url).origin : origin
+  const prompt = guide?.status === 'ready' ? installPrompt(guideOrigin,guide.url,guide.plugin,guide.release) : undefined
+
+  async function installLink(plugin:Plugin, release:PluginRelease) {
+    const issued = await api<InstallLink>(`${base}/${plugin.id}/versions/${release.version}/install-link`, 'POST')
+    return {url:new URL(issued.path,issued.origin ?? origin).href,expiresAt:issued.expiresAt}
+  }
+
+  function downloadProps(plugin:Plugin, release?:PluginRelease) {
+    if (plugin.origin && plugin.origin !== origin && release) {
+      // The user's session cookie belongs to this alias. Redeem a short-lived link at the publishing origin.
+      return {onClick:() => { void installLink(plugin,release).then(link=>window.location.assign(link.url))
+        .catch(cause=>setError(cause instanceof Error ? cause.message : '无法生成下载链接')) }}
+    }
+    return {href:downloadPath(plugin.id,release?.version)}
+  }
+
+  async function openGuide(plugin: Plugin, release: PluginRelease) {
+    const pending = { workspaceId, plugin, release, status:'loading' } as const
+    setGuide(pending)
+    try {
+      const link = await installLink(plugin,release)
+      setGuide(current => current === pending ? {...pending,status:'ready',...link} : current)
+    } catch (cause) {
+      const error = cause instanceof Error ? cause.message : '安装链接生成失败'
+      setGuide(current => current === pending ? {...pending,status:'error',error} : current)
+    }
+  }
 
   useEffect(() => {
     let active = true
@@ -53,50 +105,63 @@ export function PluginMarketplace({ workspaceId, writable, api }: { workspaceId:
   return <Tabs items={[
     { key: 'vacp', label: 'VACP 发布', children: <Card title="支持的客户端" extra={<Button loading={busy} onClick={() => setRevision(value => value + 1)}>刷新</Button>}>
     {error ? <Alert type="error" title={error} showIcon /> : <List<Plugin> loading={busy} dataSource={plugins}
-      renderItem={plugin => <List.Item actions={
+      renderItem={plugin => {
+        const latest = plugin.releases?.[0]
+        return <List.Item actions={
         plugin.available
           ? [
-            <Button key="download" href={downloadPath(plugin.id,plugin.releases?.[0]?.version)}>下载最新版</Button>,
-            <Button key="install" type="primary" onClick={() => setGuide(plugin)}>安装指南</Button>,
+            <Button key="download" disabled={busy} {...downloadProps(plugin,latest)}>下载最新版</Button>,
+            <Button key="install" type="primary" disabled={busy || !latest}
+              onClick={() => { if (latest) void openGuide(plugin,latest) }}>安装指南</Button>,
           ]
           : [<Button key="unpublished" disabled>暂不可下载</Button>]
       }>
         <List.Item.Meta title={<Space wrap>{plugin.name}<Tag color={plugin.available ? 'green' : undefined}>
           {plugin.available ? '可安装' : '待发布'}
-        </Tag></Space>} description={plugin.releases?.length ? <Space orientation="vertical">
-          {plugin.releases.map(release => <Space key={release.version} wrap>
+        </Tag></Space>} description={<Space orientation="vertical" size="middle" style={{maxWidth:'100%'}}>
+          {plugin.releases?.length ? plugin.releases.map(release => <Space key={release.version} wrap>
             <Tag>{release.version}</Tag>
-            <a href={downloadPath(plugin.id,release.version)}>{release.filename}</a>
+            <Button type="link" size="small" {...downloadProps(plugin,release)}>{release.filename}</Button>
+            {release !== latest && <Button size="small" disabled={busy}
+              onClick={() => void openGuide(plugin,release)}>安装此版本</Button>}
             <Typography.Text type="secondary">{Math.ceil(release.bytes/1024)} KB</Typography.Text>
-            <Typography.Text type="secondary" copyable={{text:release.sha256, tooltips:['复制 SHA-256','已复制']}}>SHA-256</Typography.Text>
-          </Space>)}
-        </Space> : plugin.available ? plugin.filename : '暂无可安装的 VACP 发布包'} />
-      </List.Item>} />}
-    <Modal title={guide && '安装 '+guide.name+' 插件'} open={!!guide} onCancel={() => setGuide(undefined)}
-      footer={guide && <Button type="primary" href={guidePath}>下载插件包</Button>}>
-      {guide && <>
+            <Typography.Text type="secondary" copyable={{text:release.sha256, tooltips:['复制安装包摘要','已复制']}}>安装包 SHA-256</Typography.Text>
+          </Space>) : plugin.available ? plugin.filename : '暂无可安装的 VACP 发布包'}
+          {plugin.id==='dsh' && <ServerCertificate plugin={plugin}/>}
+        </Space>} />
+      </List.Item>}} />}
+    <Modal title={guide && '安装 '+guide.plugin.name+' 插件'} open={!!guide} onCancel={() => setGuide(undefined)}
+      footer={guide?.status === 'ready' ? <Button type="primary" href={guide.url}>下载插件包</Button> : null}>
+      {guide?.status === 'loading' && <Space role="status"><Spin size="small" />正在生成安装链接…</Space>}
+      {guide?.status === 'error' && <Alert type="error" title={guide.error} showIcon
+        action={<Button size="small" onClick={() => void openGuide(guide.plugin,guide.release)}>重试</Button>} />}
+      {guide?.status === 'ready' && <>
+        <Typography.Paragraph copyable={{ text:guide.url, tooltips:['复制安装链接','已复制'] }}>
+          <code>{guide.release.filename}</code> · 到期 {new Date(guide.expiresAt).toLocaleTimeString()}
+        </Typography.Paragraph>
         <ol>
-          <li>下载 <code>{guide.filename}</code>。</li>
-          {guide.id==='dsh' ? <>
-            <li>在目标 DSH Desktop 打开「插件 → 添加插件」，输入下载文件的完整本地路径。</li>
+          {guide.plugin.id==='dsh' ? <>
+            <li>在目标 DSH Desktop 打开「插件 → 添加插件」，粘贴安装链接。也可以下载插件包后输入文件的完整本地路径。</li>
             <li>点击「安装」，完成后点击「立即启用」。</li>
-            <li>从 DSH 左侧打开「VACP」，填入服务器地址并登录。</li>
+            <li>已有 VACP 插件时，用新链接重新安装。若 DSH 提示重启，请重启。</li>
+            <li>从 DSH 左侧打开「VACP」，确认服务器地址后登录。{dshLoginHint(guideOrigin,guide.release)}</li>
           </> : <>
-            <li>解压安装包。在目标 OpenCode 项目的 <code>opencode.json(c)</code> 中填入解压后的 <code>package</code> 目录。</li>
+            <li>下载并解压安装包。在目标 OpenCode 项目的 <code>opencode.json(c)</code> 中填入解压后的 <code>package</code> 目录。</li>
             <li>OpenCode V2 使用 <code>plugins</code>，V1.18.29 及以上使用 <code>plugin</code>。</li>
             <li>在解压目录用 <code>node cli.js list</code> 登录并查看仓库。</li>
           </>}
         </ol>
-        <Typography.Paragraph copyable={{ text: origin, tooltips: ['复制服务器地址', '已复制'] }}>
-          服务器地址 <code>{origin}</code>
+        <Typography.Paragraph copyable={{ text: guideOrigin, tooltips: ['复制服务器地址', '已复制'] }}>
+          服务器地址 <code>{guideOrigin}</code>
         </Typography.Paragraph>
+        {guide.plugin.id==='dsh' && <ServerCertificate plugin={guide.plugin}/>}
         <Typography.Title level={5}>安装提示词</Typography.Title>
         <Typography.Paragraph type="secondary">
-          可将提示词交给能操作本机浏览器和目标客户端的助手。下载使用你在 VACP 的登录权限。
+          链接在签发后 10 分钟内可直接下载。过期后重新打开「安装指南」即可获取新链接。
         </Typography.Paragraph>
-        <Typography.Paragraph copyable={{ text: installPrompt(origin, guidePath, guide), tooltips: ['复制安装提示词', '已复制'] }}
+        <Typography.Paragraph copyable={{ text: prompt, tooltips: ['复制安装提示词', '已复制'] }}
           style={{ whiteSpace:'pre-wrap', overflowWrap:'anywhere', padding:12, border:'1px solid var(--ant-color-border-secondary)', borderRadius:8 }}>
-          {installPrompt(origin, guidePath, guide)}
+          {prompt}
         </Typography.Paragraph>
       </>}
     </Modal>
