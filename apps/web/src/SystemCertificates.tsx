@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Button, Card, Descriptions, Form, Input, Modal, Radio, Space, Spin, Tag, Typography } from 'antd'
+import { Alert, Button, Card, Checkbox, Descriptions, Form, Input, Modal, Radio, Space, Spin, Tag, Typography } from 'antd'
 import type { Api } from './mobile/transport'
 
 type Certificate = {fingerprint:string;validFrom:string;validTo:string}
@@ -53,6 +53,7 @@ export function SystemCertificates({api}:{api:Api}) {
   const [origin,setOrigin]=useState('')
   const [source,setSource]=useState('generate')
   const [draft,setDraft]=useState<Preview>()
+  const [inheritTrust,setInheritTrust]=useState(true)
   const [busy,setBusy]=useState(false)
   const [formError,setFormError]=useState('')
   useEffect(()=>{
@@ -65,7 +66,7 @@ export function SystemCertificates({api}:{api:Api}) {
   const action=create?'创建证书':'更换证书'
   function edit() {
     setOrigin(status?.configuredOrigin ?? status?.origin ?? window.location.origin)
-    setSource('generate');setDraft(undefined);setFormError('');setSaved(false);setEditing(true)
+    setSource('generate');setDraft(undefined);setInheritTrust(true);setFormError('');setSaved(false);setEditing(true)
   }
   async function submit() {
     if (busy || !status) return
@@ -75,7 +76,7 @@ export function SystemCertificates({api}:{api:Api}) {
         const preview=await api<Preview>(path+'/preview','POST',{origin:origin.trim(),source,revision:status.revision})
         setDraft(preview)
       } else {
-        const next=await api<Status>(path+'/active','PUT',{id:draft.id})
+        const next=await api<Status>(path+'/active','PUT',{id:draft.id,inheritTrust})
         setStatus(next);setSaved(true);setEditing(false);setDraft(undefined)
       }
     } catch(e) {
@@ -115,8 +116,14 @@ export function SystemCertificates({api}:{api:Api}) {
             {key:'validTo',label:'证书有效至',children:time(draft.certificate.validTo)},
           ]}/>
           <Typography.Text type="secondary">请在 {time(draft.expiresAt)} 前确认启用。</Typography.Text>
-          {!create && draft.certificate.fingerprint!==status?.certificate?.fingerprint &&
-            <Alert type="warning" showIcon title="现有加密连接将重新握手" description="已固定旧指纹的 DSH 和共用此证书的 Android 客户端，需要核对并更新指纹。"/>}
+          {!create && draft.certificate.fingerprint!==status?.certificate?.fingerprint && <>
+            <Alert type="warning" showIcon title="现有加密连接将重新握手"
+              description="共用此证书的 Android 客户端需要核对新指纹。"/>
+            {status?.state==='valid' && draft.origin===status.origin && <Checkbox checked={inheritTrust}
+              disabled={busy} onChange={event=>setInheritTrust(event.target.checked)}>
+              允许 DSH 插件通过旧证书验证并迁移指纹。旧密钥疑似泄露时取消勾选。
+            </Checkbox>}
+          </>}
         </>:<Form layout="vertical" disabled={busy}>
           <Form.Item label="公开下载地址" htmlFor="pairing-origin" extra="DSH 安装包会预置这个地址和对应的证书指纹。">
             <Input id="pairing-origin" type="url" value={origin} disabled={!!status?.configuredOrigin} onChange={e=>setOrigin(e.target.value)}/>

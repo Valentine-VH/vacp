@@ -1,6 +1,42 @@
 :root { color-scheme: light; font-family: system-ui, sans-serif; color: #13213c; background: #eef2fa; }
 * { box-sizing: border-box; }
 body { margin: 0; }
+.android-update-prompt {
+  width: min(420px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  padding: 20px;
+  border: 1px solid #d8e1ef;
+  border-radius: 18px;
+  background: #fff;
+  color: #13213c;
+}
+.android-update-prompt::backdrop { background: #101b3299; }
+.android-update-prompt[data-mode="night"] { background: #132329; color: #edf7f5; border-color: #32434a; }
+.android-update-prompt h2 { margin: 0; font-size: 20px; }
+.android-update-prompt p { margin: 10px 0; overflow-wrap: anywhere; }
+.android-update-notes { white-space: pre-wrap; }
+.android-update-prompt > div { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.android-update-prompt button {
+  min-height: 44px;
+  padding-inline: 14px;
+  border-radius: 8px;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.android-update-prompt button:last-child { border-color: transparent; background: #254ad6; color: white; }
+.android-update-prompt[data-mode="night"] button:last-child { background: #77edbf; color: #132329; }
+.android-update-prompt button:disabled { opacity: .6; }
+.android-check-update {
+  min-height: 40px;
+  padding-inline: 12px;
+  border-radius: 8px;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
 .native-shell, .preview-shell { max-width: 560px; margin: auto; padding: max(24px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom)); }
 :where(.native-shell,.preview-shell) :is(header) { padding: 22px; border-radius: 18px 18px 0 0; color: #f3f7ff; background: #111d36; }
 :where(.native-shell,.preview-shell) :is(.brand) { display: flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 700; letter-spacing: .1em; }

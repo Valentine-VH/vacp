@@ -44,7 +44,7 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
   const [enrollment,setEnrollment] = useState<Enrollment>()
   const [text,setText] = useState('')
   const [target,setTarget] = useState<string>()
-  const [reply,setReply] = useState<Message>()
+  const [reply,setReply] = useState<Pick<Message,'id'|'sender'|'body'>>()
   const [settings,setSettings] = useState<Room>()
   const [busy,setBusy] = useState(false)
   const [error,setError] = useState('')
@@ -59,6 +59,9 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
   const clearAttachments = attachments.clear
   const composer = useRef<ChatSenderRef>(null)
   const pendingMessage = useRef<{key:string; id:string} | null>(null)
+  const sendingMessage = useRef(false)
+  const activeRoom = useRef(selected)
+  activeRoom.current = selected
   const current = rooms.find(room=>room.id===selected)
   const mobile = useMobileViewport()
   const lastTask = messages.at(-1)
@@ -108,7 +111,7 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
     setMessages([])
     setMessageError('')
     setTarget(drafts?.get(draftKey)?.target)
-    setReply(undefined)
+    setReply(drafts?.get(draftKey)?.quote)
     pendingMessage.current=drafts?.get(draftKey)?.attempt??null
     setText(drafts?.get(draftKey)?.text??'')
     if (!selected) return
@@ -132,10 +135,19 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
         if(refreshAgain){refreshAgain=false;void refresh()}
       }
     }
-    const unsubscribe=watch(transport,path+'/updates',()=>void refresh())
-    const timer=setInterval(refresh,2500)
+    const resume=()=>{if (document.visibilityState!=='hidden' && navigator.onLine!==false) void refresh()}
+    const unsubscribe=watch(transport,path+'/updates',resume)
+    const timer=setInterval(resume,2500)
+    document.addEventListener('visibilitychange',resume)
+    window.addEventListener('online',resume)
     void refresh()
-    return ()=>{active=false;unsubscribe();clearInterval(timer)}
+    return ()=>{
+      active=false
+      unsubscribe()
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange',resume)
+      window.removeEventListener('online',resume)
+    }
   },[base,api,selected,transport,draftKey,drafts])
 
   async function run(action:()=>Promise<void>) {
@@ -186,22 +198,29 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
   }
 
   function send(value:string) {
-    if (!current || busy || (!value.trim() && !attachments.hasFiles)) return
+    if (!current || busy || sendingMessage.current || (!value.trim() && !attachments.hasFiles)) return
+    sendingMessage.current=true
     return run(async ()=>{
       const files=await attachments.encode()
       const payload={content:value.trim(),agentId:targetAgent?.id,replyToMessageId:reply?.id,files}
       const key=JSON.stringify([current.id,payload])
-      if (pendingMessage.current?.key!==key) pendingMessage.current={key,id:chatRequestId()}
-      saveDraft(drafts,draftKey,{attempt:pendingMessage.current})
-      const clientMessageId=pendingMessage.current.id
+      const previous=drafts?.get(draftKey)?.attempt ?? (activeRoom.current===current.id ? pendingMessage.current : undefined)
+      const attempt=previous?.key===key ? previous : {key,id:chatRequestId()}
+      if (activeRoom.current===current.id) pendingMessage.current=attempt
+      saveDraft(drafts,draftKey,{attempt})
+      const clientMessageId=attempt.id
       await api(base+'/rooms/'+current.id+'/messages','POST',{...payload,clientMessageId})
+      if (activeRoom.current!==current.id) {
+        saveDraft(drafts,draftKey,{attempt:undefined,target:undefined,quote:undefined,text:'',files:[]})
+        return
+      }
       edit('')
-      saveDraft(drafts,draftKey,{attempt:undefined,target:undefined})
+      saveDraft(drafts,draftKey,{attempt:undefined,target:undefined,quote:undefined})
       clearAttachments()
       setTarget(undefined)
       setReply(undefined)
       pendingMessage.current=null
-    })
+    }).finally(()=>{sendingMessage.current=false})
   }
 
   function mention(participant?:Participant) {
@@ -268,7 +287,11 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
       </blockquote>,
       files:msg.files?.map(file=>({key:file.id,name:file.name,byte:file.bytes,type:'file',
         downloadUrl:'/api/v1/'+base+'/rooms/'+selected+'/files/'+file.id})),
-      actions:writable ? [{key:'quote',label:'引用',onItemClick:()=>setReply(msg)}] : undefined,
+      actions:writable ? [{key:'quote',label:'引用',onItemClick:()=>{
+        const quote={id:msg.id,sender:msg.sender,body:msg.body}
+        setReply(quote)
+        saveDraft(drafts,draftKey,{quote})
+      }}] : undefined,
     }]
     if (msg.agentName) items.push(agentBubble(msg.id+'-reply',msg.agentName,msg.agentStatus,msg.agentReply,msg.agentDraft))
     for (const child of msg.childTasks??[]) items.push(agentBubble(child.id,child.agentName+' · 子任务',child.status,child.result,child.draft))
@@ -326,7 +349,7 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
               attachments={attachments.props} tools={<>
                 {reply && <Space className="agent-teams-quote">
                   <Typography.Text>引用 {reply.sender} · {reply.body.slice(0,60)||'附件'}</Typography.Text>
-                  <Button size="small" onClick={()=>setReply(undefined)}>移除引用</Button>
+                  <Button size="small" onClick={()=>{setReply(undefined);saveDraft(drafts,draftKey,{quote:undefined})}}>移除引用</Button>
                 </Space>}
                 {targetAgent && <Space wrap>
                   <Tag color="blue">@{targetAgent.name}</Tag>

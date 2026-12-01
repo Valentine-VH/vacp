@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, sign } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -65,6 +65,27 @@ export function servingIdentity(client:'dsh'|'mobile') {
 
 export function publishedGeneration() { return runtime().generation }
 export function servingOrigin() { return runtime().origin }
+
+type Rotation = {
+  origin:string; from:string; to:string; expires:number; certificate:string; signature:string; previous?:string
+}
+
+export async function dshRotation(from:string) {
+  const current = runtime()
+  if (!/^[a-f0-9]{64}$/.test(from) || !current.generation || !servingIdentity('dsh')) return null
+  const chain: Rotation[] = []
+  let id:string|undefined = current.generation.id
+  while (id && chain.length < 8) {
+    const rotation:Rotation|null = await readFile(join(generationDirectory(id),'dsh-rotation.json'),'utf8')
+      .then(data=>JSON.parse(data)).catch(()=>null)
+    if (!rotation || rotation.origin !== current.origin || rotation.expires <= Date.now()) return null
+    const {previous,...proof}:Rotation = rotation
+    chain.unshift(proof)
+    if (rotation.from === from) return chain
+    id = previous
+  }
+  return null
+}
 export function onPairingChange(listener:()=>void) {
   changes.on('change',listener)
   return () => { changes.off('change',listener) }
@@ -132,7 +153,7 @@ export async function previewCertificate(owner:string, body:unknown) {
 
 // Caller holds the database's certificate publication lock and has rechecked the administrator role.
 export async function activateCertificate(owner:string,body:unknown) {
-  const id=(body as {id?:unknown} | null)?.id
+  const {id,inheritTrust}=(body as {id?:unknown;inheritTrust?:unknown} | null) ?? {}
   if (typeof id!=='string' || !generationId.test(id)) throw new BadRequestException('请选择有效的证书预览')
   const current=pairingStatus()
   const active=publishedGeneration()
@@ -154,6 +175,23 @@ export async function activateCertificate(owner:string,body:unknown) {
     const {leaf}=readIdentity(identityFiles(path))
     if (certificateValidity(leaf)!=='valid' || certificateInfo(leaf).fingerprint!==draft.fingerprint) throw new ConflictException('候选证书已失效，请重新预览')
     const release=await publishPlugin(path,draft.origin,draft.fingerprint)
+    const previous=servingIdentity('dsh')
+    if (inheritTrust===true && previous && current.origin===draft.origin &&
+      current.certificate?.fingerprint && current.certificate.fingerprint!==draft.fingerprint) {
+      const from=current.certificate.fingerprint
+      const expires=Math.min(Date.parse(previous.leaf.validTo),Date.now()+30*24*60*60_000)
+      const message=JSON.stringify(['vacp-dsh-pin-rotation-v1',draft.origin,from,draft.fingerprint,expires])
+      await writeAtomicJson(join(path,'dsh-rotation.json'),{
+        origin:draft.origin,from,to:draft.fingerprint,expires,certificate:previous.leaf.toString(),
+        signature:sign('sha256',Buffer.from(message),previous.key).toString('base64'),previous:active?.id,
+      } satisfies Rotation)
+    } else if (inheritTrust===true && active && current.origin===draft.origin && current.certificate?.fingerprint===draft.fingerprint) {
+      const existing=await readFile(join(generationDirectory(active.id),'dsh-rotation.json'),'utf8').catch(()=>null)
+      if (existing) await writeAtomicJson(join(path,'dsh-rotation.json'),JSON.parse(existing))
+      else await rm(join(path,'dsh-rotation.json'),{force:true})
+    } else {
+      await rm(join(path,'dsh-rotation.json'),{force:true})
+    }
     const mobile=sharesDshCertificate() ? leaf : servingIdentity('mobile')?.leaf
     if (draft.origin.startsWith('https:') || mobile) {
       const fingerprint=draft.origin.startsWith('http:') && mobile ? certificateInfo(mobile).fingerprint : ''

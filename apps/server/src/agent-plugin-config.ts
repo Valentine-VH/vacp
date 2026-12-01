@@ -31,7 +31,7 @@ function ids(input:unknown) {
 
 // Only versions installed and still approved in this workspace are eligible.
 const skillQuery = `
-  SELECT r.id,r.name,r.version,r.digest
+  SELECT r.id,r.name,r.version,r.digest,r.description
   FROM vacp_skill_installs i JOIN vacp_skill_releases r ON r.id=i.release_id
   WHERE i.workspace_id=$1 AND r.review_status='approved'
 `
@@ -59,9 +59,10 @@ export class AgentPluginProfilesController {
     if (!body || typeof body!=='object') throw new BadRequestException('配置格式无效')
     const input=body as Record<string,unknown>
     const skillIds=ids(input.skillIds),mcpIds=ids(input.mcpIds)
+    const resourcesOnly = input.routeId===undefined && input.rpm===undefined
     const routeId = input.routeId ?? null
     if (routeId!==null && (typeof routeId!=='string'||!uuid.test(routeId))) throw new BadRequestException('无效模型')
-    const rpm=input.rpm
+    const rpm=resourcesOnly ? 60 : input.rpm
     if (typeof rpm!=='number'||!Number.isSafeInteger(rpm)||rpm<1||rpm>600) throw new BadRequestException('每分钟请求数须在 1–600 之间')
     const {rows:[profile]}=await pool.query(`
       WITH saved AS (
@@ -75,8 +76,10 @@ export class AgentPluginProfilesController {
           ORDER BY r.id FOR SHARE OF r
         ) eligible_skills)
         AND cardinality($5::uuid[])=(SELECT count(*) FROM vacp_mcp_servers WHERE workspace_id=$1 AND enabled AND id=ANY($5))
-      ON CONFLICT(workspace_id,plugin) DO UPDATE SET route_id=excluded.route_id,skill_ids=excluded.skill_ids,
-        mcp_ids=excluded.mcp_ids,rpm=excluded.rpm
+      ON CONFLICT(workspace_id,plugin) DO UPDATE
+        SET route_id=CASE WHEN $8 THEN vacp_plugin_profiles.route_id ELSE excluded.route_id END,
+        skill_ids=excluded.skill_ids,mcp_ids=excluded.mcp_ids,
+        rpm=CASE WHEN $8 THEN vacp_plugin_profiles.rpm ELSE excluded.rpm END
       RETURNING workspace_id,plugin,route_id,skill_ids,mcp_ids,rpm
       ), invalidated AS (
         UPDATE vacp_gateway_keys k SET revoked_at=now()
@@ -85,7 +88,7 @@ export class AgentPluginProfilesController {
           AND (k.route_id IS DISTINCT FROM p.route_id OR k.rpm<>p.rpm)
       )
       SELECT plugin,route_id AS "routeId",skill_ids AS "skillIds",mcp_ids AS "mcpIds",rpm FROM saved
-    `,[workspace,plugin,routeId,skillIds,mcpIds,rpm,user.id])
+    `,[workspace,plugin,routeId,skillIds,mcpIds,rpm,user.id,resourcesOnly])
     if (!profile) throw new ConflictException('所选资源已停用、撤销或不属于当前工作空间')
     return profile
   }
@@ -118,6 +121,10 @@ export class AgentPluginConfigController {
       schemaVersion:1,workspaceId:session.workspaceId,plugin:session.plugin,
       model:session.accountId?null:modelOptions[0]??null,
       models:modelOptions,
+      defaults:{
+        skillIds:skills.rows.filter(({id})=>profile?.skill_ids?.includes(id)).map(({id})=>id),
+        mcpIds:mcps.rows.filter(({id})=>profile?.mcp_ids?.includes(id)).map(({id})=>id),
+      },
       skills:skills.rows.map(row=>({...row,path:'/api/v1/agent-plugin-auth/skills/'+row.id})),
       mcps:mcps.rows.map(({id,name,auth,endpoint})=>({
         id,name,auth,
@@ -139,7 +146,7 @@ export class AgentPluginConfigController {
       WHERE m.workspace_id=$1 AND m.id=$3 AND m.enabled AND m.auth<>'none'
         AND ($4::boolean OR EXISTS(SELECT 1 FROM vacp_plugin_profiles p
           WHERE p.workspace_id=m.workspace_id AND p.plugin=$2 AND m.id=ANY(p.mcp_ids)))
-    `,[session.workspaceId,session.plugin,id,Boolean(session.accountId)])
+    `,[session.workspaceId,session.plugin,id,Boolean(session.accountId && session.purpose!=='resources')])
     if (!target || !mcpProxyAllowed(target.endpoint)) throw new NotFoundException('MCP 服务未授权或代理来源未配置')
     const headers=new Headers({Accept:'application/json, text/event-stream'})
     const protocol=req.headers['mcp-protocol-version']
@@ -196,13 +203,13 @@ export class AgentPluginConfigController {
     const session=await requirePluginSession(req)
     if (!uuid.test(id)) throw new NotFoundException()
     const {rows:[skill]}=await pool.query(`
-      SELECT r.id,r.name,r.version,r.digest,r.content
+      SELECT r.id,r.name,r.version,r.digest,r.description,r.content
       FROM vacp_skill_installs i
       JOIN vacp_skill_releases r ON r.id=i.release_id
       WHERE i.workspace_id=$1 AND r.id=$3 AND r.review_status='approved'
         AND ($4::boolean OR EXISTS(SELECT 1 FROM vacp_plugin_profiles p
           WHERE p.workspace_id=i.workspace_id AND p.plugin=$2 AND r.id=ANY(p.skill_ids)))
-    `,[session.workspaceId,session.plugin,id,Boolean(session.accountId)])
+    `,[session.workspaceId,session.plugin,id,Boolean(session.accountId && session.purpose!=='resources')])
     if (!skill) throw new NotFoundException('未授权该技能版本')
     return skill
   }
@@ -211,6 +218,7 @@ export class AgentPluginConfigController {
   @Header('Cache-Control','no-store')
   async issue(@Req() req:PluginRequest,@Body() body?:{model?:unknown}) {
     const session=await requirePluginSession(req)
+    if (session.purpose==='resources') throw new NotFoundException('此会话用于 DSH 本地资源')
     const model=body?.model
     if (session.accountId && (typeof model!=='string'||!model||model.length>80)) throw new BadRequestException('请选择模型')
     const token='vacp_gw_'+randomBytes(32).toString('base64url')

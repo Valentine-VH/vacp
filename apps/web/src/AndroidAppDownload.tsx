@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Alert, Button, Card, Flex, Space, Spin, Tag, Typography } from 'antd'
 import { AndroidOutlined, DownloadOutlined } from '@ant-design/icons'
 
-type AndroidRelease = { filename:string; version:string; variant:'debug'|'release'; bytes:number; sha256:string }
+type AndroidRelease = { filename:string; version:string; variant:'debug'|'release'; bytes:number; sha256:string; versionCode?:number; notes?:string }
 
 export function AndroidAppDownload({workspaceId,api}:{
   workspaceId:string; api:<T>(path:string)=>Promise<T>
@@ -34,7 +34,9 @@ export function AndroidAppDownload({workspaceId,api}:{
       <Flex wrap align="center" justify="space-between" gap={16}>
         <Space orientation="vertical" size={4}>
           <Space wrap><Typography.Text strong>v{release.version}</Typography.Text>
+            {release.versionCode && <Typography.Text type="secondary">构建 {release.versionCode}</Typography.Text>}
             <Tag>{release.variant==='debug' ? '开发版' : '发布版'}</Tag></Space>
+          {release.notes && <Typography.Text style={{whiteSpace:'pre-wrap'}}>{release.notes}</Typography.Text>}
           <Space wrap size="middle">
             <Typography.Text type="secondary">Android 10 及以上 · {(release.bytes/1024/1024).toFixed(1)} MiB</Typography.Text>
             <Typography.Text type="secondary" copyable={{text:release.sha256,tooltips:['复制 SHA-256','已复制']}}>SHA-256</Typography.Text>

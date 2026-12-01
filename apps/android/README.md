@@ -59,6 +59,18 @@ Windows PowerShell 可在当前终端指定 `ANDROID_HOME`、`JAVA_HOME`，在�
 
 将构建完成的 APK 放在服务端的 `plugins/releases/`，或 `VACP_AGENT_PLUGIN_DIR` 指定的发布目录。从临时文件重命名为 `vacp-android-0.0.1-debug.apk`（开发包）或 `vacp-android-0.0.1.apk`（已签名的发布包）。工作空间成员从侧栏的「App」下载，手机浏览器也可从「更多 → 下载 Android App」进入。页面读取当前最高版本，同一版本优先展示发布包。
 
+### 启用 App 自动检查更新
+
+超管在「系统 → 系统 → 全局设置 · Android 更新」开启「启用 App 自动检查更新」。默认关闭。开启后，支持此功能的 App 启动时通过配对连接检查，同一服务每台设备至多每六小时检查一次。更新包可以在登录前下载。用户确认后，App 校验 SHA-256、包名、签名及版本，然后交给系统安装器。
+
+用与当前安装包相同的发布证书签名，每次发布传入递增的 Gradle 参数 `-PvacpVersionCode=2`。在可访问发布目录的环境中设置 `ANDROID_HOME`，再从仓库根目录运行：
+
+```sh
+pnpm publish:android --apk /path/to/signed.apk --notes "本次更新说明"
+```
+
+命令校验安装包、签名和构建号，生成 SHA-256 和更新清单，发布到 `VACP_AGENT_PLUGIN_DIR`。网页优先显示此发布。「更多 → App 更新」可看当前构建和上次结果，也可每分钟手动检查一次。关闭开关后，多进程部署最多需等待 30 秒停用更新接口。控制台的「App」网页下载可继续使用。
+
 ## 本地联调
 
 启动测试 API、PostgreSQL 和独立的 DSH 开发实例，在插件中登录并授权 DSH 工作区。模拟器可用 `adb reverse tcp:3320 tcp:3320` 将电脑的测试 API 映射到模拟器，在 APK 配对中填写 `http://127.0.0.1:3320` 和测试证书指纹。端口随测试实例调整。

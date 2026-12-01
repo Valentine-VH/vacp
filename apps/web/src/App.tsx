@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { Alert, Button, Card, Drawer, Empty, Form, Input, Layout, Menu, Modal, Select, Space, Spin, Table, Tag, Typography } from 'antd'
 import { AppstoreOutlined, MessageOutlined, RobotOutlined, TeamOutlined } from '@ant-design/icons'
 import { AppearanceSettings, PetCompanion, useMobileViewport } from '@vacp/mobile-ui'
@@ -6,11 +6,13 @@ import { Skills } from './Skills'
 import { McpServices } from './McpServices'
 import { ModelGateway } from './ModelGateway'
 import { AgentPluginLogins } from './AgentPluginLogins'
+import { DshResourceDefaults } from './DshResourceDefaults'
 import { PluginMarketplace } from './PluginMarketplace'
 import { AndroidAppDownload } from './AndroidAppDownload'
 import { AgentTeams } from './AgentTeams'
 import { SystemAdmin, platformRoleLabel, systemSections, type PlatformRole } from './SystemAdmin'
 import { CertificateLoginNotice, SystemCertificates } from './SystemCertificates'
+import { WorkbenchContext, webTransport, type Draft } from './mobile/transport'
 import { version } from '../../../package.json'
 
 const DshConversations = lazy(() => import('./DshConversations'))
@@ -68,6 +70,7 @@ async function api<T>(path: string, method = 'GET', body?: object): Promise<T> {
     method,
     headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(30_000),
   })
   if (!response.ok) {
     const detail = await response.json().catch(() => null)
@@ -80,6 +83,7 @@ async function api<T>(path: string, method = 'GET', body?: object): Promise<T> {
 export default function App() {
   const mobile = useMobileViewport()
   const [user, setUser] = useState<User>()
+  const workbench=useMemo(()=>({transport:webTransport,compact:false,drafts:new Map<string,Draft>()}),[user?.id])
   const [spaces, setSpaces] = useState<Workspace[]>([])
   const [selected, setSelected] = useState('')
   const [members, setMembers] = useState<Member[]>([])
@@ -389,14 +393,17 @@ export default function App() {
             <Card title="已登录设备" extra={<Button href="#authorize">客户端授权</Button>}>
               <AgentPluginLogins key={workspace.id} workspaceId={workspace.id} api={api} />
             </Card>
+            {can('members:manage') && <DshResourceDefaults key={workspace.id} workspaceId={workspace.id} api={api}/>}
           </>}
           {activeSection === 'chat' && <Suspense fallback={<Card><Spin aria-label="加载 Chat" /></Card>}>
-            <DshConversations api={api} />
+            <WorkbenchContext.Provider value={workbench}><DshConversations api={api} /></WorkbenchContext.Provider>
           </Suspense>}
           {workspace && activeSection === 'plugin-market' && <PluginMarketplace key={workspace.id} workspaceId={workspace.id} writable={can('members:manage')} api={api} />}
           {workspace && activeSection === 'apps' && <AndroidAppDownload key={workspace.id} workspaceId={workspace.id} api={api} />}
-          {workspace && activeSection === 'agent-teams' && <AgentTeams key={workspace.id} workspaceId={workspace.id}
-            userId={user.id} userEmail={user.email} writable={workspace.role!=='viewer'} canManage={can('members:manage')} api={api} />}
+          {workspace && activeSection === 'agent-teams' && <WorkbenchContext.Provider value={workbench}>
+            <AgentTeams key={workspace.id} workspaceId={workspace.id}
+              userId={user.id} userEmail={user.email} writable={workspace.role!=='viewer'} canManage={can('members:manage')} api={api} />
+          </WorkbenchContext.Provider>}
           {workspace && activeSection === 'mcp' && <McpServices key={workspace.id} workspaceId={workspace.id} writable={can('members:manage')} api={api} />}
           {workspace && activeSection === 'models' && (can('members:manage')
             ? <ModelGateway key={workspace.id} workspaceId={workspace.id} api={api} />

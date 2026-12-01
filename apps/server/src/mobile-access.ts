@@ -26,6 +26,7 @@ export function mobileRoute(method: string, url: string): string | undefined {
   if (relative.includes('#') || /\\|(?:^|\/)\.{1,2}(?:\/|$)|%(?:00|2e|2f|5c|25)/i.test(path)) return
   if (['auth/login','auth/refresh','auth/logout'].includes(relative) && method === 'POST') return url
   if (relative === 'auth/devices' && method === 'GET') return url
+  if (method === 'GET' && (relative === 'updates/android' || /^updates\/android\/vacp-android-\d{1,6}\.\d{1,6}\.\d{1,6}(?:-b[1-9]\d{0,9})?\.apk$/.test(relative))) return url
   if (/^auth\/devices\/[0-9a-f-]{36}$/i.test(relative) && method === 'DELETE') return url
   if (!path.startsWith('app/') || !routes[method]?.test(path.slice(4))) return
   if (query !== undefined && !(method === 'GET' && path.endsWith('/catalogue') && /^group=[^&?#]{1,768}$/.test(query) && relative.indexOf('?')===relative.lastIndexOf('?'))) return

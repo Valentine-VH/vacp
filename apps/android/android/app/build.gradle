@@ -1,5 +1,7 @@
 apply plugin: 'com.android.application'
 
+def vacpBuildNumber = providers.gradleProperty('vacpVersionCode').orElse('1').get().toInteger()
+
 android {
     namespace = "space.vacp.mobile"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -7,7 +9,7 @@ android {
         applicationId "space.vacp.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
+        versionCode = vacpBuildNumber
         versionName "0.0.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {

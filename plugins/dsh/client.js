@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@vacp/plugin-dsh',
+  id: '@vacp/dsh-vacp',
   factory(require) {
     const { createElement: h, Fragment, useEffect, useState } = require('react')
     const { Button, Input, IconLinkOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
@@ -53,6 +53,42 @@ window.__ModuleLoader__.load({
       anchor.remove()
       setTimeout(() => URL.revokeObjectURL(objectUrl), 30000)
       return { status: 'requested' }
+    }
+
+    function LocalWorkspaceResources({workspaces}) {
+      const url='/api/vacp-plugin/local-resources'
+      const [status,setStatus]=useState()
+      const [workspace,setWorkspace]=useState('')
+      const [error,setError]=useState('')
+      const [busy,setBusy]=useState(false)
+      useEffect(()=>{
+        const controller=new AbortController()
+        void request('GET',undefined,controller.signal,url).then(value=>{
+          if (!controller.signal.aborted) {setStatus(value);setWorkspace(value.workspace??'')}
+        }).catch(cause=>{if (!controller.signal.aborted) setError(cause.message)})
+        return ()=>controller.abort()
+      },[])
+      async function apply() {
+        setBusy(true)
+        setError('')
+        try { setStatus(await request('PUT',{workspace:workspace||null},undefined,url)) }
+        catch (cause) { setError(cause.message) }
+        finally { setBusy(false) }
+      }
+      return h('section',{className:'vacp-resource-list','aria-label':'本地接入'},
+        h('h2',null,'本地接入'),
+        h('p',{className:'vacp-muted'},'一个 DSH Profile 使用一个 VACP 工作空间的默认资源。分开使用多个工作空间时，请使用独立 Profile。'),
+        h('label',{className:'vacp-field'},'工作空间',
+          h('select',{value:workspace,disabled:busy,onChange:event=>setWorkspace(event.target.value)},
+            h('option',{value:''},'停用本地资源'),
+            ...workspaces.map(item=>h('option',{key:item.id,value:item.id},item.name)))),
+        h(Button,{disabled:busy,onClick:apply},'应用到此 DSH Profile'),
+        (error||status?.error) && h('p',{role:'alert',className:'vacp-notice'},error||status.error),
+        status && h('div',{role:'status'},
+          h('p',null,status.workspace ? '已选择工作空间 · '+(workspaces.find(w=>w.id===status.workspace)?.name??status.workspace) : '本地资源已停用'),
+          ...status.skills.map(skill=>h('p',{key:skill.id},'Skill · '+skill.name+' · '+skill.version)),
+          ...status.mcps.map(mcp=>h('p',{key:mcp.id},'MCP · '+mcp.name+' · '+
+            ({ready:'已挂载',connecting:'连接中',unavailable:'连接失败'}[mcp.status]??'')))))
     }
 
     function skillRepositoryStatus(item) {
@@ -525,13 +561,14 @@ window.__ModuleLoader__.load({
             field('证书 SHA-256 指纹',{name:'fingerprint',placeholder:'填写管理员提供的新指纹',autoComplete:'off'}),
             h(Button,{type:'submit',variant:'outline'},'更新证书指纹'))),
           h('nav', { className: 'vacp-resources-nav', 'aria-label': 'VACP 资源' },
-            [['models', '模型'], ['skills', '技能仓库'], ['mcps', 'MCP 仓库'], ['plugins', '插件仓库'],
+            [['models', '模型'], ['skills', '技能仓库'], ['mcps', 'MCP 仓库'], ['local', '本地接入'], ['plugins', '插件仓库'],
               ['update', updateAvailable ? '版本更新 · 有新版' : '版本更新'],
               ...(state.remoteConversations ? [['conversations', 'Chat 授权']] : [])].map(([id, label]) =>
               h(Button, { key: id, variant: section === id ? 'outline' : 'ghost',
                 'aria-pressed': section === id, onClick: () => setSection(id) }, label))),
           section === 'models' ? h(WorkspaceModels, { workspaces: state.workspaces, navigation,
             syncing: busy, refresh: () => load(), updated: setState })
+            : section === 'local' ? h(LocalWorkspaceResources,{workspaces:state.workspaces})
             : section === 'conversations' ? h(ConversationSharing, { workspaces: state.workspaces, instanceId: state.instanceId })
               : section !== 'update' && h(WorkspaceResources, { workspaces: state.workspaces, kind: section }),
           h('div', { hidden: section !== 'update' },
@@ -603,7 +640,7 @@ window.__ModuleLoader__.load({
     }
     function installAccountStyle() {
       const style = document.createElement('style')
-      style.dataset.pluginCss = '@vacp/plugin-dsh/vacp-account.css'
+      style.dataset.pluginCss = '@vacp/dsh-vacp/vacp-account.css'
       style.textContent = `
         .vacp-page {
           color: var(--dsw-alias-label-primary);

@@ -6,6 +6,7 @@ import { loadConnections, parsePairing, storeConnections, validateConnection, ty
 import { LocalWorkbenchPreview, localWorkbenchUrl } from './LocalWorkbenchPreview'
 import { MobileWorkbench } from '@vacp/web/mobile-workbench'
 import { openService } from './workbenchTransport'
+import { useAndroidUpdate } from './AndroidUpdatePrompt'
 import './style.css'
 import '@vacp/mobile-ui/style.css'
 
@@ -23,7 +24,9 @@ const errors: Record<string, string> = {
 const emptyConnection: Connection = { name: '', origin: '', fingerprint: '' }
 
 function Connected({service,back}:{service:Connection;back:()=>void}) {
+  const { mode } = useAppearance()
   const [client,setClient]=useState<Awaited<ReturnType<typeof openService>>>()
+  const update=useAndroidUpdate({client,origin:service.origin,mode})
   const [error,setError]=useState('')
   useEffect(()=>{
     let active=true
@@ -31,7 +34,10 @@ function Connected({service,back}:{service:Connection;back:()=>void}) {
     void opening.then(value=>{if(active)setClient(value);else void value.close()}).catch(e=>{if(active)setError(e.message)})
     return ()=>{active=false;void opening.then(value=>value.close()).catch(()=>{})}
   },[service])
-  return client ? <MobileWorkbench transport={client.transport} service={service.name} manage={back}/> :
+  return client ? <>
+    <MobileWorkbench transport={client.transport} service={service.name} manage={back} updateSettings={update.settings}/>
+    {update.prompt}
+  </> :
     <main className="native-shell"><p role="status">{error||'正在打开服务…'}</p><button onClick={back}>管理服务连接</button></main>
 }
 

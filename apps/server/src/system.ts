@@ -2,6 +2,7 @@ import { Body, ConflictException, Controller, ForbiddenException, Get, Header, N
 import { pool } from './database.js'
 import { actor, field, uuid } from './identity.js'
 import { readFileRelaySettings, updateFileRelaySettings } from './file-relay-settings.js'
+import { androidUpdateSettings, saveAndroidUpdateSettings } from './android-update-settings.js'
 import type { WorkspaceRequest } from './workspace-access.js'
 import { activateCertificate, pairingStatus, previewCertificate } from './system-certificates.js'
 
@@ -13,6 +14,19 @@ async function admin(req: WorkspaceRequest) {
 
 @Controller('api/v1/system')
 export class SystemController {
+  @Get('settings/android-updates')
+  @Header('Cache-Control','private, no-store')
+  async androidUpdates(@Req() req:WorkspaceRequest) {
+    await admin(req)
+    return androidUpdateSettings()
+  }
+
+  @Put('settings/android-updates')
+  async setAndroidUpdates(@Req() req:WorkspaceRequest,@Body() body:unknown) {
+    const user = await admin(req)
+    return saveAndroidUpdateSettings(body,user.id)
+  }
+
   @Get('certificates')
   @Header('Cache-Control','private, no-store')
   async certificate(@Req() req:WorkspaceRequest) {

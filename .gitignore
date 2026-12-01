@@ -5,6 +5,8 @@ node_modules/
 /plugins/releases/.pack-*/
 /.vacp-deploy/
 /plugins/releases/vacp-android-*.apk
+/plugins/releases/android-update.json
+/plugins/releases/.android-publish-*/
 /.skill-scanner-exchange/
 /.mcp-key
 /.gateway-key

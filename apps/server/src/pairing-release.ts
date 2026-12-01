@@ -40,7 +40,8 @@ export async function publishPlugin(directory:string,origin:string,fingerprint:s
     if (process.platform==='win32') await execute('cmd.exe',['/d','/c','npm.cmd',...args],options)
     else await execute('npm',args,options)
     const filename='vacp-plugin-dsh-'+manifest.version+'.tgz'
-    const archive=join(temporary,filename)
+    // Keep the public download URL stable across npm package renames.
+    const archive=join(temporary,manifest.name.slice(1).replace('/','-')+'-'+manifest.version+'.tgz')
     const sha256=createHash('sha256').update(await readFile(archive)).digest('hex')
     await writeAtomicJson(join(directory,filename+'.'+sha256+'.pairing.json'),{origin,fingerprint,sha256})
     await rename(archive,join(directory,filename))

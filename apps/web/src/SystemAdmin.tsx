@@ -31,6 +31,8 @@ export function SystemAdmin({ section, api, userId, onSelfChanged }: {
   const [menus,setMenus] = useState<Menu[]>([])
   const [status,setStatus] = useState<Status>()
   const [fileRelay,setFileRelay] = useState<FileRelay>()
+  const [androidUpdates,setAndroidUpdates] = useState<boolean>()
+  const [savingUpdates,setSavingUpdates] = useState(false)
   const [saving,setSaving] = useState(false)
   const [saved,setSaved] = useState(false)
   const [fileForm] = Form.useForm<FileRelay>()
@@ -50,12 +52,14 @@ export function SystemAdmin({ section, api, userId, onSelfChanged }: {
         case 'system-roles': { const rows = await api<Role[]>('system/roles'); if (active) setRoles(rows); break }
         case 'system-menus': { const rows = await api<Menu[]>('system/menus'); if (active) setMenus(rows); break }
         case 'system-status': {
-          const [row, settings] = await Promise.all([
+          const [row, settings, updates] = await Promise.all([
             api<Status>('system/status'), api<FileRelay>('system/settings/file-relay'),
+            api<{enabled:boolean}>('system/settings/android-updates'),
           ])
           if (active) {
             setStatus(row)
             setFileRelay(settings)
+            setAndroidUpdates(updates.enabled)
             fileForm.setFieldsValue(settings)
           }
           break
@@ -81,6 +85,17 @@ export function SystemAdmin({ section, api, userId, onSelfChanged }: {
     } finally { setSaving(false) }
   }
 
+  async function changeAndroidUpdates(enabled:boolean) {
+    setSavingUpdates(true)
+    setError('')
+    try {
+      const settings = await api<{enabled:boolean}>('system/settings/android-updates','PUT',{enabled})
+      setAndroidUpdates(settings.enabled)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'App 更新设置保存失败')
+    } finally { setSavingUpdates(false) }
+  }
+
   async function changeRole(user: User, role: PlatformRole) {
     setBusy(true)
     setError('')
@@ -95,7 +110,7 @@ export function SystemAdmin({ section, api, userId, onSelfChanged }: {
   }
 
   return <Card title={systemSections.find(item => item.key===section)?.label}
-    extra={<Button disabled={busy || saving} onClick={() => setRevision(value => value+1)}>刷新</Button>}>
+    extra={<Button disabled={busy || saving || savingUpdates} onClick={() => setRevision(value => value+1)}>刷新</Button>}>
     {error && <Alert type="error" title={error} showIcon style={{marginBottom:12}} />}
     {section==='system-workspaces' && <Table<Workspace> rowKey="id" size="small" scroll={{x:500}} loading={busy} dataSource={spaces} columns={[
       {title:'工作空间',dataIndex:'name'},
@@ -131,6 +146,15 @@ export function SystemAdmin({ section, api, userId, onSelfChanged }: {
       <Divider />
       <Button href="#system-certificates">管理 DSH 配对证书</Button>
       <Divider />
+      <Card size="small" title="全局设置 · Android 更新" style={{marginBottom:16}}>
+        <Space>
+          <Switch aria-label="启用 App 自动检查更新" checked={androidUpdates ?? false}
+            disabled={busy || androidUpdates === undefined} loading={savingUpdates}
+            onChange={value => void changeAndroidUpdates(value)} />
+          启用 App 自动检查更新
+        </Space>
+        <p>默认关闭。开启后，已配对的 App 每六小时最多检查一次，可在登录前获取正式签名的更新包。</p>
+      </Card>
       <Card size="small" title="全局设置 · DSH 附件中转">
         {saved && <Alert type="success" title="设置已保存" showIcon style={{marginBottom:12}} />}
         <Form form={fileForm} layout="vertical" disabled={busy || saving || !fileRelay}

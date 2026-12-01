@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { createHash, randomBytes, X509Certificate } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
+import { createServer as createHttpServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { connect } from 'node:tls'
@@ -18,7 +19,7 @@ const digest=data=>createHash('sha256').update(data).digest('hex')
 const apiEntry=fileURLToPath(new URL('../dist/main.js',import.meta.url))
 const openssl=process.env.VACP_OPENSSL_BIN || 'openssl'
 
-test('administrator bootstraps, previews and rotates the live pairing certificate', {
+test('isolated API validates certificate rotation, Android releases and Team message retries', {
   skip:!process.env.VACP_TEST_DATABASE_URL, timeout:90000,
 }, async t=>{
   const db=new pg.Client({connectionString:process.env.VACP_TEST_DATABASE_URL})
@@ -33,11 +34,34 @@ test('administrator bootstraps, previews and rotates the live pairing certificat
   const port=probe.address().port
   await new Promise(resolve=>probe.close(resolve))
   const origin='http://127.0.0.1:'+port
+  const mcp=createHttpServer(async (req,res)=>{
+    if (req.headers.authorization!=='Bearer fixture-secret') {res.writeHead(401).end();return}
+    if (req.method==='DELETE') {res.writeHead(204).end();return}
+    let body=''
+    for await (const chunk of req) body+=chunk
+    const message=JSON.parse(body)
+    if (message.method==='notifications/initialized') {res.writeHead(202).end();return}
+    if (message.method!=='initialize' && req.headers['mcp-session-id']!=='test-mcp-session') {res.writeHead(400).end();return}
+    const result=message.method==='initialize'
+      ? {protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'Fixture',version:'1'}}
+      : message.method==='tools/list' ? {tools:[{name:'echo',inputSchema:{type:'object'}}]}
+        : {content:[{type:'text',text:message.params.arguments.text}]}
+    const payload=JSON.stringify({jsonrpc:'2.0',id:message.id,result})
+    if (message.method==='tools/call') {
+      res.writeHead(200,{'Content-Type':'text/event-stream'}).end('data: '+payload+'\n\n')
+    } else res.writeHead(200,{'Content-Type':'application/json','Mcp-Session-Id':'test-mcp-session'}).end(payload)
+  })
+  mcp.listen(0,'127.0.0.1');await once(mcp,'listening')
+  const mcpOrigin='http://127.0.0.1:'+mcp.address().port
+  t.after(()=>new Promise(resolve=>mcp.close(resolve)))
   const state=join(root,'state'), base=origin+'/api/v1/'
   const env={...process.env,NODE_ENV:'test',DATABASE_URL:dbUrl.href,VACP_PUBLIC_ORIGIN:origin,WEB_ORIGIN:origin,
     VACP_DEPLOY_DIR:state,VACP_AGENT_PLUGIN_DIR:join(root,'releases'),VACP_SCAN_EXCHANGE:join(root,'scan'),
     VACP_SERVER_PORT:String(port),VACP_DSH_TLS_CERT:join(root,'cert.pem'),VACP_DSH_TLS_KEY:join(root,'key.pem')}
   for (const key of ['VACP_MOBILE_TLS_CERT','VACP_MOBILE_TLS_KEY','VACP_DSH_TLS_FORWARD_PORT','VACP_BOOTSTRAP_TOKEN_SHA256']) delete env[key]
+  env.VACP_MOBILE_HTTPS_ORIGIN = origin.replace('http:','https:')
+  env.VACP_MCP_ALLOWED_ORIGINS=mcpOrigin
+  env.VACP_MCP_ENCRYPTION_KEY=randomBytes(32).toString('hex')
   let child
   async function stop() {
     if (child && child.exitCode===null && child.signalCode===null) {
@@ -63,8 +87,10 @@ test('administrator bootstraps, previews and rotates the live pairing certificat
   const call=(route,method='GET',cookie,body)=>fetch(base+route,{method,
     headers:{origin,'content-type':'application/json',...(cookie?{cookie}:{})},
     body:body===undefined ? undefined : JSON.stringify(body)})
+  const passwords=new Map()
   async function account(email) {
     const creds={email,password:randomBytes(16).toString('hex')}
+    passwords.set(email,creds.password)
     assert.equal((await call('auth/register','POST',undefined,creds)).status,201)
     const login=await call('auth/login','POST',undefined,creds)
     assert.equal(login.status,200)
@@ -72,6 +98,27 @@ test('administrator bootstraps, previews and rotates the live pairing certificat
   }
   await boot()
   const owner=await account('admin@example.test'), member=await account('member@example.test')
+  const updateSettings='system/settings/android-updates'
+  const updatePath='mobile/updates/android'
+  const mobileUpdate=(suffix='')=>fetch(base+updatePath+suffix,{headers:{'x-forwarded-proto':'https'}})
+  const apk='vacp-android-0.0.1.apk'
+  const bytes=Buffer.from('isolated APK fixture')
+  const update={version:'0.0.1',versionCode:2,sha256:digest(bytes),notes:'更新说明'}
+  await mkdir(env.VACP_AGENT_PLUGIN_DIR,{recursive:true})
+  await writeFile(join(env.VACP_AGENT_PLUGIN_DIR,apk),bytes)
+  await writeFile(join(env.VACP_AGENT_PLUGIN_DIR,'android-update.json'),JSON.stringify(update))
+  assert.deepEqual(await (await call(updateSettings,'GET',owner)).json(),{enabled:false})
+  assert.equal((await call(updateSettings,'PUT',member,{enabled:true})).status,403)
+  assert.equal((await call(updateSettings,'PUT',owner,{enabled:'true'})).status,400)
+  assert.deepEqual(await (await mobileUpdate()).json(),{enabled:false,release:null})
+  assert.equal((await mobileUpdate('/'+apk)).status,404)
+  assert.equal((await call(updateSettings,'PUT',owner,{enabled:true})).status,200)
+  assert.equal((await fetch(base+updatePath)).status,404)
+  assert.deepEqual(await (await mobileUpdate()).json(),{enabled:true,release:{...update,filename:apk}})
+  assert.deepEqual(Buffer.from(await (await mobileUpdate('/'+apk)).arrayBuffer()),bytes)
+  assert.equal((await mobileUpdate('/vacp-android-0.0.2.apk')).status,404)
+  assert.equal((await call(updateSettings,'PUT',owner,{enabled:false})).status,200)
+  assert.deepEqual(await (await mobileUpdate()).json(),{enabled:false,release:null})
   const statusPath='system/certificates'
   const read=async()=>(await call(statusPath,'GET',owner)).json()
   const preview=async revision=>{
@@ -81,7 +128,7 @@ test('administrator bootstraps, previews and rotates the live pairing certificat
     assert.doesNotMatch(JSON.stringify(out),/PRIVATE KEY/)
     return out
   }
-  const enable=(draft,actor=owner)=>call(statusPath+'/active','PUT',actor,{id:draft.id})
+  const enable=(draft,actor=owner,inheritTrust=false)=>call(statusPath+'/active','PUT',actor,{id:draft.id,inheritTrust})
   assert.equal((await read()).state,'missing')
   assert.equal((await call(statusPath)).status,401)
   for (const [path,method] of [[statusPath,'GET'],[statusPath+'/preview','POST'],[statusPath+'/active','PUT']]) {
@@ -103,6 +150,20 @@ test('administrator bootstraps, previews and rotates the live pairing certificat
   assert.equal(expired.state,'expired')
   const room=await (await call('workspaces','POST',owner,{name:'certificate test'})).json()
   const market='workspaces/'+room.id+'/agent-plugins'
+  const workspace='workspaces/'+room.id
+  const node=await (await call(workspace+'/mock-nodes','POST',owner,{name:'Retry fixture'})).json()
+  const createdTeam=await call(workspace+'/agent-teams/rooms','POST',owner,{kind:'direct',userIds:[],agentIds:[node.id]})
+  assert.equal(createdTeam.status,201,await createdTeam.clone().text())
+  const team=await createdTeam.json()
+  const messages=workspace+'/agent-teams/rooms/'+team.id+'/messages'
+  const payload={content:'One execution after retry',clientMessageId:randomUUID()}
+  const retried=await Promise.all([call(messages,'POST',owner,payload),call(messages,'POST',owner,payload)])
+  assert.deepEqual(retried.map(result=>result.status),[201,201])
+  const delivered=await Promise.all(retried.map(result=>result.json()))
+  assert.deepEqual(delivered[0],delivered[1])
+  assert.ok(delivered[0].taskId)
+  assert.equal((await (await call(messages,'GET',owner)).json()).length,1)
+  assert.equal((await call(messages,'POST',owner,{...payload,content:'Different content'})).status,409)
   assert.equal((await call(market+'/dsh/versions/0.0.1/install-link','POST',owner,{})).status,503)
   const expiredDraft=await preview(expired.revision)
   const meta=join(state,'drafts',expiredDraft.id,'draft.json')
@@ -134,14 +195,71 @@ test('administrator bootstraps, previews and rotates the live pairing certificat
   assert.equal((await read()).revision,active.revision)
   await verifyPin(active.certificate.fingerprint)
   await rm(blocked,{recursive:true})
-  assert.equal((await enable(replacement)).status,200)
+  assert.equal((await enable(replacement,owner,true)).status,200)
   const pin=replacement.certificate.fingerprint
   assert.notEqual(pin,active.certificate.fingerprint)
+  const skillId=randomUUID(), releaseId=randomUUID(), content='Test approved Skill'
+  await db.query(`INSERT INTO ${schema}.vacp_skills(id,workspace_id,name,description,content) VALUES ($1,$2,'Fixture','test skill',$3)`, [skillId,room.id,content])
+  await db.query(`INSERT INTO ${schema}.vacp_skill_releases(id,skill_id,version,name,description,content,review_status,digest)
+    VALUES ($1,$2,'1.0.0','Fixture','test skill',$3,'approved',$4)`,[releaseId,skillId,content,digest(content)])
+  await db.query(`INSERT INTO ${schema}.vacp_skill_installs(workspace_id,release_id) VALUES ($1,$2)`,[room.id,releaseId])
+  const addedMcp=await call(workspace+'/mcp','POST',owner,{name:'Fixture MCP',endpoint:mcpOrigin+'/mcp',auth:'bearer',secret:'fixture-secret',enabled:true})
+  assert.equal(addedMcp.status,201,await addedMcp.clone().text())
+  const {id:mcpId}=await addedMcp.json()
+  const profiles=workspace+'/agent-plugin-profiles/dsh'
+  const saveDefaults=(cookie,skillIds,mcpIds)=>call(profiles,'PUT',cookie,{skillIds,mcpIds})
+  assert.equal((await saveDefaults(member,[releaseId],[mcpId])).status,404)
+  assert.equal((await saveDefaults(owner,[releaseId],[mcpId])).status,200)
+  const cli=fileURLToPath(new URL('../../../plugins/dsh/resources-cli.js',import.meta.url))
+  const cliEnv={...env,VACP_URL:origin,VACP_FINGERPRINT:pin,VACP_DSH_EMAIL:'admin@example.test'}
+  delete cliEnv.VACP_DSH_WORKSPACE_TOKEN
+  const windows=process.platform==='win32'
+  const headless=join(root,'fake-headless.mjs')
+  await writeFile(headless,`if (process.argv.slice(2).join(' ')!=='--profile headless') process.exit(1);
+    for await (const chunk of process.stdin) process.stdout.write(chunk)`)
+  await writeFile(join(root,windows?'dsh.cmd':'dsh'),
+    windows ? '@echo off\r\n"%VACP_DSH_TEST_NODE%" "%VACP_DSH_TEST_CHILD%" %*\r\n'
+      : '#!/bin/sh\nexec "$VACP_DSH_TEST_NODE" "$VACP_DSH_TEST_CHILD" "$@"\n',{mode:0o700})
+  Object.assign(cliEnv,{PATH:root+delimiter+env.PATH,VACP_DSH_TEST_NODE:process.execPath,VACP_DSH_TEST_CHILD:headless})
+  async function runCli(...args) {
+    const command=spawn(process.execPath,[cli,room.id,...args],{env:cliEnv,windowsHide:true,stdio:'pipe'})
+    const stdout=[],stderr=[]
+    command.stdout.on('data',chunk=>stdout.push(chunk))
+    command.stderr.on('data',chunk=>stderr.push(chunk))
+    command.stdin.end(passwords.get('admin@example.test')+'\n')
+    const [status]=await once(command,'close')
+    return {status,stdout:Buffer.concat(stdout).toString(),stderr:Buffer.concat(stderr).toString()}
+  }
+  const listing=await runCli('resources')
+  assert.equal(listing.status,0,listing.stderr)
+  assert.deepEqual(JSON.parse(listing.stdout).skills.map(skill=>skill.id),[releaseId])
+  assert.equal((await runCli('skill',releaseId)).stdout.trim(),content)
+  const headlessRun=await runCli('skill-run',releaseId,'Fixture task')
+  assert.equal(headlessRun.status,0,headlessRun.stderr)
+  assert.match(headlessRun.stdout,/Fixture task/)
+  assert.match(headlessRun.stdout,/Test approved Skill/)
+  const mcpTools=await runCli('mcp-list',mcpId)
+  assert.equal(mcpTools.status,0,mcpTools.stderr)
+  assert.equal(JSON.parse(mcpTools.stdout).tools[0].name,'echo')
+  const echoed=await runCli('mcp-call',mcpId,'echo','{"text":"CLI exercised the authenticated MCP"}')
+  assert.equal(echoed.status,0,echoed.stderr)
+  assert.equal(JSON.parse(echoed.stdout).content[0].text,'CLI exercised the authenticated MCP')
+  assert.equal((await saveDefaults(owner,[],[])).status,200)
+  assert.equal((await runCli('skill',releaseId)).status,1)
+  const {discoverRotatedPin}=await import('../../../plugins/dsh/encrypted-transport.js')
+  assert.equal(await discoverRotatedPin(origin,active.certificate.fingerprint),pin)
+  assert.equal(await discoverRotatedPin(origin,'0'.repeat(64)),undefined)
+  const rotationPath=join(state,'generations',replacement.id,'dsh-rotation.json')
+  const originalProof=await readFile(rotationPath,'utf8')
+  await writeFile(rotationPath,JSON.stringify({...JSON.parse(originalProof),to:'1'.repeat(64)}))
+  assert.equal(await discoverRotatedPin(origin,active.certificate.fingerprint),undefined,'a modified destination pin fails signature verification')
+  await writeFile(rotationPath,originalProof)
   await assert.rejects(verifyPin(active.certificate.fingerprint))
   await verifyPin(pin)
   assert.equal(digest(new X509Certificate(await (await pem()).text()).raw),pin)
   const mobile=await (await call(market+'/apps/android','GET',owner)).json()
   assert.equal(mobile.pairing.fingerprint,pin)
+  assert.equal(mobile.release.filename,apk,'the workspace download remains available with automatic updates disabled')
   const ws=new WebSocket(origin.replace('http:','ws:')+'/api/v1/mobile/secure')
   await once(ws,'open')
   const socket=connect({socket:createWebSocketStream(ws),minVersion:'TLSv1.3',rejectUnauthorized:false})
@@ -155,6 +273,7 @@ test('administrator bootstraps, previews and rotates the live pairing certificat
   assert.deepEqual(manifest.vacpDeployment,{origin,fingerprint:pin})
   await stop();await boot()
   assert.equal((await read()).revision,replacement.id)
+  assert.equal(await discoverRotatedPin(origin,active.certificate.fingerprint),pin)
   await verifyPin(pin)
   assert.equal((await readFile(env.VACP_DSH_TLS_CERT,'utf8')).includes('CERTIFICATE'),true)
   assert.equal(digest(new X509Certificate(await readFile(env.VACP_DSH_TLS_CERT)).raw),expired.certificate.fingerprint)

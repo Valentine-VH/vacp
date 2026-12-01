@@ -110,8 +110,9 @@ export class AgentPluginSessionsController {
   }
 }
 
-export type PluginRequest = { headers:{ authorization?:string } }
-export type PluginSession = { id:string; workspaceId:string; userId:string; plugin:'dsh'|'opencode'; expiresAt:Date; accountId:string|null }
+export type PluginRequest = { headers:{ authorization?:string; 'x-vacp-session-purpose'?:string } }
+export type PluginSession = { id:string; workspaceId:string; userId:string; plugin:'dsh'|'opencode'; expiresAt:Date; accountId:string|null;
+  purpose:'default'|'resources' }
 
 export async function requirePluginSession(req: PluginRequest): Promise<PluginSession> {
   const value = /^Bearer (vacp_plugin_[\w-]{43})$/.exec(req.headers.authorization ?? '')?.[1]
@@ -120,7 +121,7 @@ export async function requirePluginSession(req: PluginRequest): Promise<PluginSe
     UPDATE vacp_plugin_sessions s SET last_seen=now() FROM vacp_members m
     WHERE s.token_hash=$1 AND s.expires_at>now() AND s.revoked_at IS NULL
       AND m.workspace_id=s.workspace_id AND m.user_id=s.user_id AND m.role<>'viewer'
-    RETURNING s.id,s.workspace_id AS "workspaceId",s.user_id AS "userId",s.plugin,s.expires_at AS "expiresAt",s.account_id AS "accountId"
+    RETURNING s.id,s.workspace_id AS "workspaceId",s.user_id AS "userId",s.plugin,s.expires_at AS "expiresAt",s.account_id AS "accountId",s.purpose
   `,[digest(value)])
   if (!session) throw new UnauthorizedException()
   return session
@@ -257,6 +258,7 @@ export class AgentPluginAccountController {
   @Header('Cache-Control','no-store')
   async connect(@Req() req:PluginRequest,@Param('id') workspace:string) {
     const hash=accountHash(req)
+    const wantsResources=req.headers['x-vacp-session-purpose']==='resources'
     if (!uuid.test(workspace)) throw new NotFoundException()
     const accessToken=token('vacp_plugin_')
     const db=await pool.connect()
@@ -266,6 +268,7 @@ export class AgentPluginAccountController {
         SELECT * FROM vacp_plugin_accounts WHERE token_hash=$1 AND expires_at>now() FOR UPDATE
       `,[hash])
       if (!account) throw new UnauthorizedException()
+      const purpose=wantsResources && account.plugin==='dsh' ? 'resources' : 'default'
       const member=await db.query(`
         SELECT 1 FROM vacp_members WHERE workspace_id=$1 AND user_id=$2 AND role<>'viewer' FOR SHARE
       `,[workspace,account.user_id])
@@ -275,17 +278,17 @@ export class AgentPluginAccountController {
       `,[account.id,workspace])
       if (blocked.rowCount) throw new ForbiddenException('该设备的工作空间访问已撤销，请重新登录')
       const {rows:[previous]}=await db.query(`
-        SELECT id,revoked_at FROM vacp_plugin_sessions WHERE account_id=$1 AND workspace_id=$2
+        SELECT id,revoked_at FROM vacp_plugin_sessions WHERE account_id=$1 AND workspace_id=$2 AND purpose=$3
         ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE
-      `,[account.id,workspace])
+      `,[account.id,workspace,purpose])
       if (previous?.revoked_at) throw new ForbiddenException('该设备的工作空间访问已撤销，请重新登录')
       if (previous) await db.query('UPDATE vacp_plugin_sessions SET revoked_at=now() WHERE id=$1',[previous.id])
       const {rows:[session]}=await db.query(`
-        INSERT INTO vacp_plugin_sessions(id,workspace_id,user_id,plugin,device,plugin_version,token_hash,account_id,expires_at)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+        INSERT INTO vacp_plugin_sessions(id,workspace_id,user_id,plugin,device,plugin_version,token_hash,account_id,expires_at,purpose)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
         RETURNING id,workspace_id AS "workspaceId",plugin,expires_at AS "expiresAt"
       `,[randomUUID(),workspace,account.user_id,account.plugin,account.device,account.plugin_version,
-        digest(accessToken),account.id,account.expires_at])
+        digest(accessToken),account.id,account.expires_at,purpose])
       await db.query('UPDATE vacp_plugin_accounts SET last_seen=now() WHERE id=$1',[account.id])
       await db.query('COMMIT')
       return {...session,accessToken}

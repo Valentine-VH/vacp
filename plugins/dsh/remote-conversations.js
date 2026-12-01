@@ -22,6 +22,13 @@ function streamText(records) {
     : record.type === 'chunk' && record.chunk?.type === 'text-delta' ? record.chunk.text : '').join('')
 }
 
+function turnOutcome(event) {
+  const reason=event.data?.reason
+  const code=reason?.code ?? reason?.error?.code
+  if (['upstream_error','model_not_found','model_gateway_unavailable'].includes(code)) return {result:code}
+  return {result:typeof reason?.kind==='string' ? reason.kind.slice(0,40) : 'unknown'}
+}
+
 function firstText(event) {
   const source = event.data?.message ?? event.data
   if (!source) return ''
@@ -74,7 +81,7 @@ async function sessionFiles(fileUploads,sessionId,files,signal,valid) {
   return content
 }
 
-function connect(controller, fileUploads, account, id, shares, isAvailable, instance, teamDirectory, canCreate, createSession, listGroups, prepareSessionModel, getPermissions) {
+function connect(controller, fileUploads, account, id, shares, isAvailable, instance, teamDirectory, canCreate, createSession, listGroups, prepareSessionModel, getPermissions, allowLocalResources) {
   const url = new URL('/api/v1/dsh-connector/ws', account.address)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   let socket
@@ -180,7 +187,8 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
           const attempt = frame.assistantStream?.activeAttempt
           emit({ type: 'snapshot', messages: frame.records.map(message).filter(Boolean),
             draft: streamText(attempt?.stream).slice(0, textLimit),
-            running: Boolean(attempt) || latestTurn?.event.type === 'turn/start' })
+            running: Boolean(attempt) || latestTurn?.event.type === 'turn/start',
+            ...(latestTurn?.event.type==='turn/end' ? turnOutcome(latestTurn.event) : {}) })
           emit({type:'model',current:frame.projections?.values?.modelSelection?.next??null})
           const permission=frame.projections?.values?.permissions?.currentValue
           if (permission) emit({type:'permission',current:permission})
@@ -195,7 +203,7 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
           if (entry) emit({ type: 'message', message: entry })
           if (frame.event?.type === 'turn/start') emit({ type: 'activity' })
           if (frame.event?.type === 'turn/end') {
-            emit({ type: 'state', result: frame.event.data?.reason?.kind })
+            emit({ type: 'state', ...turnOutcome(frame.event) })
           }
           if (frame.event?.type==='model/selection') emit({type:'model',current:frame.event.data})
           if (frame.event?.type==='request/header') {
@@ -292,7 +300,7 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
 
   async function prompt({ id, session, text, files = [] }, connection) {
     let status = 'rejected'
-    if (allowed(session) && typeof text === 'string' && text.length <= textLimit &&
+    if (allowLocalResources(id) && allowed(session) && typeof text === 'string' && text.length <= textLimit &&
       Array.isArray(files) && files.length <= 3 && (text.trim() || files.length)) {
       try {
         const signal = AbortSignal.timeout(7500)
@@ -300,7 +308,7 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
         content.push(...await sessionFiles(fileUploads,session,files,signal,
           ()=>allowed(session) && socket===connection && online))
         signal.throwIfAborted()
-        if (!allowed(session) || socket!==connection || !online) throw new Error('session unavailable')
+        if (!allowLocalResources(id) || !allowed(session) || socket!==connection || !online) throw new Error('session unavailable')
         await controller.prompt({ sessionId: session, requestId: id, mode: 'queue', content }, signal)
         status = 'accepted'
       } catch (error) {
@@ -312,6 +320,10 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
 
   async function executeTeam(job, connection) {
     if (!teamDirectory || teamRun) return
+    if (!allowLocalResources(id)) {
+      send({type:'team-result',id:job.id,status:'failed',text:''})
+      return
+    }
     const abort=new AbortController()
     teamRun=abort
     let text='', reason
@@ -415,7 +427,7 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
   }
 }
 
-export function mountRemoteConversations(ctx, readAccount, run, instance, prepareSessionModel) {
+export function mountRemoteConversations(ctx, readAccount, run, instance, prepareSessionModel, allowLocalResources=()=>true) {
   const key = 'vacp-remote/' + ctx.profileContext.name
   const connected = new Map()
   let saved = new Map()
@@ -603,7 +615,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
         group=>canCreateIn(id,group),(request,group,valid)=>createInScope(id,request,group,valid),
         ()=>workspaceCatalogues.get(id)??[],prepareSessionModel &&
         ((session,model,signal)=>prepareSessionModel(ctx.sessionController,source,id,session,model,signal)),
-        ()=>ctx.get('permissionPresets')))
+        ()=>ctx.get('permissionPresets'),allowLocalResources))
       }
     }
   }

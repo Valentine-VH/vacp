@@ -59,6 +59,9 @@ public final class VacpWorkbenchPlugin extends Plugin {
             active=new MobileSession(endpoint,new MobileVault(getContext()));
             JSObject response=new JSObject();
             response.put("contextId",active.contextId);
+            android.content.pm.PackageInfo info=getContext().getPackageManager().getPackageInfo(getContext().getPackageName(),0);
+            response.put("version",info.versionName);
+            response.put("versionCode",info.getLongVersionCode());
             call.resolve(response);
         } catch(Exception error) {fail(call,error);}
     }
@@ -80,6 +83,24 @@ public final class VacpWorkbenchPlugin extends Plugin {
     @PluginMethod public void loginWithCode(PluginCall call) { run(call,s->s.loginWithCode(call.getString("code"),call.getString("challenge"))); }
     @PluginMethod public void logout(PluginCall call) { run(call,s->{s.logout();return JSONObject.NULL;}); }
     @PluginMethod public void probe(PluginCall call) { run(call,s->s.json("/health/ready","GET",null,null)); }
+    @PluginMethod public void checkAndroidUpdate(PluginCall call) {
+        run(call,s->AndroidUpdate.check(getContext(),s));
+    }
+    @PluginMethod public void installAndroidUpdate(PluginCall call) {
+        run(call,s->{
+            if (!getContext().getPackageManager().canRequestPackageInstalls()) {
+                Intent settings=new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    android.net.Uri.parse("package:"+getContext().getPackageName()));
+                getActivity().startActivity(settings);
+                return "permission";
+            }
+            Intent installer=AndroidUpdate.download(getContext(),s,call.getString("filename"),
+                call.getString("sha256"),call.getInt("versionCode",0));
+            if (active!=s) throw new IOException("连接已切换");
+            getActivity().startActivity(installer);
+            return "installer";
+        });
+    }
     @PluginMethod public void request(PluginCall call) { run(call,s->{
         String path=MobileSession.path(call.getString("path"));
         String method=call.getString("method","GET");

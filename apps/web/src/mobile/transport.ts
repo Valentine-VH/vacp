@@ -27,7 +27,7 @@ export type WorkbenchTransport = {
 export const webApi: Api = async (path, method = 'GET', body) => {
   const response = await fetch('/api/v1/' + path, {
     method, headers: body ? { 'Content-Type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined, cache: 'no-store',
+    body: body ? JSON.stringify(body) : undefined, cache: 'no-store', signal: AbortSignal.timeout(30_000),
   })
   if (!response.ok) {
     const detail = await response.json().catch(() => null)
@@ -47,13 +47,14 @@ export const webTransport: WorkbenchTransport = {
   },
 }
 
-export type Draft = { text?: string; files?: import('antd').UploadFile[]; attempt?: { key: string; id: string }; target?: string }
+export type Draft = { text?: string; files?: import('antd').UploadFile[]; attempt?: { key: string; id: string }; target?: string;
+  quote?: {id:string;sender:string;body:string} }
 export type Drafts = Map<string,Draft>
 export function saveDraft(drafts: Drafts | undefined, key: string, change: Partial<Draft>) {
   if (!drafts || !key) return
   const updated = { ...drafts.get(key), ...change }
   drafts.delete(key)
-  if (updated.text || updated.files?.length || updated.attempt || updated.target) drafts.set(key,updated)
+  if (updated.text || updated.files?.length || updated.attempt || updated.target || updated.quote) drafts.set(key,updated)
   if (drafts.size>16) drafts.delete(drafts.keys().next().value!)
 }
 
@@ -79,19 +80,38 @@ export function useThreadBack(open:boolean, key:string, back:()=>void) {
 // Each subscription starts with an authoritative snapshot. Resuming a stream never sends a prompt.
 export function watch(transport: WorkbenchTransport, path: string, data: (text: string) => void, lost = () => {}) {
   let stopped = false
+  let epoch = 0
+  let failures = 0
   let timer: ReturnType<typeof setTimeout>
   let close = () => {}
   function connect() {
     clearTimeout(timer)
+    const current = ++epoch
     close()
-    if (stopped || document.visibilityState === 'hidden') return
-    close = transport.subscribe(path, text => { if (!stopped) data(text) }, () => {
-      if (!stopped) { lost(); clearTimeout(timer); timer = setTimeout(connect, 1800) }
+    if (stopped || document.visibilityState === 'hidden' || navigator.onLine===false) return
+    close = transport.subscribe(path, text => {
+      if (stopped || current!==epoch) return
+      failures=0
+      data(text)
+    }, () => {
+      if (stopped || current!==epoch) return
+      lost()
+      clearTimeout(timer)
+      const backoff = Math.min(15_000, 1000 * 2 ** Math.min(failures++,4))
+      timer = setTimeout(connect, backoff)
     })
   }
-  const resume = () => { lost(); connect() }
+  const resume = () => { failures=0; lost(); connect() }
   connect()
   document.addEventListener('visibilitychange', resume)
   window.addEventListener('online', resume)
-  return () => { stopped = true; clearTimeout(timer); close(); document.removeEventListener('visibilitychange',resume); window.removeEventListener('online',resume) }
+  window.addEventListener('offline', resume)
+  return () => {
+    stopped = true
+    clearTimeout(timer)
+    close()
+    document.removeEventListener('visibilitychange',resume)
+    window.removeEventListener('online',resume)
+    window.removeEventListener('offline',resume)
+  }
 }

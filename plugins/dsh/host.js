@@ -8,7 +8,8 @@ import { pipeline } from 'node:stream/promises'
 import { createWorkspaceModels } from './models.js'
 import { mountRemoteConversations } from './remote-conversations.js'
 import { createPluginUpdate } from './plugin-update.js'
-import { presetVacpAddress, restoreSavedGrant, startEncryptedTransport, transportConfig } from './encrypted-transport.js'
+import { createWorkspaceResources, workspaceIdPattern } from './workspace-resources.js'
+import { discoverRotatedPin, presetVacpAddress, restoreSavedGrant, startEncryptedTransport, transportConfig } from './encrypted-transport.js'
 import { isDshOwner } from './owner.js'
 import manifest from './package.json' with { type: 'json' }
 
@@ -74,6 +75,8 @@ export async function apply(ctx) {
   }
   const providers = await createWorkspaceModels(ctx)
   const pluginUpdate = createPluginUpdate(ctx)
+  const resources = createWorkspaceResources(ctx)
+  const resourcePreference = 'vacp-account/resource-workspace'
   let queue = Promise.resolve()
   let disposed = false
   function run(operation) {
@@ -116,6 +119,14 @@ export async function apply(ctx) {
     const grant = await savedGrant()
     return grant && !grant.logoutPending ? forConnection(grant) : null
   }
+  async function restoreResources(account) {
+    if (!account) return resources.sync(null)
+    const saved=await ctx.credentials.readRecord(resourcePreference)
+    const preference=saved?.kind==='grant' ? saved.payload : undefined
+    const workspace=preference?.address===account.serverAddress && preference?.email===account.email
+      ? preference.workspace : null
+    return resources.sync(account,workspace)
+  }
   async function finishLogout(account) {
     try { await createVacpClient(await connectionAddress(account)).logout(account.token) }
     catch (error) { if (error?.status !== 401) return false }
@@ -123,15 +134,42 @@ export async function apply(ctx) {
     releaseTunnel()
     return true
   }
+  let rotationCheckedAt=0
+  async function recoverPairing(grant) {
+    if (!grant.fingerprint || Date.now()-rotationCheckedAt<30_000) return
+    rotationCheckedAt=Date.now()
+    const fingerprint=await discoverRotatedPin(grant.address,grant.fingerprint)
+    if (!fingerprint) return
+    const candidate=await startEncryptedTransport(transportConfig(grant.address,fingerprint))
+    let adopted=false
+    try {
+      const ready=await fetch(candidate.address+'/health/live',{signal:AbortSignal.timeout(5000)})
+      if (!ready.ok) return
+      const updated={...grant,fingerprint}
+      const runtime={...updated,serverAddress:updated.address,address:candidate.address}
+      const workspaces=await createVacpClient(runtime.address).listWorkspaces(updated.token)
+      await ctx.credentials.modifyRecord(credential,async()=>({kind:'grant',payload:updated}))
+      releaseTunnel()
+      tunnel={key:updated.address+'#'+fingerprint,pending:Promise.resolve(candidate)}
+      adopted=true
+      await sync(runtime,workspaces)
+      return {runtime,workspaces}
+    } finally { if (!adopted) candidate.close() }
+  }
   async function maintainAccount() {
     const grant = await savedGrant()
-    if (!grant) return
+    if (!grant) { await resources.clear();return }
     if (grant.logoutPending) await finishLogout(grant)
-    else report(await forConnection(grant))
+    else {
+      const account=await forConnection(grant)
+      report(account)
+      await restoreResources(account)
+    }
   }
   async function sync(account, workspaces) {
     if (disposed) return
     providers.sync(account, workspaces)
+    await restoreResources(account)
     report(account)
     await remote?.sync(account, workspaces)
   }
@@ -174,16 +212,28 @@ export async function apply(ctx) {
     if (!account || disposed || reporting) return
     reporting = true
     void createVacpClient(account.address).reportInstance(account.token, instance)
-      .catch(() => {}).finally(() => { reporting = false })
+      .catch(error => {
+        if (error?.status || !account.fingerprint) return
+        return run(async()=>{
+          const grant=await savedGrant()
+          if (grant && !grant.logoutPending && grant.token===account.token &&
+            grant.address===account.serverAddress && grant.fingerprint===account.fingerprint) await recoverPairing(grant)
+        }).catch(()=>{})
+      }).finally(() => { reporting = false })
   }
 
   ctx.effect(() => {
-    const timer = setInterval(() => { void run(maintainAccount).catch(() => {}) }, 60_000)
+    const timer = setInterval(() => { void run(maintainAccount).catch(() => {}) }, 30_000)
     timer.unref()
-    return () => { clearInterval(timer); disposed = true; providers.dispose(); releaseTunnel() }
+    void run(maintainAccount).catch(()=>{})
+    return () => { clearInterval(timer); disposed = true; providers.dispose(); releaseTunnel(); void resources.clear() }
   })
   ctx.inject(['sessionController', 'workspaceRegistry', 'fileUploads'], remoteCtx => {
-    const bridge = mountRemoteConversations(remoteCtx, readAccount, run, instance, prepareSessionModel)
+    const bridge = mountRemoteConversations(remoteCtx, readAccount, run, instance, prepareSessionModel,
+      scope=>{
+        const active=resources.status()
+        return (!active.skills.length && !active.mcps.length) || active.workspace===scope
+      })
     remote = bridge
     void run(async () => {
       const account = await readAccount()
@@ -317,6 +367,32 @@ export async function apply(ctx) {
   }))
 
   ctx.effect(() => ctx.webServer.register({
+    kind:'exact',path:'/api/vacp-plugin/local-resources',auth:'required',
+    async handler(req,res,peer) {
+      if (!isDshOwner(ctx.connection,req,peer)) return send(res,403,{message:'仅 DSH 所有者可配置本地资源'})
+      if (req.method==='GET') return send(res,200,resources.status())
+      if (req.method!=='PUT' || req.headers['x-vacp-account-action']!=='1') return send(res,405,{message:'请求方式无效'})
+      return run(async()=>{
+        try {
+          const {workspace}=await readJson(req,1024)
+          if (workspace!==null && (typeof workspace!=='string' || !workspaceIdPattern.test(workspace))) {
+            return send(res,400,{message:'工作空间无效'})
+          }
+          const account=await readAccount()
+          if (!account) return send(res,401,{message:'请先登录 VACP'})
+          if (workspace && !(await createVacpClient(account.address).listWorkspaces(account.token)).some(item=>item.id===workspace)) {
+            return send(res,404,{message:'当前账号无法访问此工作空间'})
+          }
+          await ctx.credentials.modifyRecord(resourcePreference,async()=>({kind:'grant',payload:{
+            address:account.serverAddress,email:account.email,workspace,
+          }}))
+          return send(res,200,await resources.sync(account,workspace))
+        } catch { return send(res,502,{message:'无法更新本地资源，请检查 VACP 连接'}) }
+      })
+    },
+  }))
+
+  ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: '/api/vacp-plugin/resources', auth: 'required',
     async handler(req, res, peer) {
       if (!isDshOwner(ctx.connection, req, peer)) return send(res, 403, { message: '请在 DSH 所有者会话中查看 VACP 资源。' })
@@ -389,7 +465,13 @@ export async function apply(ctx) {
           }
           try {
             const runtime = await forConnection(account)
-            const workspaces = await createVacpClient(runtime.address).listWorkspaces(account.token)
+            let workspaces
+            try { workspaces = await createVacpClient(runtime.address).listWorkspaces(account.token) }
+            catch (error) {
+              const recovered = !error?.status && await recoverPairing(account).catch(()=>undefined)
+              if (!recovered) throw error
+              return send(res,200,accountView(recovered.runtime,recovered.workspaces,Boolean(remote)))
+            }
             await sync(runtime, workspaces)
             return send(res, 200, accountView(runtime, workspaces, Boolean(remote)))
           } catch (error) {

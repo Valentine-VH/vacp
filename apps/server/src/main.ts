@@ -10,7 +10,7 @@ import { SkillCatalogController } from './skill-catalog.js'
 import { SkillImportController } from './skill-imports.js'
 import { SystemController } from './system.js'
 import { McpController } from './mcp.js'
-import { AgentPluginRepositoryController, AgentPluginsController, DshCertificateController } from './agent-plugins.js'
+import { AndroidUpdatesController, AgentPluginRepositoryController, AgentPluginsController, DshCertificateController } from './agent-plugins.js'
 import { publicOrigin } from './deployment-pairing.js'
 import { startCertificateHousekeeping } from './system-certificates.js'
 import { AgentPluginGitHubController } from './agent-plugin-github.js'
@@ -67,7 +67,7 @@ class HealthController {
   }
 }
 
-@Module({ controllers: [HealthController, IdentityController, MobileAuthController, ClientLoginCodesController, MockTaskController, SkillsController, SkillCatalogController, SkillImportController, SystemController, McpController, AgentPluginsController, AgentPluginRepositoryController, DshCertificateController, AgentPluginGitHubController, AgentTeamsController, AgentPluginModelsController, ModelGatewayAdminController, ModelGatewayController, AgentPluginAccountController, AgentPluginAuthController, AgentPluginSessionsController, AgentPluginConfigController, AgentPluginProfilesController, DshConversationsController] })
+@Module({ controllers: [AndroidUpdatesController, HealthController, IdentityController, MobileAuthController, ClientLoginCodesController, MockTaskController, SkillsController, SkillCatalogController, SkillImportController, SystemController, McpController, AgentPluginsController, AgentPluginRepositoryController, DshCertificateController, AgentPluginGitHubController, AgentTeamsController, AgentPluginModelsController, ModelGatewayAdminController, ModelGatewayController, AgentPluginAccountController, AgentPluginAuthController, AgentPluginSessionsController, AgentPluginConfigController, AgentPluginProfilesController, DshConversationsController] })
 class AppModule {}
 
 const adapter = new FastifyAdapter({ rewriteUrl: rewriteMobileUrl })

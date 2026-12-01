@@ -365,6 +365,13 @@ export async function migrateIdentity() {
       max_concurrent integer NOT NULL DEFAULT 4 CHECK(max_concurrent BETWEEN 1 AND 16)
     );
     INSERT INTO vacp_file_relay_settings(singleton) VALUES(true) ON CONFLICT DO NOTHING;
+    CREATE TABLE IF NOT EXISTS vacp_android_update_settings (
+      singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
+      enabled boolean NOT NULL DEFAULT false
+    );
+    INSERT INTO vacp_android_update_settings(singleton) VALUES(true) ON CONFLICT DO NOTHING;
+    ALTER TABLE vacp_plugin_sessions ADD COLUMN IF NOT EXISTS purpose text NOT NULL DEFAULT 'default'
+      CHECK (purpose IN ('default','resources'));
     COMMIT;
   `)
 }

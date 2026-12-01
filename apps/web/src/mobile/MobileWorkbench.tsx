@@ -65,8 +65,8 @@ function AuthorizationCodeLogin({authorization,onLogin}: {
   </Form>
 }
 
-export function MobileWorkbench({ transport, service, manage }: {
-  transport: WorkbenchTransport; service?: string; manage?: () => void
+export function MobileWorkbench({ transport, service, manage, updateSettings }: {
+  transport: WorkbenchTransport; service?: string; manage?: () => void; updateSettings?: import('react').ReactNode
 }) {
   const {mode} = useAppearance()
   const insecureWeb=!manage && !window.isSecureContext
@@ -105,7 +105,7 @@ export function MobileWorkbench({ transport, service, manage }: {
       colorText:night?'#edf7f5':'#182437',colorTextSecondary:night?'#a4bbba':'#526176',
       ...(night&&{colorBgBase:'#0c151a',colorBgContainer:'#132329',colorBgElevated:'#1a2a30'})}}}>
     <div className="mobile-workbench" data-mode={mode}>
-      {insecureWeb ? <div className="mw-auth"><span className="mw-brand"><i/>VACP</span><h1>连接工作台</h1><p>请使用 HTTPS 网页登录。仅提供 HTTP 的服务可以在 VACP APK 中配对，使用证书指纹建立加密通道。</p></div> : user ? <Dashboard key={user.id} {...{user,transport,api,service,manage,logout}} /> :
+      {insecureWeb ? <div className="mw-auth"><span className="mw-brand"><i/>VACP</span><h1>连接工作台</h1><p>请使用 HTTPS 网页登录。仅提供 HTTP 的服务可以在 VACP APK 中配对，使用证书指纹建立加密通道。</p></div> : user ? <Dashboard key={user.id} {...{user,transport,api,service,manage,logout,updateSettings}} /> :
         <div className="mw-auth"><span className="mw-brand"><i/>VACP</span><div className="mw-auth-form">
           <h1>登录工作台</h1>{service && <p>{service}</p>}
           {error && <Alert type="error" title={error} action={<Button type="text" onClick={()=>setAttempt(n=>n+1)}>重试连接</Button>} />}
@@ -122,8 +122,8 @@ export function MobileWorkbench({ transport, service, manage }: {
   </ConfigProvider>
 }
 
-function Dashboard({user,transport,api,service,manage,logout}:{
-  user:User;transport:WorkbenchTransport;api:Api;service?:string;manage?:()=>void;logout:()=>Promise<void>
+function Dashboard({user,transport,api,service,manage,logout,updateSettings}:{
+  user:User;transport:WorkbenchTransport;api:Api;service?:string;manage?:()=>void;logout:()=>Promise<void>;updateSettings?:import('react').ReactNode
 }) {
   const [page,setPage]=useState<Page>(readPage)
   const [spaces,setSpaces]=useState<Space[]>([])
@@ -165,6 +165,7 @@ function Dashboard({user,transport,api,service,manage,logout}:{
         {manage ? <Button onClick={manage}>管理服务连接</Button> : <><a href="#workspace">工作空间管理</a>
           {space && <a href="#apps">下载 Android App</a>}</>}</section>
         <section className="mw-block"><AppearanceSettings/></section>
+        {updateSettings}
         {manage && <DeviceGrants api={api}/>}<Button block danger onClick={()=>void logout()}>退出登录</Button></>}
     </main>
     <nav className="mw-nav" aria-label="应用导航">{tabs.map(({id,label,Icon})=><button key={id} aria-current={page===id?'page':undefined} onClick={()=>go(id)}><Icon/>{label}</button>)}</nav>

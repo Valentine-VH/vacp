@@ -5,8 +5,10 @@ import type { Connection } from './connections'
 type Context = { contextId: string }
 type Result<T> = Promise<{ data: T }>
 type Frame = { id: string; type: 'message' | 'closed'; data: string }
+export type AndroidRelease = {filename:string;version:string;versionCode:number;sha256:string;notes:string}
+type AndroidUpdateStatus = {enabled:boolean;release:AndroidRelease|null}
 const bridge = registerPlugin<{
-  configure(service: Connection): Promise<Context>
+  configure(service: Connection): Promise<Context & {version:string;versionCode:number}>
   close(c: Context): Promise<void>
   login(c: Context & { email: string; password: string }): Result<User>
   authorizationRequest(c: Context): Result<string>
@@ -19,6 +21,8 @@ const bridge = registerPlugin<{
   addListener(name: 'frame', listener: (frame: Frame) => void): Promise<PluginListenerHandle>
   download(o: Context & { path: string; name: string }): Result<null>
   probe(c: Context): Result<{status: string}>
+  checkAndroidUpdate(c: Context): Result<AndroidUpdateStatus>
+  installAndroidUpdate(c: Context & AndroidRelease): Result<'permission'|'installer'>
 }>('VacpWorkbench')
 
 async function unwrap<T>(result: Result<T>) {
@@ -64,5 +68,12 @@ export async function openService(service: Connection) {
       }
     },
   }
-  return { transport, close: () => bridge.close(c), probe: () => unwrap(bridge.probe(c)) }
+  return {
+    transport,
+    build: {version:c.version,versionCode:c.versionCode},
+    close: () => bridge.close(c),
+    probe: () => unwrap(bridge.probe(c)),
+    checkUpdate: () => unwrap(bridge.checkAndroidUpdate(c)),
+    installUpdate: (release:AndroidRelease) => unwrap(bridge.installAndroidUpdate({...c,...release})),
+  }
 }

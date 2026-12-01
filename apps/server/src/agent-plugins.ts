@@ -3,20 +3,23 @@ import { createHash, randomBytes } from 'node:crypto'
 import { open, readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { certificateInfo, generationDirectory, releaseDirectory } from './deployment-pairing.js'
-import { publishedGeneration, servingIdentity, servingOrigin } from './system-certificates.js'
+import { dshRotation, publishedGeneration, servingIdentity, servingOrigin } from './system-certificates.js'
 import { accountHash, type PluginRequest } from './agent-plugin-sessions.js'
 import { pool } from './database.js'
 import { uuid } from './identity.js'
 import { requireWorkspaceAccess, type WorkspaceRequest } from './workspace-access.js'
 import { downloadGitHubPlugin, listPluginSources } from './agent-plugin-github.js'
+import { androidUpdatesEnabled } from './android-update-settings.js'
+import { isMobileRequest, type MobileRequest } from './mobile-access.js'
 
 const plugins = [
-  { id:'dsh', name:'DeepSeek Harness', packageName:'@vacp/plugin-dsh' },
+  { id:'dsh', name:'DeepSeek Harness', packageName:'@vacp/dsh-vacp' },
   { id:'opencode', name:'OpenCode', packageName:'@vacp/plugin-opencode' },
 ] as const
 const directory = releaseDirectory()
 const versionPattern = /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/
 const androidPackageName = /^vacp-android-(\d{1,6}\.\d{1,6}\.\d{1,6})(-debug)?\.apk$/
+const builtAndroidPackageName = /^vacp-android-\d{1,6}\.\d{1,6}\.\d{1,6}-b[1-9]\d{0,9}\.apk$/
 const installTokenPattern = /^[A-Za-z0-9_-]{43}$/
 const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex')
 const versionedFilename = (id: string, version: string) => `vacp-plugin-${id}-${version}.tgz`
@@ -74,6 +77,50 @@ function releaseEntries() {
     if (!missing(error)) throw error
     return []
   })
+}
+
+type AndroidUpdate = {filename:string;version:string;versionCode:number;sha256:string;notes:string}
+
+async function androidUpdate(): Promise<AndroidUpdate | null> {
+  let manifest: Partial<AndroidUpdate> | null
+  try { manifest = JSON.parse(await readFile(join(directory,'android-update.json'),'utf8')) }
+  catch (error) {
+    if (missing(error) || error instanceof SyntaxError) return null
+    throw error
+  }
+  const {version,versionCode,sha256,notes} = manifest ?? {}
+  if (typeof version !== 'string' || !versionPattern.test(version) ||
+    typeof versionCode !== 'number' || !Number.isSafeInteger(versionCode) || versionCode < 1 || versionCode > 2_100_000_000 ||
+    typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) return null
+  const legacy = `vacp-android-${version}.apk`
+  const filename = manifest?.filename ?? legacy
+  if (filename!==legacy && filename!==`vacp-android-${version}-b${versionCode}.apk`) return null
+  const info = await stat(join(directory,filename)).catch(error => {
+    if (missing(error)) return null
+    throw error
+  })
+  if (!info?.isFile() || info.size < 1 || info.size > 100 * 1024 * 1024) return null
+  return {filename,version,versionCode,sha256,notes:typeof notes === 'string' ? notes.slice(0,1000) : ''}
+}
+
+@Controller('api/v1/mobile/updates/android')
+export class AndroidUpdatesController {
+  @Get()
+  @Header('Cache-Control','no-store')
+  async check(@Req() req:MobileRequest) {
+    if (!isMobileRequest(req)) throw new NotFoundException()
+    const {enabled}=await androidUpdatesEnabled()
+    return {enabled,release:enabled ? await androidUpdate() : null}
+  }
+
+  @Get(':filename')
+  @Header('Cache-Control','no-store')
+  @Header('X-Content-Type-Options','nosniff')
+  async download(@Req() req:MobileRequest,@Param('filename') filename:string) {
+    if (!isMobileRequest(req) || !(await androidUpdatesEnabled()).enabled ||
+      (await androidUpdate())?.filename !== filename) throw new NotFoundException('应用更新已停用或已变更')
+    return streamPackage(filename,'application/vnd.android.package-archive','Android 安装包尚未发布')
+  }
 }
 
 async function catalog() {
@@ -158,6 +205,13 @@ export class AgentPluginsController {
     const mobile=servingIdentity('mobile')
     const pairing=origin && (origin.startsWith('https:') || mobile)
       ? {v:2,name:process.env.VACP_PAIRING_NAME || 'VACP',origin,fingerprint:origin.startsWith('http:') && mobile ? certificateInfo(mobile.leaf).fingerprint : ''} : null
+    const automatic=await androidUpdate()
+    if (automatic) {
+      const release=await releaseInfo(automatic.filename,automatic.version)
+      if (release?.sha256===automatic.sha256) {
+        return {release:{...release,variant:'release',versionCode:automatic.versionCode,notes:automatic.notes},pairing}
+      }
+    }
     const entries = await releaseEntries()
     const candidates = entries.flatMap(entry => {
       const match = entry.isFile() && androidPackageName.exec(entry.name)
@@ -177,7 +231,8 @@ export class AgentPluginsController {
   async androidDownload(@Req() req: WorkspaceRequest, @Param('workspaceId') workspace:string, @Param('filename') filename:string) {
     await requireWorkspaceAccess(req,workspace)
     const match = androidPackageName.exec(filename)
-    if (!match || !versionPattern.test(match[1])) throw new NotFoundException('Android 安装包不存在')
+    const published = builtAndroidPackageName.test(filename) && (await androidUpdate())?.filename===filename
+    if (!published && (!match || !versionPattern.test(match[1]))) throw new NotFoundException('Android 安装包不存在')
     return streamPackage(filename,'application/vnd.android.package-archive','Android 安装包尚未发布')
   }
 
@@ -240,6 +295,14 @@ export class AgentPluginsController {
 
 @Controller('api/v1/pairing/dsh')
 export class DshCertificateController {
+  @Get('rotation/:fingerprint')
+  @Header('Cache-Control','no-store')
+  async rotation(@Param('fingerprint') fingerprint:string) {
+    const chain = await dshRotation(fingerprint)
+    if (!chain) throw new NotFoundException()
+    return {chain}
+  }
+
   @Get('certificate.pem')
   @Header('Cache-Control','no-store')
   @Header('X-Content-Type-Options','nosniff')

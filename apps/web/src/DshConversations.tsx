@@ -20,7 +20,7 @@ type Choice = {id:string;name:string}
 type ModelCatalogue = {current:ModelSelection|null;fallback:ModelSelection|null;
   groups:{id:string;name:string;models:(Choice & {reasoning?:{efforts:Choice[];defaultEffort?:string}})[]}[];
   permissions?:{current:string;options:Choice[]}}
-type Frame = { type: 'snapshot'; messages: Message[]; draft: string; running?: boolean }
+type Frame = { type: 'snapshot'; messages: Message[]; draft: string; running?: boolean; result?:string }
   | { type: 'message'; message: Message } | { type: 'draft'; text?: string; reset?: boolean }
   | { type: 'activity' }
   | { type: 'model'; current:ModelSelection|null }
@@ -31,6 +31,12 @@ type Frame = { type: 'snapshot'; messages: Message[]; draft: string; running?: b
 type Api = <T>(path: string, method?: string, body?: object) => Promise<T>
 const scopePath = (scope:string) => scope==='default' ? 'dsh-conversations' : 'workspaces/'+scope+'/dsh-conversations'
 const modelKey = ({provider,model}:ModelSelection) => JSON.stringify([provider,model])
+function turnNotice(result?:string) {
+  if (!result || result==='completed') return ''
+  if (result==='upstream_error' || result==='model_gateway_unavailable') return '模型上游暂不可用。请在「模型」中检查网关线路，或选择其他模型。'
+  if (result==='model_not_found') return '所选模型已不可用，请在输入框选择其他模型。'
+  return 'DSH 本轮未正常完成，请在原客户端查看详情。'
+}
 const permissionLabels:Record<string,string> = {
   'read-only':'仅可查看','workspace-write':'工作区内修改','danger-full-access':'完全权限',auto:'自动审查',custom:'自定义',
 }
@@ -122,7 +128,7 @@ function ScopedChat({ group, groupName, deviceId, api }: { group: string; groupN
       try {
         const data = await api<Catalogue>('dsh-conversations/devices/'+encodeURIComponent(deviceId)+'/catalogue?group='+encodeURIComponent(group))
         if (active && epoch===catalogueEpoch.current) {
-          setCatalogue(data)
+          setCatalogue(previous=>data.available ? data : {...data,sessions:previous?.sessions??[]})
           setError('')
           // Keep the selection while the same device reconnects.
           setSelectedSession(previous=>data.available && previous && !data.sessions.some(item=>item.id===previous) ? '' : previous)
@@ -209,7 +215,7 @@ function ScopedChat({ group, groupName, deviceId, api }: { group: string; groupN
   return <>
       {error && <Alert type="error" title={error} showIcon />}
       {creationError && <Alert type="warning" title={creationError} showIcon />}
-      {channel ? <Conversation key={channel} channel={channel} online={Boolean(session)}
+      {channel ? <Conversation key={channel} channel={channel} online={Boolean(session && catalogue?.available)}
         modelPicker={session?.modelPicker===true} canChangePermissions={session?.canChangePermissions}
         fileRelay={session?.files === true ? fileRelay : undefined} title={session?.title} groupName={groupName} conversations={conversations}
         mobileThreadOpen={mobileThreadOpen} onMobileBack={back}
@@ -257,10 +263,6 @@ function Conversation({ channel, online, api, fileRelay, title, groupName, conve
   useEffect(() => {
     setConnected(false)
     if (!online) {
-      setMessages([])
-      setDraft('')
-      setRunning(false)
-      setSnapshot(false)
       return
     }
     return watch(transport,channel+'/stream', data => {
@@ -270,6 +272,7 @@ function Conversation({ channel, online, api, fileRelay, title, groupName, conve
           setMessages(frame.messages)
           setDraft(frame.draft)
           setRunning(frame.running === true)
+          setTurnError(frame.running ? '' : turnNotice(frame.result))
           setConnected(true)
           setSnapshot(true)
           break
@@ -302,7 +305,7 @@ function Conversation({ channel, online, api, fileRelay, title, groupName, conve
         case 'state':
           setDraft('')
           setRunning(false)
-          setTurnError(frame.result === 'completed' ? '' : 'DSH 本轮未正常完成，请在原客户端查看详情。')
+          setTurnError(turnNotice(frame.result))
           break
       }
     },()=>setConnected(false))

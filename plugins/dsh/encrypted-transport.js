@@ -1,4 +1,4 @@
-import { createHash, X509Certificate } from 'node:crypto'
+import { createHash, verify, X509Certificate } from 'node:crypto'
 import { createServer } from 'node:net'
 import { Duplex } from 'node:stream'
 import { connect } from 'node:tls'
@@ -22,6 +22,43 @@ export function transportConfig(address, fingerprint='') {
   const pin = suppliedPin.replace(/[:\s]/g, '').toLowerCase()
   if (!/^[a-f0-9]{64}$/.test(pin)) throw new Error('A verified SHA-256 certificate fingerprint is required')
   return {address:url.origin,fingerprint:pin}
+}
+
+export async function discoverRotatedPin(address, fingerprint) {
+  const response = await fetch(new URL('/api/v1/pairing/dsh/rotation/'+fingerprint,address), {
+    redirect:'error', signal:AbortSignal.timeout(3500),
+  })
+  if (!response.ok || !response.body) return
+  const reader=response.body.getReader()
+  const chunks=[]
+  let size=0
+  try {
+    for (;;) {
+      const {done,value}=await reader.read()
+      if (done) break
+      size+=value.byteLength
+      if (size>64*1024) return
+      chunks.push(value)
+    }
+  } finally { await reader.cancel().catch(()=>{}) }
+  const {chain}=JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  if (!Array.isArray(chain) || !chain.length || chain.length>8) return
+  let pin=fingerprint
+  const now=Date.now()
+  const pins=new Set([pin])
+  for (const item of chain) {
+    if (item?.origin!==address || item.from!==pin || typeof item.to!=='string' || !/^[a-f0-9]{64}$/.test(item.to) ||
+      pins.has(item.to) || !Number.isSafeInteger(item.expires) || item.expires<=now ||
+      typeof item.certificate!=='string' || typeof item.signature!=='string') return
+    const issuer = new X509Certificate(item.certificate)
+    if (createHash('sha256').update(issuer.raw).digest('hex')!==pin || now<Date.parse(issuer.validFrom) ||
+      item.expires>Date.parse(issuer.validTo)) return
+    const message=JSON.stringify(['vacp-dsh-pin-rotation-v1',address,pin,item.to,item.expires])
+    if (!verify('sha256',Buffer.from(message),issuer.publicKey,Buffer.from(item.signature,'base64'))) return
+    pin=item.to
+    pins.add(pin)
+  }
+  return pin
 }
 
 function tlsCarrier(url) {

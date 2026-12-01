@@ -41,6 +41,23 @@ console.log('#setup=' + token)
 
 ## Agent 插件账号登录
 
+### DSH 本地 Skill 与 MCP
+
+工作空间管理员在 **Agent → DSH 默认资源** 选择已审核并安装的 Skill 版本及已启用的 MCP。用户登录 DSH 插件后，在 **VACP → 本地接入** 选择工作空间并应用。每个 DSH Profile 同时使用一个 VACP 工作空间的默认资源。要同时使用多套资源，请为它们分别使用独立 Profile。停用或切换会卸载旧的 VACP MCP，Skill 正文在实际调用时获取并校验摘要。当前 Skill 接入使用仓库中审核通过的 Markdown 正文。
+
+命令行可运行安装包中的 `vacp-dsh`，也可直接在解压目录中运行 `node resources-cli.js`。设置 `VACP_URL` 及 `VACP_FINGERPRINT`，从本实例下载的预配包可使用其内置指纹。为脚本注入现有 DSH 工作空间令牌 `VACP_DSH_WORKSPACE_TOKEN`，或设置 `VACP_DSH_EMAIL` 并通过标准输入提供密码。密码方式使用一次性进程会话，执行完成后撤销。命令只使用指定工作空间的默认资源：
+
+```sh
+vacp-dsh <workspace-id> resources
+vacp-dsh <workspace-id> skill <skill-release-id>
+vacp-dsh <workspace-id> skill-run <skill-release-id> "按这个 Skill 完成我的任务"
+vacp-dsh <workspace-id> mcp-list <mcp-id>
+vacp-dsh <workspace-id> mcp-call <mcp-id> <tool-name> '{"query":"example"}'
+```
+
+有认证的 MCP 由 VACP 代理并代填上游凭据。无认证的 HTTPS MCP 可直接连接。切换 Profile 的工作空间后，来自其他 VACP 工作空间的远程调用会拒绝使用该 Profile 的本地资源。
+`skill` 读取审核正文。`skill-run` 将任务与已校验的正文交给本机 `dsh --profile headless`，执行使用该 Profile 的模型和权限。
+
 ### DSH 加密直连
 
 DSH 从安装包读取发布实例的地址和证书 SHA-256 指纹。首次登录时，协议、主机和有效端口都相同才使用预置指纹。即使把下载到的 `.tgz` 复制到另一台电脑安装，默认服务仍是原发布实例。连接其他地址时，在目标实例的「插件 → VACP 发布 → DeepSeek Harness」复制服务证书指纹，粘贴到 DSH 登录表单。账号密码和授权码两种登录都经过这项校验。
@@ -56,7 +73,7 @@ pnpm --filter @vacp/server start
 
 预览显示候选指纹和有效期，十分钟内由同一位超管确认。API 先验证证书并准备插件包，再切换生效版本。打包失败可重试，并发操作以先成功的确认为准。确认生效后，加密入口、网页公钥和 DSH 下载包使用同一张证书。新装客户端默认连接公开地址。已有部署提供的有效证书可继续使用，部署脚本可调用 `pnpm deploy:pairing` 重新打包。没有可用证书时，脚本提示超管在网页处理。
 
-**容器和代理。** API 用户需要对整个 `VACP_DEPLOY_DIR` 有读写权限。请将此目录持久化并备份，限制目录和备份的访问权限。系统将生效版本记录在 `active.json`，证书、私钥和匹配的插件包保存在 `generations/<版本标识>/`。已有的外部 PEM 仍可只读挂载。多 API 实例需要共用 PostgreSQL、同一个配对卷和相同的公开地址。示例路径相对于 Compose 文件。
+**容器和代理。** API 用户需要对整个 `VACP_DEPLOY_DIR` 有读写权限。请将此目录持久化并备份，限制目录和备份的访问权限。系统将生效版本记录在 `active.json`，证书、私钥和匹配的插件包保存在 `generations/<版本标识>/`。已有的外部 PEM 仍可只读挂载。容器根文件系统为只读时，将 `npm_config_cache` 指向 API 用户可写的临时目录，例如挂载为 tmpfs 的 `/tmp/vacp-npm-cache`。多 API 实例需要共用 PostgreSQL、同一个配对卷和相同的公开地址。示例路径相对于 Compose 文件。
 
 ```yaml
 environment:
@@ -70,7 +87,7 @@ volumes:
 
 反向代理需转发 `/api/v1/dsh-connector/secure` 的 WebSocket Upgrade。DSH 在 WS 或 WSS 内协商 TLS 1.3，校验 VACP 服务证书及有效期后才发送账号和模型请求。使用 WSS 时，外层代理的 HTTPS 证书还需受客户端信任。可通过 `VACP_DSH_TLS_FORWARD_PORT` 选择本机转发端口。若控制台从单独的管理地址访问，按现有方式配置 `WEB_ORIGIN`，安装指南仍使用 `VACP_PUBLIC_ORIGIN` 签发下载地址。
 
-**核对与轮换。** 在「插件 → VACP 发布」复制生效证书的 SHA-256，或从 `/api/v1/pairing/dsh/certificate.pem` 下载公钥。公网 HTTP 首次分发时，通过独立可信渠道核对安装包摘要和证书指纹。超管在证书管理页确认换证后，现有隧道重新握手，其他 API 实例会在新握手或下一次检查时切换。已登录 DSH 用户在账号页点「更新证书指纹」。使用同一隧道证书的 Android 用户在「App」复制新的配对配置。独立配置的 Android 证书继续单独管理。
+**核对与轮换。** 在「插件 → VACP 发布」复制生效证书的 SHA-256，或从 `/api/v1/pairing/dsh/certificate.pem` 下载公钥。公网 HTTP 首次分发时，通过独立可信渠道核对安装包摘要和证书指纹。正常换证时可让旧证书签署新指纹，已支持此功能的 DSH 插件会验证服务地址、签名和实际握手后保存新指纹。签名有效期最多 30 天，且以旧证书到期时间为上限。怀疑旧密钥泄露时取消勾选自动迁移，并通过可信渠道分发新指纹。旧版插件可从账号页手动更新指纹。共用隧道证书的 Android 用户从「App」复制新的配对配置。
 
 本模式保护 DSH 插件与 VACP 之间的跨主机通信。浏览器到 VACP、VACP 到模型或 MCP 上游，以及 Team 在数据库中的存储，各自使用独立的安全配置。
 

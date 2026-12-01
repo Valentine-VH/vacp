@@ -1,3 +1,3 @@
 - insert:
     - id: vacp-account
-      name: '@vacp/plugin-dsh'
+      name: '@vacp/dsh-vacp'

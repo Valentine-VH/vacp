@@ -8,10 +8,11 @@ export function createVacpClient(serverAddress) {
     throw new Error('请输入 VACP 的 HTTPS 服务地址，本机开发可使用回环 HTTP')
   }
 
-  async function send(path, { method = 'GET', token, body, raw = false } = {}) {
+  async function send(path, { method = 'GET', token, body, raw = false, purpose } = {}) {
     const headers = new Headers()
     if (token) headers.set('Authorization', 'Bearer ' + token)
     if (body !== undefined) headers.set('Content-Type', 'application/json')
+    if (purpose) headers.set('X-VACP-Session-Purpose',purpose)
     const response = await fetch(new URL(authPath + path, server), {
       method, headers, redirect: 'error', signal: AbortSignal.timeout(15000),
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -44,8 +45,8 @@ export function createVacpClient(serverAddress) {
     fetchPlugin: (accountToken, workspaceId, id, version) => send(
       '/account/workspaces/' + encodeURIComponent(workspaceId) + '/plugins/' + encodeURIComponent(id)
       + '/versions/' + encodeURIComponent(version) + '/download', { token: accountToken, raw: true }),
-    connectWorkspace: (accountToken, workspaceId) => send('/account/workspaces/' + encodeURIComponent(workspaceId) + '/session',
-      { method: 'POST', token: accountToken }),
+    connectWorkspace: (accountToken, workspaceId, purpose) => send('/account/workspaces/' + encodeURIComponent(workspaceId) + '/session',
+      { method: 'POST', token: accountToken,purpose }),
     listResources: accessToken => send('/config', { token: accessToken }),
     issueModelKey: (accessToken, model) => send('/model-key', { method: 'POST', token: accessToken, body: { model } }),
     getSkill: (accessToken, id) => send('/skills/' + encodeURIComponent(id), { token: accessToken }),

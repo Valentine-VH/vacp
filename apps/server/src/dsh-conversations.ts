@@ -28,7 +28,7 @@ const traceTypes=['turn/start','turn/end','step/start','step/end','request/heade
 type TraceEntry = {seq:number;time:number;type:typeof traceTypes[number];turn?:number;step?:number;name?:string;result?:string;callId?:string;compactionId?:string}
 const statFields=['turns','steps','totalTokens','tokensPerSecond','cachePercent','contextPercent'] as const
 type SessionStats = Partial<Record<typeof statFields[number],number>>
-type Frame = { type: 'snapshot'; messages: Message[]; draft: string; running?: boolean }
+type Frame = { type: 'snapshot'; messages: Message[]; draft: string; running?: boolean; result?:string }
   | { type: 'message'; message: Message }
   | { type: 'draft'; text: string } | { type: 'draft'; reset: true }
   | { type: 'activity' }
@@ -156,7 +156,8 @@ function readFrame(value: unknown): Frame | undefined {
   if (frame.type === 'snapshot' && Array.isArray(frame.messages) && frame.messages.length <= 32 &&
     typeof frame.draft === 'string' && frame.draft.length <= 8000) {
     return { type: 'snapshot', messages: frame.messages.map(readMessage).filter(message => message !== undefined),
-      draft: frame.draft, ...(frame.running === true ? { running: true } : {}) }
+      draft: frame.draft, ...(frame.running === true ? { running: true } : {}),
+      ...(typeof frame.result==='string' && frame.result.length<=40 ? {result:frame.result} : {}) }
   }
   if (frame.type === 'activity') return { type: 'activity' }
   if (frame.type === 'model') {
