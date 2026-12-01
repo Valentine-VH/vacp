@@ -14,3 +14,12 @@
 .vacp-pet-clips { margin-left: auto; flex-wrap: wrap; }
 .vacp-pet-error, .vacp-pet-loading { font: 12px/1.5 system-ui,sans-serif; }
 .vacp-pet-error button { margin-inline-start: 5px; border: 0; background: transparent; color: inherit; text-decoration: underline; }
+
+.vacp-whale {
+  display: inline-block;
+  flex: none;
+  width: 1.55em;
+  aspect-ratio: 106 / 77;
+  background: var(--whale-color, #254ad6);
+  mask: url('../brand/whale.svg') center / contain no-repeat;
+}

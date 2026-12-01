@@ -15,8 +15,9 @@ const routes: Record<string, RegExp> = {
     chat + id + '/' + id + '/(?:stream|model)|' + workspace + '(?:agent-plugin-sessions|agent-teams/(?:directory|file-relay-settings))|' +
     rooms + '(?:/' + id + '/(?:messages|updates|files/' + id + '))?)$'),
   POST: new RegExp('^(?:' + chat + id + '/sessions|' + chat + id + '/' + id + '/messages|' + rooms + '(?:/' + id + '/messages)?)$'),
-  PUT: new RegExp('^' + chat + id + '/' + id + '/(?:permission|model)$'),
+  PUT: new RegExp('^' + chat + id + '/' + id + '/(?:permission|model|question)$'),
   PATCH: new RegExp('^' + rooms + '/' + id + '/settings$'),
+  DELETE: new RegExp('^' + workspace + 'agent-plugin-sessions/[0-9a-fA-F-]{36}$'),
 }
 export const mobilePrefix = '/api/v1/mobile/'
 export function mobileRoute(method: string, url: string): string | undefined {
@@ -59,5 +60,8 @@ export async function mobileActor(req: MobileRequest) {
   const { rows: [user] } = await pool.query<{id:string;email:string;platformRole:'super_admin'|'user';sessionId:string}>(
     'SELECT u.id,u.email,u.platform_role AS "platformRole",s.id AS "sessionId" FROM vacp_mobile_sessions s JOIN vacp_users u ON u.id=s.user_id WHERE s.access_hash=$1 AND s.access_until>now() AND s.expires_at>now()', [mobileDigest(match[1])])
   if (!user) throw new UnauthorizedException()
+  if (req.raw?.url?.split('?')[0]?.endsWith('/auth/me')) {
+    await pool.query('UPDATE vacp_mobile_sessions SET connected_at=now() WHERE id=$1',[user.sessionId])
+  }
   return user
 }

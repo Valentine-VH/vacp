@@ -1,6 +1,6 @@
 # VACP 技术选型与身份体系设计
 
-桌面与移动 Web 共用 React + Vite + TypeScript。Android 在同一 monorepo 的 `apps/android` 中用 Capacitor 打包并扩展原生能力。服务端首选 NestJS + Fastify，持久化首选 PostgreSQL + Drizzle。正式代码采用 pnpm workspace 和严格 TypeScript。先从单进程 API 和单数据库起步。
+桌面与移动 Web 共用 React + Vite + TypeScript。Android 在同一 monorepo 的 `apps/mobile-android` 中用 Capacitor 打包并扩展原生能力。服务端首选 NestJS + Fastify，持久化首选 PostgreSQL + Drizzle。正式代码采用 pnpm workspace 和严格 TypeScript。先从单进程 API 和单数据库起步。
 
 | 决策 | 备选 | 取舍 |
 |---|---|---|

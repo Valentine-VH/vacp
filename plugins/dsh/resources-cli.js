@@ -1,104 +1,26 @@
 #!/usr/bin/env node
 import { createVacpClient } from './account-client.js'
+import { createInterface } from 'node:readline/promises'
+import { Writable } from 'node:stream'
+import {runMcp,inputText} from './resource-mcp.js'
+import {effectiveResources,readBinding,selectionLabel,sessionResources} from './resource-bindings.js'
+import {join} from 'node:path'
+import {homedir} from 'node:os'
 import { spawn } from 'node:child_process'
 import { startEncryptedTransport, transportConfig } from './encrypted-transport.js'
 import { mcpEndpoint, readSelectedSkill, selectedResources, workspaceIdPattern } from './workspace-resources.js'
 import manifest from './package.json' with {type:'json'}
 
-const usage='用法：vacp-dsh <工作空间 UUID> resources | skill <Skill ID> | skill-run <Skill ID> <任务> | mcp-list <MCP ID> | mcp-call <MCP ID> <工具名> [JSON 参数]'
-const protocolVersions=['2025-11-25','2025-06-18','2025-03-26']
-
-async function inputText(stream, max) {
-  const chunks=[]
-  let size=0
-  for await (const chunk of stream) {
-    size+=chunk.length
-    if (size>max) throw new Error('输入过大')
-    chunks.push(chunk)
-  }
-  return Buffer.concat(chunks).toString('utf8')
-}
-
-async function rpcResponse(response,id) {
-  const type=response.headers.get('content-type')?.split(';')[0]
-  const max=2*1024*1024
-  if (type==='application/json') {
-    if (!response.body) throw new Error('MCP 响应为空')
-    const text=await inputText(response.body,max)
-    const message=JSON.parse(text)
-    if (message.id===id) return message
-  } else if (type==='text/event-stream' && response.body) {
-    const stream=response.body.getReader()
-    const decoder=new TextDecoder()
-    let partial='',size=0
-    try {
-      while (true) {
-        const {done,value}=await stream.read()
-        if (done) break
-        size+=value.length
-        if (size>max) throw new Error('MCP 响应过大')
-        partial+=decoder.decode(value,{stream:true})
-        for (let end=partial.match(/\r?\n\r?\n/);end;end=partial.match(/\r?\n\r?\n/)) {
-          const data=partial.slice(0,end.index).split(/\r?\n/).filter(line=>line.startsWith('data:'))
-            .map(line=>line.slice(5).trimStart()).join('\n')
-          partial=partial.slice(end.index+end[0].length)
-          if (!data) continue
-          const message=JSON.parse(data)
-          if (message.id===id) return message
-          if (message.method && message.id!==undefined) throw new Error('此工具需要交互式 DSH 会话')
-        }
-      }
-    } finally { await stream.cancel().catch(()=>{}) }
-  } else await response.body?.cancel()
-  throw new Error('MCP 未返回匹配的响应')
-}
-
-async function runMcp(endpoint,command,tool,parameters) {
-  let protocol, sessionId, nextId=1
-  const headers = new Headers({...endpoint.headers,Accept:'application/json, text/event-stream'})
-  async function rpc(method,params) {
-    const id=method.startsWith('notifications/') ? undefined : nextId++
-    const response=await fetch(endpoint.url,{
-      method:'POST',redirect:'error',headers:{...Object.fromEntries(headers),'Content-Type':'application/json'},
-      body:JSON.stringify({jsonrpc:'2.0',id,method,params}),signal:AbortSignal.timeout(45_000),
-    })
-    if (!response.ok) {
-      await response.body?.cancel()
-      throw new Error('MCP 请求失败 · HTTP '+response.status)
-    }
-    if (id===undefined) {await response.body?.cancel();return}
-    if (method==='initialize') sessionId=response.headers.get('mcp-session-id')
-    const message=await rpcResponse(response,id)
-    if (message.error || !message.result) throw new Error('MCP 调用失败 · '+String(message.error?.code??'无结果'))
-    return message.result
-  }
-  try {
-    const ready=await rpc('initialize',{protocolVersion:protocolVersions[0],capabilities:{},clientInfo:{name:'vacp-dsh',version:manifest.version}})
-    protocol=ready.protocolVersion
-    if (!protocolVersions.includes(protocol)) throw new Error('MCP 协议版本不兼容')
-    if (sessionId) {
-      if (!/^[!-~]{1,750}$/.test(sessionId)) throw new Error('MCP 会话标识无效')
-      headers.set('Mcp-Session-Id',sessionId)
-    }
-    headers.set('MCP-Protocol-Version',protocol)
-    await rpc('notifications/initialized')
-    if (command==='mcp-call') return await rpc('tools/call',{name:tool,arguments:parameters})
-    const tools=[]
-    let cursor
-    for (let page=0;page<16;page++) {
-      const result=await rpc('tools/list',cursor ? {cursor} : {})
-      if (!Array.isArray(result.tools)) throw new Error('MCP 工具列表无效')
-      tools.push(...result.tools)
-      if (!result.nextCursor) return {tools}
-      cursor=result.nextCursor
-    }
-    throw new Error('MCP 工具列表超过分页限制')
-  } finally {
-    if (headers.has('Mcp-Session-Id')) {
-      await fetch(endpoint.url,{method:'DELETE',headers,redirect:'error',signal:AbortSignal.timeout(2500)})
-        .then(response=>response.body?.cancel()).catch(()=>{})
-    }
-  }
+const usage='vacp-dsh workspaces\nvacp-dsh <工作空间 UUID> models | resources | skill <Skill ID> | skill-run <Skill ID> <任务> | mcp-list <MCP ID> | mcp-call <MCP ID> <工具名> [JSON 参数]\nvacp-dsh <工作空间 UUID> <skill|mcp> list [--page N --size N] | search <关键词> [--page N --size N] | use <ID> [任务或工具及 JSON 参数]\n已绑定的 DSH 工作区可用 --dsh-workspace <ID> 代替 VACP 工作空间 UUID。设置 VACP_DSH_PROFILE_DIR 可选择配置目录。\n设置 VACP_URL、VACP_FINGERPRINT 和 VACP_DSH_EMAIL；终端将隐藏输入密码，也支持通过标准输入传入。工作空间资源也可使用 VACP_DSH_WORKSPACE_TOKEN。'
+async function readPassword() {
+  if (!process.stdin.isTTY) return (await inputText(process.stdin,512)).replace(/\r?\n$/,'')
+  const silent=new Writable({write(_chunk,_encoding,done){done()}})
+  const prompt=createInterface({input:process.stdin,output:silent,terminal:true,historySize:0})
+  const cancel=new AbortController()
+  prompt.once('SIGINT',()=>cancel.abort())
+  process.stderr.write('VACP 密码：')
+  try {return await prompt.question('',{signal:cancel.signal})}
+  finally {prompt.close();silent.end();process.stderr.write('\n')}
 }
 
 function runSkill(skill,task) {
@@ -117,34 +39,127 @@ function runSkill(skill,task) {
   })
 }
 
-async function main([workspace,command,id,tool,args,...rest]) {
-  if (workspace==='--help' || !workspace) {console.log(usage);return}
-  if (!workspaceIdPattern.test(workspace) || rest.length || !['resources','skill','skill-run','mcp-list','mcp-call'].includes(command) ||
-    (command!=='resources' && !workspaceIdPattern.test(id??'')) ||
-    (command==='mcp-call' && (!tool || tool.length>200)) ||
-    (command==='skill-run' && (!tool?.trim() || tool.length>8000 || args!==undefined)) ||
-    (!['mcp-call','skill-run'].includes(command) && tool) || (command==='resources' && id)) throw new Error(usage)
+async function main(argv) {
+  let binding
+  let session
+  if(argv[0]==='--dsh-workspace'){
+    const [,group,...commands]=argv
+    const {VACP_URL,VACP_DSH_EMAIL,DSH_HOME,VACP_DSH_PROFILE_DIR}=process.env
+    if(!group || !VACP_URL || !VACP_DSH_EMAIL)throw new Error('请指定 DSH 工作区、服务地址与账号')
+    const profile=VACP_DSH_PROFILE_DIR ?? join(DSH_HOME??join(homedir(),'.dsh'),'profiles','desktop')
+    binding=await readBinding(profile,VACP_URL,VACP_DSH_EMAIL,group)
+    if(!binding?.workspace) throw new Error('此 DSH 工作区尚未绑定 VACP 工作空间')
+    if(commands[0]==='--session'){
+      const sessionId=commands[1]
+      if(!sessionId || sessionId.startsWith('--'))throw new Error('请指定 DSH 会话 ID')
+      session=sessionResources(profile,VACP_URL,VACP_DSH_EMAIL,group,binding.workspace,sessionId)
+      commands.splice(0,2)
+    }
+    argv=[binding.workspace,...commands]
+  }
+  let [workspace,command,id,tool,args,...rest]=argv
+  const kind=command
+  let query
+  if (['skill','mcp'].includes(kind) && ['list','search','use'].includes(id)) {
+    const action=id
+    const parts=argv.slice(3)
+    if (action==='use') {
+      id=parts.shift()
+      if (kind==='skill') {
+        command=parts.length?'skill-run':'skill'
+        tool=parts.join(' ')
+        args=undefined; rest=[]
+      } else {
+        command=parts.length?'mcp-call':'mcp-list'
+        ;[tool,args,...rest]=parts
+      }
+    } else {
+      const q=action==='search'?parts.shift():''
+      if (action==='search' && (!q || q.startsWith('--'))) throw new Error('请输入搜索关键词')
+      query={q,page:1,size:10}
+      while(parts.length) {
+        const flag=parts.shift(),value=parts.shift()
+        if (!['--page','--size'].includes(flag) || !/^[1-9]\d*$/.test(value??'')) throw new Error('分页参数无效')
+        query[flag.slice(2)]=Number(value)
+      }
+      if (!workspaceIdPattern.test(workspace) || query.size>50 || query.page>9999999) throw new Error('工作空间或分页无效')
+    }
+  }
+  if (workspace==='--help' || !workspace) {console.log(usage+'\nvacp-dsh --dsh-workspace <ID> --session <会话ID> status | <skill|mcp> enable|disable <资源ID>');return}
+  const directory=workspace==='workspaces' && command===undefined
+  const models=workspaceIdPattern.test(workspace) && command==='models' && id===undefined
+  const toggle=['skill','mcp'].includes(kind) && ['enable','disable'].includes(argv[2])
+  const status=command==='status'
+  if(toggle||status){
+    if(!session || (toggle ? argv.length!==4 || !workspaceIdPattern.test(tool) : argv.length!==2))
+      throw new Error('请使用 --dsh-workspace <ID> --session <会话ID> 并指定有效命令')
+  }else if (!directory && !models && !query) {
+    if (!workspaceIdPattern.test(workspace) || rest.length || !['resources','skill','skill-run','mcp-list','mcp-call'].includes(command) ||
+      (command!=='resources' && !workspaceIdPattern.test(id??'')) ||
+      (command==='mcp-call' && (!tool || tool.length>200)) ||
+      (command==='skill-run' && (!tool?.trim() || tool.length>8000 || args!==undefined)) ||
+      (!['mcp-call','skill-run'].includes(command) && tool) || (command==='resources' && id)) throw new Error(usage)
+  }
   workspace=workspace.toLowerCase()
   id=id?.toLowerCase()
-  const parameters=args ? JSON.parse(args) : {}
+  const parameters=!query && args ? JSON.parse(args) : {}
   if (!parameters || typeof parameters!=='object' || Array.isArray(parameters)) throw new Error('MCP 参数必须是 JSON 对象')
   const {VACP_URL,VACP_FINGERPRINT,VACP_DSH_EMAIL,VACP_DSH_WORKSPACE_TOKEN}=process.env
-  if (!VACP_URL || (!VACP_DSH_WORKSPACE_TOKEN && (!VACP_DSH_EMAIL || process.stdin.isTTY))) {
-    throw new Error('请设置 VACP_URL 与工作空间令牌，或设置 VACP_DSH_EMAIL 并通过标准输入传入密码')
-  }
+  const needsAccount=directory || models || !VACP_DSH_WORKSPACE_TOKEN
+  if (!VACP_URL || (needsAccount && !VACP_DSH_EMAIL)) throw new Error(usage)
   const tunnel=await startEncryptedTransport(transportConfig(VACP_URL,VACP_FINGERPRINT))
   const client=createVacpClient(tunnel.address)
   let ephemeral
   try {
-    let token=VACP_DSH_WORKSPACE_TOKEN
+    let token=directory || models ? undefined : VACP_DSH_WORKSPACE_TOKEN
     if (!token) {
-      const password=(await inputText(process.stdin,512)).replace(/\r?\n$/,'')
+      const password=await readPassword()
       if (!password) throw new Error('未提供密码')
       ephemeral=(await client.login({email:VACP_DSH_EMAIL,password,device:'VACP DSH CLI',version:manifest.version})).accountToken
+      if (directory || models) {
+        const spaces=await client.listWorkspaces(ephemeral)
+        if (directory) console.log(JSON.stringify(spaces.map(({id,name,role})=>({id,name,role})),null,2))
+        else {
+          const selected=spaces.find(item=>item.id===workspace)
+          if (!selected) throw new Error('当前账号无法访问此工作空间')
+          console.log(JSON.stringify(selected.models??[],null,2))
+        }
+        return
+      }
       token=(await client.connectWorkspace(ephemeral,workspace,'resources')).accessToken
     }
+    const overrides=session && await session.read()
+    const effective=overrides?effectiveResources(binding,overrides):binding
+    if (query) {
+      const page=await client.catalog(token,kind,query.q,query.page,query.size)
+      if (page.workspaceId!==workspace) throw new Error('工作空间不匹配')
+      if (binding) {
+        const defaults=new Set(kind==='skill'?effective.skillIds:effective.mcpIds)
+        page.items=page.items.map(item=>({...item,selected:defaults.has(item.id),
+          ...(overrides && {selection:selectionLabel(binding,overrides,kind,item.id)})}))
+      }
+      console.log(JSON.stringify(page,null,2))
+      return
+    }
     const config=await client.listResources(token)
-    const {skills,mcps}=selectedResources(config,workspace)
+    if (config.workspaceId!==workspace || config.plugin!=='dsh') throw new Error('工作空间不匹配')
+    if(toggle){
+      const resourceId=tool.toLowerCase()
+      if(!(kind==='skill'?config.skills:config.mcps).some(item=>item.id===resourceId))throw new Error('资源不可用或已撤销')
+      await session.set(kind,resourceId,id)
+      console.log(JSON.stringify({kind,id:resourceId,enabled:id==='enable'}))
+      return
+    }
+    if(status){
+      const rows=[]
+      for(const [type,items] of [['skill',config.skills],['mcp',config.mcps]])for(const item of items){
+        const selection=selectionLabel(binding,overrides,type,item.id)
+        if(selection)rows.push({kind:type,id:item.id,name:item.name,selection})
+      }
+      console.log(JSON.stringify(rows,null,2))
+      return
+    }
+    const {skills,mcps}=argv[2]==='use' ? config : selectedResources(effective ? {...config,defaults:effective} : config,workspace)
     if (command==='resources') {
       console.log(JSON.stringify({skills,mcps:mcps.map(({id,name,mode})=>({id,name,mode}))},null,2))
     } else if (command==='skill' || command==='skill-run') {

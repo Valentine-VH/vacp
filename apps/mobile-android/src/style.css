@@ -1,0 +1,141 @@
+:root { color-scheme: light; font-family: system-ui, sans-serif; color: #13213c; background: #eef2fa; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+.android-update-prompt {
+  width: min(420px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
+  padding: 20px;
+  border: 1px solid #d8e1ef;
+  border-radius: 18px;
+  background: #fff;
+  color: #13213c;
+}
+.android-update-prompt::backdrop { background: #101b3299; }
+.android-update-prompt[data-mode="night"] { background: #132329; color: #edf7f5; border-color: #32434a; }
+.android-update-prompt h2 { margin: 0; font-size: 20px; }
+.android-update-prompt p { margin: 10px 0; overflow-wrap: anywhere; }
+.android-update-notes { white-space: pre-wrap; }
+.android-update-prompt > div { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.android-update-prompt button {
+  min-height: 44px;
+  padding-inline: 14px;
+  border-radius: 8px;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.android-update-prompt button:last-child { border-color: transparent; background: #254ad6; color: white; }
+.android-update-prompt[data-mode="night"] button:last-child { background: #77edbf; color: #132329; }
+.android-update-prompt button:disabled { opacity: .6; }
+.android-check-update {
+  min-height: 40px;
+  padding-inline: 12px;
+  border-radius: 8px;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.native-shell, .preview-shell { max-width: 560px; margin: auto; padding: max(24px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom)); }
+:where(.native-shell,.preview-shell) :is(header) { padding: 22px; border-radius: 18px 18px 0 0; color: #f3f7ff; background: #111d36; }
+:where(.native-shell,.preview-shell) :is(.brand) { display: flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 700; letter-spacing: .1em; }
+.native-shell header, .preview-shell header { --whale-color: white; }
+:where(.native-shell,.preview-shell) :is(h1) { margin: 8px 0 0; font-size: 23px; }
+:where(.native-shell,.preview-shell) :is(h2) { margin: 0 0 4px; font-size: 17px; }
+:where(.native-shell,.preview-shell) :is(.connections, .panel) { display: grid; gap: 14px; padding: 16px; border: 1px solid #d8e1ef; background: white; }
+:where(.native-shell,.preview-shell) :is(.connections) { border-radius: 0 0 18px 18px; }
+:where(.native-shell,.preview-shell) :is(.panel) { margin-top: 12px; border-radius: 14px; }
+:where(.native-shell,.preview-shell) :is(.actions) { display: flex; flex-wrap: wrap; gap: 8px; }
+:where(.native-shell,.preview-shell) :is(form .actions > button[type="submit"]) { flex: 1; }
+:where(.native-shell,.preview-shell) :is(label) { display: grid; gap: 6px; font-size: 14px; font-weight: 650; }
+:where(.native-shell,.preview-shell) :is(input, textarea, button) { min-height: 46px; padding: 10px 12px; border: 1px solid #b9c6de; border-radius: 8px; font: inherit; font-size: 16px; }
+:where(.native-shell,.preview-shell) :is(input, textarea) { width: 100%; background: #fff; color: inherit; }
+:where(.native-shell,.preview-shell) :is(textarea) { resize: vertical; }
+:where(.native-shell,.preview-shell) :is(button) { border-color: #354bcc; background: #354bcc; color: #fff; font-weight: 700; }
+:where(.native-shell,.preview-shell) :is(button:disabled) { opacity: .55; }
+:where(.native-shell,.preview-shell) :is(.secondary) { border-color: #cbd7ed; background: #f5f7fd; color: #263b70; }
+:where(.native-shell,.preview-shell) :is(.danger) { border-color: #e7bab5; background: #fff7f5; color: #902b22; }
+:where(.native-shell,.preview-shell) :is(.services) { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+:where(.native-shell,.preview-shell) :is(.service) { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; align-items: center; width: 100%; border-color: #e0e6f3; background: #fafbff; color: #13213c; text-align: start; }
+:where(.native-shell,.preview-shell) :is(.service[aria-pressed="true"]) { border-color: #8196ed; background: #edf1ff; }
+:where(.native-shell,.preview-shell) :is(.service strong, .service small) { overflow-wrap: anywhere; }
+:where(.native-shell,.preview-shell) :is(.service small) { grid-column: 1; color: #51617f; font-weight: 400; }
+:where(.native-shell,.preview-shell) :is(.service span) { grid-row: 1 / span 2; grid-column: 2; color: #354bcc; font-size: 12px; }
+:where(.native-shell,.preview-shell) :is(:focus-visible) { outline: 3px solid #8299ff; outline-offset: 2px; }
+:where(.native-shell,.preview-shell) :is(p) { margin: 0; font-size: 14px; line-height: 1.5; }
+:where(.native-shell,.preview-shell) :is(.muted) { color: #52617d; }
+:where(.native-shell,.preview-shell) :is(.notice) { color: #374b78; overflow-wrap: anywhere; }
+:where(.native-shell,.preview-shell) :is(.remove-confirm) { display: grid; gap: 8px; padding: 10px; border-radius: 8px; background: #fff6f4; }
+:where(.native-shell,.preview-shell) :is(.result) { padding: 10px; border-radius: 8px; color: #8a2824; background: #fff0ee; }
+:where(.native-shell,.preview-shell) :is(.result[data-ready="true"]) { color: #145d46; background: #e6f6ee; }
+:where(.native-shell,.preview-shell) :is(.preview-environment) { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+:where(.native-shell,.preview-shell) :is(.preview-environment button) { flex: none; }
+:where(.native-shell,.preview-shell) :is(.native-appearance summary) { cursor: pointer; min-height: 36px; line-height: 36px; }
+.native-shell header > .vacp-pet { float: right; }
+.native-shell[data-mode="paper"] header { background: #254ad6; }
+:root:has(.native-shell[data-mode="night"]) { color-scheme: dark; color: #edf7f5; background: #0c151a; --appearance-bg: #132329; --appearance-line: #50656b; --appearance-accent: #237b64; }
+.native-shell[data-mode="night"] header { background: #17372f; }
+.native-shell[data-mode="night"] :is(.connections,.panel,.service,.secondary,input:not([role="switch"]),textarea) { color: #edf7f5; background: #132329; border-color: #384b52; }
+.native-shell[data-mode="night"] :is(.muted,.notice,.service small) { color: #abc4c5; }
+.native-shell[data-mode="night"] .service[aria-pressed="true"] { border-color: #77edbf; }
+.native-shell[data-mode="night"] .service span { color: #77edbf; }
+.native-shell[data-mode="night"] .actions button:not(.secondary):not(.danger) { color: #102920; background: #77edbf; border-color: #77edbf; }
+.preview-shell[data-entered="true"] {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  height: 100dvh;
+}
+:where(.native-shell,.preview-shell) :is(.preview-workbench) {
+  display: block;
+  justify-self: center;
+  align-self: stretch;
+  width: min(100%, 440px);
+  height: calc(100% - 12px);
+  min-height: 0;
+  margin-top: 12px;
+  border: 1px solid #b9c6de;
+  border-radius: 16px;
+  background: #fff;
+}
+@media (max-height: 650px) {
+  .preview-shell[data-entered="true"] {
+    padding-block: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-bottom));
+  }
+  .preview-shell[data-entered="true"] header { padding-block: 12px; }
+  .preview-shell[data-entered="true"] h1 { margin-top: 4px; font-size: 19px; }
+  .preview-shell[data-entered="true"] .connections { padding: 10px 14px; }
+}
+
+.native-shell.connection-page {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  text-align: center;
+}
+.connection-card {
+  width: min(100%, 320px);
+  padding: 28px 24px;
+  display: grid;
+  justify-items: stretch;
+  gap: 14px;
+  background: #fff;
+  border: 1px solid #d8e1ef;
+  border-radius: 20px;
+  overflow-wrap: anywhere;
+}
+.connection-page[data-mode="night"] .connection-card { background: #132329; border-color: #384b52; }
+.connection-card p { margin-top: 5px; }
+.connection-symbol {
+  justify-self: center;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 3px solid currentColor;
+  border-radius: 50%;
+}
+.connection-symbol.pending { color: #6982d6; border-right-color: transparent; animation: vacp-connecting 1s linear infinite; }
+.connection-symbol.disconnected { color: #b95645; font: bold 23px/1 system-ui; }
+@keyframes vacp-connecting { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .connection-symbol.pending { animation: none; } }

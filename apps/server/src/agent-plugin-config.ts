@@ -1,4 +1,4 @@
-import { All, BadRequestException, Body, ConflictException, Controller, Get, Header, NotFoundException, Param, Post, Put, Req, Res } from '@nestjs/common'
+import { All, BadRequestException, Body, ConflictException, Controller, Get, Header, NotFoundException, Param, Post, Put, Query, Req, Res } from '@nestjs/common'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingHttpHeaders, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
@@ -135,6 +135,31 @@ export class AgentPluginConfigController {
     }
   }
 
+  @Get('catalog/:kind')
+  @Header('Cache-Control','no-store')
+  async catalog(@Req() req:PluginRequest,@Param('kind') kind:string,@Query('q') q='',
+    @Query('page') page='1',@Query('size') size='10') {
+    const session=await requirePluginSession(req)
+    if (!['skill','mcp'].includes(kind)) throw new NotFoundException()
+    if (typeof q!=='string' || q.length>200 || !/^[1-9]\d{0,6}$/.test(page) ||
+        !/^[1-9]\d?$/.test(size) || Number(size)>50) throw new BadRequestException('分页或关键词无效')
+    const skills=kind==='skill'
+    const column=skills?'skill_ids':'mcp_ids'
+    const {rows:[result]}=await pool.query(`
+      WITH authorized AS (
+        SELECT r.id,r.name,${skills?'r.version,r.description':"NULL::text AS version,'' AS description"},
+          COALESCE(r.id=ANY(p.${column}),false) AS selected
+        FROM (${skills?skillQuery:mcpQuery}) r
+        LEFT JOIN vacp_plugin_profiles p ON p.workspace_id=$1 AND p.plugin=$2
+        WHERE ($3::boolean OR r.id=ANY(p.${column}))
+          AND strpos(lower(concat_ws(' ',r.name,${skills?'r.description,':''}r.id::text)),lower($4))>0
+      ), items AS (SELECT * FROM authorized ORDER BY name,id LIMIT $5 OFFSET $6)
+      SELECT (SELECT count(*)::int FROM authorized) AS total,
+        COALESCE((SELECT json_agg(items ORDER BY name,id) FROM items),'[]'::json) AS items
+    `,[session.workspaceId,session.plugin,Boolean(session.accountId),q,Number(size),(Number(page)-1)*Number(size)])
+    return {...result,workspaceId:session.workspaceId,page:Number(page),size:Number(size),hasNext:Number(page)*Number(size)<result.total}
+  }
+
   @All('mcps/:id')
   async proxyMcp(@Req() req:McpRequest,@Res() reply:McpReply,@Param('id') id:string,@Body() body:unknown) {
     const session=await requirePluginSession(req)
@@ -146,7 +171,7 @@ export class AgentPluginConfigController {
       WHERE m.workspace_id=$1 AND m.id=$3 AND m.enabled AND m.auth<>'none'
         AND ($4::boolean OR EXISTS(SELECT 1 FROM vacp_plugin_profiles p
           WHERE p.workspace_id=m.workspace_id AND p.plugin=$2 AND m.id=ANY(p.mcp_ids)))
-    `,[session.workspaceId,session.plugin,id,Boolean(session.accountId && session.purpose!=='resources')])
+    `,[session.workspaceId,session.plugin,id,Boolean(session.accountId)])
     if (!target || !mcpProxyAllowed(target.endpoint)) throw new NotFoundException('MCP 服务未授权或代理来源未配置')
     const headers=new Headers({Accept:'application/json, text/event-stream'})
     const protocol=req.headers['mcp-protocol-version']
@@ -209,7 +234,7 @@ export class AgentPluginConfigController {
       WHERE i.workspace_id=$1 AND r.id=$3 AND r.review_status='approved'
         AND ($4::boolean OR EXISTS(SELECT 1 FROM vacp_plugin_profiles p
           WHERE p.workspace_id=i.workspace_id AND p.plugin=$2 AND r.id=ANY(p.skill_ids)))
-    `,[session.workspaceId,session.plugin,id,Boolean(session.accountId && session.purpose!=='resources')])
+    `,[session.workspaceId,session.plugin,id,Boolean(session.accountId)])
     if (!skill) throw new NotFoundException('未授权该技能版本')
     return skill
   }

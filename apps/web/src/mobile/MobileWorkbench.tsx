@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Activity, useCallback, useEffect, useMemo, useState } from 'react'
 import { Alert, Button, ConfigProvider, Form, Input, Segmented, Typography, theme } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import { AppstoreOutlined, FolderOutlined, MessageOutlined, RobotOutlined, TeamOutlined } from '@ant-design/icons'
-import { AppearanceSettings, useAppearance } from '@vacp/mobile-ui'
+import { AppearanceSettings, useAppearance, useNativeBack } from '@vacp/mobile-ui'
 import DshConversations from '../DshConversations'
 import { CertificateLoginNotice } from '../SystemCertificates'
 import { AgentTeams } from '../AgentTeams'
 import { AgentDevices } from './MobileDevices'
-import { WorkbenchContext, type Api, type Draft, type User, type WorkbenchTransport } from './transport'
+import { ServerLinkContext, type ServerLink, WorkbenchContext, type Api, type Draft, type User, type WorkbenchTransport } from './transport'
 import '@vacp/mobile-ui/style.css'
 import './workbench.css'
 import './chat-thread.css'
@@ -65,8 +65,8 @@ function AuthorizationCodeLogin({authorization,onLogin}: {
   </Form>
 }
 
-export function MobileWorkbench({ transport, service, manage, updateSettings }: {
-  transport: WorkbenchTransport; service?: string; manage?: () => void; updateSettings?: import('react').ReactNode
+export function MobileWorkbench({ transport, service, manage, updateSettings, serverLink }: {
+  transport: WorkbenchTransport; serverLink?:ServerLink; service?: string; manage?: () => void; updateSettings?: import('react').ReactNode
 }) {
   const {mode} = useAppearance()
   const insecureWeb=!manage && !window.isSecureContext
@@ -84,6 +84,12 @@ export function MobileWorkbench({ transport, service, manage, updateSettings }: 
     }).finally(()=>{if(live)setBusy(false)})
     return ()=>{live=false}
   },[transport,attempt,insecureWeb])
+  useEffect(()=>{
+    if(user)return
+    const retry=()=>setAttempt(n=>n+1)
+    window.addEventListener('vacp-reconnected',retry)
+    return ()=>window.removeEventListener('vacp-reconnected',retry)
+  },[user])
   const api:Api = useCallback(async <T,>(path:string, method?:string, body?:object) => {
     try { return await transport.api<T>(path,method,body) }
     catch(e) { if((e as {status?:number})?.status===401)setUser(undefined); throw e }
@@ -99,14 +105,15 @@ export function MobileWorkbench({ transport, service, manage, updateSettings }: 
     try { await transport.logout();setUser(undefined) }
     catch(e){if(manage)setUser(undefined);setError(reason(e))}
   }
+  useNativeBack('detail',!user && loginMode==='code',()=>setLoginMode('password'))
   const night=mode==='night'
-  return <ConfigProvider locale={zhCN} theme={{algorithm:night?theme.darkAlgorithm:theme.defaultAlgorithm,
+  return <ServerLinkContext.Provider value={serverLink}><ConfigProvider locale={zhCN} theme={{algorithm:night?theme.darkAlgorithm:theme.defaultAlgorithm,
     token:{colorPrimary:night?'#77edbf':'#254ad6',borderRadius:12,controlHeight:40,
       colorText:night?'#edf7f5':'#182437',colorTextSecondary:night?'#a4bbba':'#526176',
       ...(night&&{colorBgBase:'#0c151a',colorBgContainer:'#132329',colorBgElevated:'#1a2a30'})}}}>
     <div className="mobile-workbench" data-mode={mode}>
-      {insecureWeb ? <div className="mw-auth"><span className="mw-brand"><i/>VACP</span><h1>连接工作台</h1><p>请使用 HTTPS 网页登录。仅提供 HTTP 的服务可以在 VACP APK 中配对，使用证书指纹建立加密通道。</p></div> : user ? <Dashboard key={user.id} {...{user,transport,api,service,manage,logout,updateSettings}} /> :
-        <div className="mw-auth"><span className="mw-brand"><i/>VACP</span><div className="mw-auth-form">
+      {insecureWeb ? <div className="mw-auth"><span className="mw-brand"><span className="vacp-whale" aria-hidden="true"/>VACP</span><h1>连接工作台</h1><p>请使用 HTTPS 网页登录。仅提供 HTTP 的服务可以在 VACP APK 中配对，使用证书指纹建立加密通道。</p></div> : user ? <Dashboard key={user.id} {...{user,transport,api,service,manage,logout,updateSettings}} /> :
+        <div className="mw-auth"><span className="mw-brand"><span className="vacp-whale" aria-hidden="true"/>VACP</span><div className="mw-auth-form">
           <h1>登录工作台</h1>{service && <p>{service}</p>}
           {error && <Alert type="error" title={error} action={<Button type="text" onClick={()=>setAttempt(n=>n+1)}>重试连接</Button>} />}
           {transport.authorization && <Segmented block aria-label="登录方式" value={loginMode} onChange={value=>{setLoginMode(value);setError('')}}
@@ -119,7 +126,16 @@ export function MobileWorkbench({ transport, service, manage, updateSettings }: 
           {manage ? <Button block type="text" onClick={manage}>管理服务连接</Button> : <a href="#workspace">注册或管理账号</a>}
         </div></div>}
     </div>
-  </ConfigProvider>
+  </ConfigProvider></ServerLinkContext.Provider>
+}
+
+function CachedTab({active,children}:{active:boolean;children:import('react').ReactNode}) {
+  const [visited,setVisited]=useState(active)
+  if(active && !visited)setVisited(true)
+  if(!active && !visited)return null
+  return <Activity mode={active?'visible':'hidden'}>
+    <main className="mw-page" data-active={active}>{children}</main>
+  </Activity>
 }
 
 function Dashboard({user,transport,api,service,manage,logout,updateSettings}:{
@@ -131,9 +147,22 @@ function Dashboard({user,transport,api,service,manage,logout,updateSettings}:{
   const [error,setError]=useState('')
   const [loading,setLoading]=useState(true)
   const [reload,setReload]=useState(0)
-  const [initialDevice,setInitialDevice]=useState<string>()
+  const [initialDevice,setInitialDevice]=useState<{id:string;visit:number}>()
   const space=spaces.find(item=>item.id===spaceId)
   const ctx=useMemo(()=>({transport,compact:true,drafts:new Map<string,Draft>(),navigation:new Map<string,string>()}),[transport,spaceId])
+  const tabApi:Api=useMemo(()=>{
+    let devices:Promise<unknown>|undefined
+    let expires=0
+    return <T,>(path:string,method?:string,body?:object):Promise<T>=>{
+      if(path!=='dsh-conversations/devices' || (method && method!=='GET'))return api<T>(path,method,body)
+      if(!devices || Date.now()>=expires){
+        expires=Infinity
+        devices=api<T>(path).then(result=>{expires=Date.now()+1500;return result},
+          error=>{devices=undefined;throw error})
+      }
+      return devices as Promise<T>
+    }
+  },[api,spaceId])
   useEffect(()=>{
     let live=true
     setLoading(true)
@@ -148,26 +177,28 @@ function Dashboard({user,transport,api,service,manage,logout,updateSettings}:{
     window.addEventListener('hashchange',change)
     return ()=>window.removeEventListener('hashchange',change)
   },[])
-  function go(next:Page){setPage(next);window.location.hash=next}
+  const [returnToAgent,setReturnToAgent]=useState(false)
+  useNativeBack('page',page==='chat' && returnToAgent,()=>go('agent'))
+  function go(next:Page){setReturnToAgent(false);setPage(next);window.location.hash=next}
   return <WorkbenchContext.Provider value={ctx}>
-    <header className="mw-bar"><span className="mw-brand"><i/>VACP</span>
+    <header className="mw-bar"><span className="mw-brand"><span className="vacp-whale" aria-hidden="true"/>VACP</span>
       <label className="mw-space"><FolderOutlined/><select aria-label="VACP 工作空间" value={spaceId} onChange={event=>{
         setInitialDevice(undefined);setSpaceId(event.target.value)
       }}>{spaces.length ? spaces.map(item=><option key={item.id} value={item.id}>{item.name}</option>) : <option value="">无工作空间</option>}</select></label></header>
     {!manage && user.platformRole==='super_admin' && <CertificateLoginNotice api={api}/>}
-    <main className="mw-page" key={spaceId+'/'+page}>
+    <section key={spaceId} style={{display:'contents'}}>
       {error && <Alert type="warning" title={error} action={<Button size="small" onClick={()=>setReload(n=>n+1)}>重试</Button>}/>}
-      {page==='chat' && <DshConversations api={api} initialDevice={initialDevice}/>}
-      {page==='agent-teams' && (space ? <AgentTeams workspaceId={space.id} userId={user.id} userEmail={user.email}
-        writable={space.role!=='viewer'} canManage={space.permissions.includes('members:manage')} api={api}/> : <p>{loading?'正在读取工作空间…':'加入工作空间后可使用 Team。'}</p>)}
-      {page==='agent' && <AgentDevices api={api} workspaceId={spaceId} webAuthorization={!manage} open={id=>{setInitialDevice(id);go('chat')}}/>}
-      {page==='more' && <><h1>更多</h1><section className="mw-block"><strong>{user.email}</strong>{service && <p>{service}</p>}
+      <CachedTab active={page==='chat'}><DshConversations key={initialDevice?.visit} api={tabApi} initialDevice={initialDevice?.id}/></CachedTab>
+      <CachedTab active={page==='agent-teams'}>{space ? <AgentTeams workspaceId={space.id} userId={user.id} userEmail={user.email}
+        writable={space.role!=='viewer'} canManage={space.permissions.includes('members:manage')} api={api}/> : <p>{loading?'正在读取工作空间…':'加入工作空间后可使用 Team。'}</p>}</CachedTab>
+      <CachedTab active={page==='agent'}><AgentDevices api={tabApi} workspaceId={spaceId} webAuthorization={!manage} open={id=>{setInitialDevice(prev=>({id,visit:(prev?.visit??0)+1}));go('chat');setReturnToAgent(true)}}/></CachedTab>
+      <CachedTab active={page==='more'}><h1>更多</h1><section className="mw-block"><strong>{user.email}</strong>{service && <p>{service}</p>}
         {manage ? <Button onClick={manage}>管理服务连接</Button> : <><a href="#workspace">工作空间管理</a>
           {space && <a href="#apps">下载 Android App</a>}</>}</section>
         <section className="mw-block"><AppearanceSettings/></section>
         {updateSettings}
-        {manage && <DeviceGrants api={api}/>}<Button block danger onClick={()=>void logout()}>退出登录</Button></>}
-    </main>
+        {manage && <DeviceGrants api={api}/>}<Button block danger onClick={()=>void logout()}>退出登录</Button></CachedTab>
+    </section>
     <nav className="mw-nav" aria-label="应用导航">{tabs.map(({id,label,Icon})=><button key={id} aria-current={page===id?'page':undefined} onClick={()=>go(id)}><Icon/>{label}</button>)}</nav>
   </WorkbenchContext.Provider>
 }

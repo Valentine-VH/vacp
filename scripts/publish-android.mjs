@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { releaseDirectory } from '../apps/server/src/deployment-pairing.ts'
 
@@ -52,6 +53,7 @@ try {
       if (error.code!=='ENOENT') throw error
       return null
     })
+    let compatibleApks=[]
     if (previous) {
       if (versionCode<=previous.versionCode) throw new Error('构建号必须大于当前已发布版本')
       const base=`vacp-android-${previous.version}`
@@ -61,13 +63,16 @@ try {
         signers(join(destination,file))!==signer) {
         throw new Error('新 APK 必须使用当前正式包的签名证书')
       }
+      const comparator=new URL('../apps/mobile-android/android/app/src/main/java/space/vacp/mobile/NativeCompatibility.java',import.meta.url)
+      const compatible=execFileSync(java,[fileURLToPath(comparator),join(destination,file),String(previous.versionCode),pending,String(versionCode)],{encoding:'utf8'}).trim()==='true'
+      if (compatible) compatibleApks=[previous.sha256,...(previous.compatibleApks??[])].slice(0,128)
     }
     const digest=createHash('sha256')
     for await (const chunk of createReadStream(pending)) digest.update(chunk)
     const sha256=digest.digest('hex')
     const manifest=join(stage,'android-update.json')
     const filename=`vacp-android-${version}-b${versionCode}.apk`
-    await writeFile(manifest,JSON.stringify({version,versionCode,filename,sha256,notes:values.notes},null,2)+'\n')
+    await writeFile(manifest,JSON.stringify({version,versionCode,filename,sha256,compatibleApks,notes:values.notes},null,2)+'\n')
     await rename(pending,join(destination,filename))
     await rename(manifest,manifestPath)
     console.log(`已发布 ${filename} · 构建 ${versionCode} · SHA-256 ${sha256}`)

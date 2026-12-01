@@ -79,7 +79,7 @@ function releaseEntries() {
   })
 }
 
-type AndroidUpdate = {filename:string;version:string;versionCode:number;sha256:string;notes:string}
+type AndroidUpdate = {compatibleApks?:string[];filename:string;version:string;versionCode:number;sha256:string;notes:string}
 
 async function androidUpdate(): Promise<AndroidUpdate | null> {
   let manifest: Partial<AndroidUpdate> | null
@@ -100,7 +100,9 @@ async function androidUpdate(): Promise<AndroidUpdate | null> {
     throw error
   })
   if (!info?.isFile() || info.size < 1 || info.size > 100 * 1024 * 1024) return null
-  return {filename,version,versionCode,sha256,notes:typeof notes === 'string' ? notes.slice(0,1000) : ''}
+  const hashes=manifest?.compatibleApks
+  const compatibleApks=Array.isArray(hashes) && hashes.length<=128 && hashes.every(h=>typeof h==='string' && /^[a-f0-9]{64}$/.test(h)) ? hashes : undefined
+  return {filename,version,versionCode,sha256,compatibleApks,notes:typeof notes === 'string' ? notes.slice(0,1000) : ''}
 }
 
 @Controller('api/v1/mobile/updates/android')

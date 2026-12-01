@@ -48,13 +48,16 @@ export async function claimTeamDshTask(node:string) {
     if (!task) { await db.query('COMMIT'); return }
     const model=await defaultGatewayModel(db,task.workspace)
     const {rows:files}=task.parentId ? {rows:[]} : await db.query<{name:string;content:Buffer}>(`
-      SELECT name,content FROM vacp_team_files WHERE message_id=$1 ORDER BY position
+      SELECT f.name,CASE WHEN f.cached_bytes IS NULL THEN f.content ELSE c.payload END AS content
+      FROM vacp_team_files f LEFT JOIN vacp_team_file_cache c ON c.file_id=f.id AND c.expires_at>now()
+      WHERE f.message_id=$1 ORDER BY f.position
     `,[task.context.messageId])
     if (files.length) {
       const settings = await readFileRelaySettings(db)
-      if (!settings.enabled || files.length>settings.maxFiles || files.reduce((n,file)=>n+file.content.length,0)>settings.maxTotalKiB*1024) {
+      const expired=files.some(file=>!file.content)
+      if (expired || !settings.enabled || files.length>settings.maxFiles || files.reduce((n,file)=>n+file.content.length,0)>settings.maxTotalKiB*1024) {
         await db.query(`UPDATE vacp_mock_tasks SET status='succeeded',runtime_error=$2 WHERE id=$1`,
-          [task.id,'附件中转已停用或超过当前限制。'])
+          [task.id,expired?'附件缓存已过期，请重新上传。':'附件中转已停用或超过当前限制。'])
         await db.query('COMMIT')
         teamChanged(task.context.roomId)
         return

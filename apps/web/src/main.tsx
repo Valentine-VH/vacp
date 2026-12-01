@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { createRoot } from 'react-dom/client'
-import { useLayoutEffect, useEffect, useState, lazy, Suspense } from 'react'
-import { ConfigProvider, theme } from 'antd'
+import { useSyncExternalStore, useLayoutEffect, useEffect, useState, lazy, Suspense } from 'react'
+import { Alert, Button, ConfigProvider, theme } from 'antd'
 import { useAppearance, useMobileViewport } from '@vacp/mobile-ui'
 import zhCN from 'antd/locale/zh_CN'
 import App from './App'
@@ -9,6 +9,7 @@ import 'antd/dist/reset.css'
 import './console.css'
 import '@vacp/mobile-ui/style.css'
 
+import { backendAttempt, observeBackend, reconnectBackend } from './backendConnection'
 import { webTransport } from './mobile/transport'
 const Workbench = lazy(()=>import('./mobile/MobileWorkbench').then(module=>({default:module.MobileWorkbench})))
 const ClientAuthorization = lazy(()=>import('./ClientAuthorization'))
@@ -19,6 +20,7 @@ function Console() {
     window.addEventListener('hashchange',change)
     return ()=>window.removeEventListener('hashchange',change)
   },[])
+  const attempt=useSyncExternalStore(observeBackend,backendAttempt)
   const mobile = useMobileViewport()
   const { mode } = useAppearance()
   const night = mobile && mode === 'night'
@@ -37,8 +39,13 @@ function Console() {
     },
     components: { Table: { headerBg: night ? '#172b30' : '#f6f8fd', headerColor: night ? '#dbefea' : '#34425e' } },
   }}>
+    {attempt>0 && <div className="vacp-backend-notice" role="status"><Alert type="info"
+      title={attempt>3?'自动重连已停止':`正在重连（${attempt}/3）…`}
+      action={attempt>3 && <Button onClick={()=>void reconnectBackend()}>重新连接</Button>}/></div>}
+    <div style={{display:attempt?'none':'contents'}}>
     {hash.split('?')[0]==='authorize' ? <Suspense fallback={null}><ClientAuthorization key={hash} hash={hash}/></Suspense> :
       (mobile || (import.meta.env.DEV && new URLSearchParams(location.search).get('view')==='mobile')) && ['', 'chat','agent-teams','agent','more'].includes(hash) ? <Suspense fallback={null}><Workbench transport={webTransport}/></Suspense> : <App />}
+    </div>
   </ConfigProvider>
 }
 createRoot(document.getElementById('app')!).render(<Console />)

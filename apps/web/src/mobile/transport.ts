@@ -1,3 +1,4 @@
+import { backendFetch } from '../backendConnection'
 import { createContext, useContext, useEffect, useRef } from 'react'
 
 export function chatRequestId() {
@@ -25,9 +26,9 @@ export type WorkbenchTransport = {
 }
 
 export const webApi: Api = async (path, method = 'GET', body) => {
-  const response = await fetch('/api/v1/' + path, {
+  const response = await backendFetch('/api/v1/' + path, {
     method, headers: body ? { 'Content-Type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined, cache: 'no-store', signal: AbortSignal.timeout(30_000),
+    body: body ? JSON.stringify(body) : undefined, cache: 'no-store',
   })
   if (!response.ok) {
     const detail = await response.json().catch(() => null)
@@ -58,9 +59,13 @@ export function saveDraft(drafts: Drafts | undefined, key: string, change: Parti
   if (drafts.size>16) drafts.delete(drafts.keys().next().value!)
 }
 
+export type ServerLink = {name:string;origin:string;security:string;state:string;verifiedAt?:number}
+export const ServerLinkContext=createContext<ServerLink|undefined>(undefined)
 export const WorkbenchContext = createContext<{transport: WorkbenchTransport; compact: boolean; drafts?: Drafts; navigation?: Map<string,string>}>(
   { transport: webTransport, compact: false })
 export const useWorkbench = () => useContext(WorkbenchContext)
+
+import { useNativeBack } from '@vacp/mobile-ui'
 
 // Add an actual history entry so the Android back gesture and the in-page arrow agree.
 export function useThreadBack(open:boolean, key:string, back:()=>void) {
@@ -74,11 +79,13 @@ export function useThreadBack(open:boolean, key:string, back:()=>void) {
     window.addEventListener('popstate',pop)
     return ()=>window.removeEventListener('popstate',pop)
   },[compact,open,key])
-  return ()=>{if(compact && history.state?.vacpThread===key) history.back();else onBack.current()}
+  const close=()=>{if(compact && history.state?.vacpThread===key) history.back();else onBack.current()}
+  useNativeBack('detail',compact && open,close)
+  return close
 }
 
 // Each subscription starts with an authoritative snapshot. Resuming a stream never sends a prompt.
-export function watch(transport: WorkbenchTransport, path: string, data: (text: string) => void, lost = () => {}) {
+export function watch(transport: WorkbenchTransport, path: string, data: (text: string) => void, lost: (attempt:number)=>void = () => {}) {
   let stopped = false
   let epoch = 0
   let failures = 0
@@ -95,15 +102,18 @@ export function watch(transport: WorkbenchTransport, path: string, data: (text: 
       data(text)
     }, () => {
       if (stopped || current!==epoch) return
-      lost()
       clearTimeout(timer)
-      const backoff = Math.min(15_000, 1000 * 2 ** Math.min(failures++,4))
+      lost(++failures)
+      if(failures>3)return
+      const backoff = 1000 * 2 ** (failures-1)
       timer = setTimeout(connect, backoff)
     })
   }
-  const resume = () => { failures=0; lost(); connect() }
+  const resume = () => { if(failures>3)return; lost(0); connect() }
+  const restart = () => { failures=0;resume() }
   connect()
   document.addEventListener('visibilitychange', resume)
+  window.addEventListener('vacp-reconnected',restart)
   window.addEventListener('online', resume)
   window.addEventListener('offline', resume)
   return () => {
@@ -111,6 +121,7 @@ export function watch(transport: WorkbenchTransport, path: string, data: (text: 
     clearTimeout(timer)
     close()
     document.removeEventListener('visibilitychange',resume)
+    window.removeEventListener('vacp-reconnected',restart)
     window.removeEventListener('online',resume)
     window.removeEventListener('offline',resume)
   }

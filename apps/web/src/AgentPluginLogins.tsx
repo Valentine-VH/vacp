@@ -3,27 +3,36 @@ import { Alert, Button, Empty, Popconfirm, Select, Space, Spin, Table, Tag, Typo
 
 type Plugin = 'dsh' | 'opencode'
 const names:Record<Plugin,string> = {dsh:'DeepSeek Harness',opencode:'OpenCode'}
-const statuses:Record<string,string> = {active:'已登录',expired:'已过期',revoked:'已撤销'}
-type Session = {
+export const statuses:Record<string,string> = {active:'已登录',expired:'已过期',revoked:'已撤销'}
+export type PluginLogin = {
   id:string; userId:string; email:string; plugin:Plugin; device:string; pluginVersion:string
   createdAt:string; lastSeen:string; expiresAt:string; status:string
   instances?: {id:string;hostName:string;pluginVersion:string;lastSeen:string}[]
 }
-type DeviceRow = Session & { instanceId:string; hostName?:string }
+type DeviceRow = PluginLogin & { instanceId:string; hostName?:string }
 type Api = <T>(path:string,method?:string,body?:object)=>Promise<T>
 
 const date = (value:string) => new Date(value).toLocaleString('zh-CN')
+
+export function loginDevices(sessions:PluginLogin[]):DeviceRow[] {
+  return sessions.flatMap(row =>
+    row.instances?.length
+      ? row.instances.map(instance => ({ ...row, instanceId:instance.id, hostName:instance.hostName,
+        pluginVersion:instance.pluginVersion, lastSeen:instance.lastSeen }))
+      : [{ ...row, instanceId:row.id }],
+  )
+}
 
 export function AgentPluginLogins({workspaceId,api}:{
   workspaceId:string;api:Api
 }) {
   const base='workspaces/'+workspaceId+'/agent-plugin-sessions'
-  const [sessions,setSessions]=useState<Session[]>([])
+  const [sessions,setSessions]=useState<PluginLogin[]>([])
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
   const [filter,setFilter]=useState<Plugin>()
 
-  async function refresh() { setSessions(await api<Session[]>(base)) }
+  async function refresh() { setSessions(await api<PluginLogin[]>(base)) }
   async function run(action:()=>Promise<void>) {
     setError('')
     setBusy(true)
@@ -33,12 +42,7 @@ export function AgentPluginLogins({workspaceId,api}:{
   }
 
   useEffect(()=>{void run(refresh)},[base,api])
-  const rows: DeviceRow[] = sessions.filter(row=>!filter || row.plugin===filter).flatMap(row =>
-    row.instances?.length
-      ? row.instances.map(instance => ({ ...row, instanceId:instance.id, hostName:instance.hostName,
-        pluginVersion:instance.pluginVersion, lastSeen:instance.lastSeen }))
-      : [{ ...row, instanceId:row.id }],
-  )
+  const rows = loginDevices(sessions.filter(row=>!filter || row.plugin===filter))
   const empty = '当前工作空间暂无可见的插件登录设备。'
 
   function instance(row:DeviceRow) {

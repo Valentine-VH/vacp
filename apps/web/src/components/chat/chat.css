@@ -136,3 +136,44 @@
   .vacp-chat-composer .ant-btn { min-height: 36px; }
   .vacp-chat-assistant .x-markdown table { display: block; max-width: 100%; overflow-x: auto; }
 }
+
+.vacp-chat-transcript:has(> .vacp-chat-floating-pet) {
+  position: relative;
+  --floating-pet-height: clamp(58px, 22vw, 90px);
+  --floating-pet-width: clamp(84px, 29vw, 122px);
+}
+.vacp-chat-floating-pet {
+  position: absolute;
+  inset-inline-end: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+.vacp-chat-floating-pet button { pointer-events: auto; }
+.vacp-chat-transcript:has(.vacp-chat-floating-pet .vacp-pet) .ant-bubble-list-scroll-content::after {
+  content: '';
+  display: block;
+  flex: none;
+  height: var(--floating-pet-height);
+}
+.vacp-chat-floating-pet .vacp-pet-body {
+  width: var(--floating-pet-width);
+  height: var(--floating-pet-height);
+  align-items: end;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+.vacp-chat-floating-pet .vacp-pet-body:focus:not(:focus-visible) { outline: none; }
+.vacp-chat-floating-pet .vacp-pet canvas {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  object-fit: contain;
+  object-position: right bottom;
+  pointer-events: none;
+}

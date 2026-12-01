@@ -62,6 +62,7 @@ test('isolated API validates certificate rotation, Android releases and Team mes
   env.VACP_MOBILE_HTTPS_ORIGIN = origin.replace('http:','https:')
   env.VACP_MCP_ALLOWED_ORIGINS=mcpOrigin
   env.VACP_MCP_ENCRYPTION_KEY=randomBytes(32).toString('hex')
+  env.VACP_TEAM_FILE_CACHE_MIB='1'
   let child
   async function stop() {
     if (child && child.exitCode===null && child.signalCode===null) {
@@ -98,6 +99,18 @@ test('isolated API validates certificate rotation, Android releases and Team mes
   }
   await boot()
   const owner=await account('admin@example.test'), member=await account('member@example.test')
+  for(const email of ['admin@example.test','member@example.test']){
+    const auth=await fetch(base+'mobile/auth/login',{method:'POST',headers:{'x-forwarded-proto':'https','content-type':'application/json'},body:JSON.stringify({email,password:passwords.get(email),device:'Android fixture'})})
+    assert.equal(auth.status,200)
+    const {access}=await auth.json()
+    assert.equal((await fetch(base+'mobile/app/auth/me',{headers:{'x-forwarded-proto':'https',authorization:'Bearer '+access}})).status,200)
+  }
+  const connectedApps=async(cookie)=>(await (await call('app-connections','GET',cookie)).json()).map(item=>item.email).sort()
+  assert.equal((await call('app-connections')).status,401)
+  assert.deepEqual(await connectedApps(member),['member@example.test'])
+  assert.deepEqual(await connectedApps(owner),['admin@example.test','member@example.test'])
+  await db.query(`UPDATE ${schema}.vacp_mobile_sessions SET connected_at=now()-interval '66 seconds'`)
+  assert.deepEqual(await connectedApps(owner),[])
   const updateSettings='system/settings/android-updates'
   const updatePath='mobile/updates/android'
   const mobileUpdate=(suffix='')=>fetch(base+updatePath+suffix,{headers:{'x-forwarded-proto':'https'}})
@@ -164,6 +177,32 @@ test('isolated API validates certificate rotation, Android releases and Team mes
   assert.ok(delivered[0].taskId)
   assert.equal((await (await call(messages,'GET',owner)).json()).length,1)
   assert.equal((await call(messages,'POST',owner,{...payload,content:'Different content'})).status,409)
+  await db.query(`UPDATE ${schema}.vacp_mock_nodes SET dsh_team_files=true WHERE id=$1`,[node.id])
+  await db.query(`UPDATE ${schema}.vacp_file_relay_settings SET enabled=true`)
+  const attachment={content:'Cache test',clientMessageId:randomUUID(),files:[{name:'note.txt',data:Buffer.from('hello').toString('base64')}]}
+  const posted=await call(messages,'POST',owner,attachment)
+  assert.equal(posted.status,201,await posted.clone().text())
+  const {id:messageId}=await posted.json()
+  assert.equal((await call(messages,'POST',owner,attachment)).status,201)
+  const {rows:[file]}=await db.query(`SELECT id,cached_bytes FROM ${schema}.vacp_team_files WHERE message_id=$1`,[messageId])
+  assert.equal(file.cached_bytes,5)
+  const path=workspace+'/agent-teams/rooms/'+team.id+'/files/'+file.id
+  assert.equal(await (await call(path,'GET',owner)).text(),'hello')
+  await db.query(`UPDATE ${schema}.vacp_team_file_cache SET payload=convert_to(repeat('a',1048576),'UTF8') WHERE file_id=$1`,[file.id])
+  const cachePath='system/settings/file-cache'
+  assert.equal((await call(cachePath,'GET',member)).status,403)
+  const cacheSpace=await (await call('workspaces','POST',owner,{name:'Other cache'})).json()
+  assert.equal((await call(cachePath+'/'+cacheSpace.id,'PUT',owner,{quotaMiB:8,ttlHours:6})).status,200)
+  const usage=await (await call(cachePath,'GET',owner)).json()
+  assert.equal(usage.find(r=>r.id===room.id).usedBytes,1048576)
+  const otherUsage=usage.find(r=>r.id===cacheSpace.id)
+  assert.deepEqual([otherUsage.quotaMiB,otherUsage.ttlHours,otherUsage.usedBytes],[8,6,0])
+  const next={...attachment,clientMessageId:randomUUID()}
+  assert.equal((await call(messages,'POST',owner,next)).status,503)
+  await db.query(`UPDATE ${schema}.vacp_team_file_cache SET expires_at=now() WHERE file_id=$1`,[file.id])
+  assert.equal((await call(path,'GET',owner)).status,410)
+  assert.equal((await call(messages,'POST',owner,next)).status,201)
+  assert.equal((await db.query(`SELECT count(*)::int AS n FROM ${schema}.vacp_team_file_cache`)).rows[0].n,1)
   assert.equal((await call(market+'/dsh/versions/0.0.1/install-link','POST',owner,{})).status,503)
   const expiredDraft=await preview(expired.revision)
   const meta=join(state,'drafts',expiredDraft.id,'draft.json')
@@ -222,7 +261,7 @@ test('isolated API validates certificate rotation, Android releases and Team mes
       : '#!/bin/sh\nexec "$VACP_DSH_TEST_NODE" "$VACP_DSH_TEST_CHILD" "$@"\n',{mode:0o700})
   Object.assign(cliEnv,{PATH:root+delimiter+env.PATH,VACP_DSH_TEST_NODE:process.execPath,VACP_DSH_TEST_CHILD:headless})
   async function runCli(...args) {
-    const command=spawn(process.execPath,[cli,room.id,...args],{env:cliEnv,windowsHide:true,stdio:'pipe'})
+    const command=spawn(process.execPath,[cli,...(args[0]==='--dsh-workspace'?args:[room.id,...args])],{env:cliEnv,windowsHide:true,stdio:'pipe'})
     const stdout=[],stderr=[]
     command.stdout.on('data',chunk=>stdout.push(chunk))
     command.stderr.on('data',chunk=>stderr.push(chunk))
@@ -246,6 +285,38 @@ test('isolated API validates certificate rotation, Android releases and Team mes
   assert.equal(JSON.parse(echoed.stdout).content[0].text,'CLI exercised the authenticated MCP')
   assert.equal((await saveDefaults(owner,[],[])).status,200)
   assert.equal((await runCli('skill',releaseId)).status,1)
+  const search=await runCli('skill','search',releaseId,'--size','1')
+  assert.equal(search.status,0,search.stderr)
+  const found=JSON.parse(search.stdout)
+  assert.deepEqual(found.items.map(row=>[row.id,row.selected]),[[releaseId,false]])
+  assert.equal(found.total,1)
+  const empty=await runCli('mcp','list','--page','2','--size','1')
+  assert.equal(empty.status,0,empty.stderr)
+  assert.deepEqual(JSON.parse(empty.stdout).items,[])
+  const explicit=await runCli('skill','use',releaseId)
+  assert.equal(explicit.status,0,explicit.stderr)
+  assert.equal(explicit.stdout.trim(),content)
+  const toolUse=await runCli('mcp','use',mcpId,'echo','{"text":"one-time"}')
+  assert.equal(toolUse.status,0,toolUse.stderr)
+  assert.equal(JSON.parse(toolUse.stdout).content[0].text,'one-time')
+  cliEnv.VACP_DSH_PROFILE_DIR=root
+  const {writeBinding}=await import('../../../plugins/dsh/resource-bindings.js')
+  await writeBinding(root,{serverAddress:origin,email:cliEnv.VACP_DSH_EMAIL},'g',
+    {workspace:room.id,skillIds:[releaseId],mcpIds:[]})
+  const inSession=async(session,...args)=>{
+    const result=await runCli('--dsh-workspace','g','--session',session,...args)
+    assert.equal(result.status,0,result.stderr)
+    return result.stdout.trim()
+  }
+  await inSession('a','skill','disable',releaseId)
+  await inSession('a','mcp','enable',mcpId)
+  const statuses=JSON.parse(await inSession('a','status'))
+  assert.equal(statuses.find(row=>row.id===releaseId).selection,'本会话已停用')
+  assert.equal(statuses.find(row=>row.id===mcpId).selection,'本会话启用')
+  assert.deepEqual(JSON.parse(await inSession('a','resources')).skills,[])
+  assert.equal(await inSession('a','skill','use',releaseId),content)
+  const inherited=JSON.parse(await inSession('b','status'))
+  assert.deepEqual(inherited.map(row=>[row.id,row.selection]),[[releaseId,'工作区默认']])
   const {discoverRotatedPin}=await import('../../../plugins/dsh/encrypted-transport.js')
   assert.equal(await discoverRotatedPin(origin,active.certificate.fingerprint),pin)
   assert.equal(await discoverRotatedPin(origin,'0'.repeat(64)),undefined)

@@ -1,3 +1,4 @@
+import { PetCompanion, type PetState } from '@vacp/mobile-ui'
 import { lazy, memo, Suspense, useState, type ReactNode } from 'react'
 import { Avatar, Button, Flex, Typography } from 'antd'
 import {
@@ -32,6 +33,8 @@ export type ChatMessage = {
 }
 
 export type ChatTranscriptProps = {
+  mobileStats?: ReactNode
+  petState?: PetState
   messages: readonly ChatMessage[]
   assistantName?: string
   assistantAvatarSize?: number
@@ -104,7 +107,7 @@ const MessageContent = memo(function MessageContent({ message }: { message: Chat
   </Flex>
 })
 
-export function ChatTranscript({ messages, assistantName = '助手', assistantAvatarSize = 34, empty, onFeedback, onRetry }: ChatTranscriptProps) {
+export function ChatTranscript({ mobileStats, petState, messages, assistantName = '助手', assistantAvatarSize = 34, empty, onFeedback, onRetry }: ChatTranscriptProps) {
   const items: BubbleItemType[] = messages.map(message => {
     const assistant = message.role === 'assistant'
     const author = message.author ?? (assistant ? assistantName : '你')
@@ -146,5 +149,7 @@ export function ChatTranscript({ messages, assistantName = '助手', assistantAv
   return <div role="region" aria-label="会话消息" className="vacp-chat-transcript">
     {items.length ? <Bubble.List items={items} autoScroll styles={bubbleListStyles} />
       : <div className="vacp-chat-empty">{empty ?? <Typography.Text type="secondary">暂无消息</Typography.Text>}</div>}
+    {mobileStats}
+    {petState && <div className="vacp-chat-floating-pet"><PetCompanion activity={petState} fitted /></div>}
   </div>
 }

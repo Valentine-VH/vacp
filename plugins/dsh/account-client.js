@@ -47,6 +47,21 @@ export function createVacpClient(serverAddress) {
       + '/versions/' + encodeURIComponent(version) + '/download', { token: accountToken, raw: true }),
     connectWorkspace: (accountToken, workspaceId, purpose) => send('/account/workspaces/' + encodeURIComponent(workspaceId) + '/session',
       { method: 'POST', token: accountToken,purpose }),
+    async catalog(token,kind,q,page,size) {
+      if (!['skill','mcp'].includes(kind) || !Number.isSafeInteger(page) || page<1 || page>9999999 ||
+          !Number.isSafeInteger(size) || size<1 || size>50 || q.length>200) throw new Error('分页或关键词无效')
+      try {return await send('/catalog/'+kind+'?'+new URLSearchParams({q,page,size}),{token})}
+      catch(error){if(error.status!==404)throw error}
+      // Older 0.0.1 servers expose only the authenticated workspace config.
+      const config=await send('/config',{token})
+      const selected=new Set(kind==='skill'?config.defaults?.skillIds:config.defaults?.mcpIds)
+      const rows=(kind==='skill'?config.skills:config.mcps)
+        .filter(row=>[row.name,row.description,row.id].join(' ').toLowerCase().includes(q.toLowerCase()))
+        .map(({id,name,description,version})=>({id,name,description,version,selected:selected.has(id)}))
+        .sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id))
+      return {workspaceId:config.workspaceId,page,size,total:rows.length,hasNext:page*size<rows.length,
+        items:rows.slice((page-1)*size,page*size)}
+    },
     listResources: accessToken => send('/config', { token: accessToken }),
     issueModelKey: (accessToken, model) => send('/model-key', { method: 'POST', token: accessToken, body: { model } }),
     getSkill: (accessToken, id) => send('/skills/' + encodeURIComponent(id), { token: accessToken }),

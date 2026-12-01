@@ -1,18 +1,18 @@
 # VACP 移动 Web 与 Android 首版
 
-移动 Web 与 Android 调试包已接入同一个 React 工作台。两个入口都能登录并使用真实的 Chat、Team 和 Agent。Android 增加服务配对、原生传输、可撤销的设备登录和系统文件保存。构建、部署参数及模拟器联调见 [Android 移动工作台](../../apps/android/README.md)。
+移动 Web 与 Android 调试包已接入同一个 React 工作台。两个入口都能登录并使用真实的 Chat、Team 和 Agent。Android 增加服务配对、原生传输、可撤销的设备登录和系统文件保存。构建、部署参数及模拟器联调见 [Android 移动工作台](../../apps/mobile-android/README.md)。
 
 ## 项目结构与构建
 
 | 位置 | 职责 |
 |---|---|
 | `apps/web` | React + Vite + TypeScript，提供桌面与移动 Web。移动界面采用手机导航和单栏会话，复用消息渲染、操作状态及 API 契约 |
-| `apps/android` | 同一 monorepo 内独立的 Capacitor Android 子项目，负责 Gradle、Android 资源、Java 原生插件、签名和 APK 构建 |
+| `apps/mobile-android` | 同一 monorepo 内独立的 Capacitor Android 子项目，负责 Gradle、Android 资源、Java 原生插件、签名和 APK 构建 |
 | `apps/server` | 提供共同的工作空间、身份、Chat、Team 和 Agent 接口及事件协议，统一校验权限 |
 
 Android 构建使用同一源码版本产出的 React 静态资源，随 APK 分发。调试可使用 Capacitor Live Reload，发布包使用本地打包的页面与受信任的服务端入口。移动 Web 可直接从手机浏览器访问，添加到桌面的 PWA 能力可单独交付。Android 签名密钥和密码由本地密钥存储或 CI 密钥提供。记录 APK 对应的 Web 源码版本与 API 兼容范围。
 
-早期 uni-app H5 原型保存在 `apps/mobile`。移动工作台组件由 `apps/web/src/mobile` 提供，`packages/mobile-ui` 提供跨入口外观与角色设置。
+`apps/mobile-uniapp` 保留早期 uni-app H5 原型作为占位，暂无开发和发布计划。移动工作台组件由 `apps/web/src/mobile` 提供，`packages/mobile-ui` 提供跨入口外观与角色设置。
 
 参考 [Capacitor Android](https://capacitorjs.com/docs/android) 和 [Live Reload](https://capacitorjs.com/docs/guides/live-reload)。
 
@@ -31,9 +31,9 @@ Android 构建使用同一源码版本产出的 React 静态资源，随 APK 分
 
 移动端首次打开使用白纸（日间），也可选择夜航（夜间）或跟随系统。切换时保留当前会话和输入草稿。移动 Web 的「更多 → 外观与角色」、Android 连接页和本地演示共用这套设置。设备已保存的主题会在下次打开时恢复。
 
-「显示鲸娘」默认关闭。开启后按 dsh-Go 原版 `whale-girl/pack.json` 的图集、逐帧时长及循环定义播放。Chat 按当前 DSH 会话、Team 按当前房间显示运行状态。在 `/mobile-demo/` 可以预览鲸娘的全部动作。系统要求减少动态效果时显示静帧，关闭角色时释放视图、定时器和加载请求。Deepy 暂停使用。曾启用 Deepy 的设备升级后关闭角色，曾手动启用鲸娘的设备保留其选择。
+「显示虚拟形象」默认关闭，开启后可选 Deepy 或鲸鱼娘。角色显示在 Chat 和 Team 输入框右上方，随会话状态播放原版动作。关闭时保留角色选择并卸载播放器；系统开启减少动态效果时显示静帧。
 
-本地开发可将仓库根目录的 `.local-mobile-pets` 链接到 dsh-Go 的 `app/assets/pets`。构建私有测试包时，把 `VACP_PET_PACKS_DIR` 指向该目录，Vite 只带入鲸娘清单及其引用的 PNG。普通发布构建按显式配置纳入美术资源。对外发布含原角色的 VACP Web 或 APK 需取得权利人相应授权。[dsh-Go 素材说明](https://github.com/ccch1mneyyy/dsh-Go/blob/main/ASSETS.md)
+本地开发可将仓库根目录的 `.local-mobile-pets` 链接到 dsh-Go 的 `app/assets/pets`。构建私有测试包时，把 `VACP_PET_PACKS_DIR` 指向该目录，Vite 带入两个角色的清单及其引用的 PNG。普通发布构建按显式配置纳入美术资源。对外发布含原角色的 VACP Web 或 APK 需取得权利人相应授权。[dsh-Go 素材说明](https://github.com/ccch1mneyyy/dsh-Go/blob/main/ASSETS.md)
 
 ## 传输与证书
 
@@ -60,7 +60,7 @@ Android 的加密中继借鉴已有 DSH 加密直连，设计独立的移动端�
 
 ## Android 扩展方式
 
-在 `apps/android` 中用 Capacitor 插件封装 Android 原生能力，优先以小范围的 TypeScript 接口暴露给 React。适合按需扩展的能力包括系统文件选择、分享入口、通知和厂商 SDK。Android 专属入口按能力检测显示，移动 Web 继续提供 Web 可用的选取、上传和消息操作。原生插件统一处理权限请求、用户拒绝、取消和失败返回。外部链接由系统浏览器打开，第三方页面不获得原生桥访问。
+在 `apps/mobile-android` 中用 Capacitor 插件封装 Android 原生能力，优先以小范围的 TypeScript 接口暴露给 React。适合按需扩展的能力包括系统文件选择、分享入口、通知和厂商 SDK。Android 专属入口按能力检测显示，移动 Web 继续提供 Web 可用的选取、上传和消息操作。原生插件统一处理权限请求、用户拒绝、取消和失败返回。外部链接由系统浏览器打开，第三方页面不获得原生桥访问。
 
 任务继续在服务端或已授权 Agent 上执行。将来需要 Android 后台能力时，按具体场景单独定义生命周期、系统权限及恢复策略。
 

@@ -69,7 +69,7 @@ P0 与 P1 可并行启动。P0 先验证宿主实际提供的接口，避免后�
 - **技能**。外部来源的价格、许可、下载及内容形态以接口实际返回为准。导入用来源固定版本，首轮只转换可预览的文档内容。外部下载包内脚本、二进制和依赖安装留在独立能力评估范围。
 - **会话与文件**。DSH、OpenCode 各自管理原始上下文。VACP 保存节点标识、会话引用、必要摘要、任务事件和经过授权的产物引用。长期记忆以工作空间、用户、Agent 配置划分文件目录。节点迁移和跨设备同步另行设计。
 - **知识库**。主演示采用 OpenViking。Vector Agent 的 Milvus 链路保留独立检索适配边界，可作为后续对照验证，沿用现有索引并通过服务接口检索。
-- **部署**。本地 PoC 使用 Node 26、PostgreSQL 和 React 工程。Capacitor Android 占用同一 monorepo 下的 `apps/android`，独立产出 APK。Connector 作为独立进程。Web 和 API 可同源。PostgreSQL 是任务与事件的事实来源，首版沿用单实例调度。
+- **部署**。本地 PoC 使用 Node 26、PostgreSQL 和 React 工程。Capacitor Android 占用同一 monorepo 下的 `apps/mobile-android`，独立产出 APK。Connector 作为独立进程。Web 和 API 可同源。PostgreSQL 是任务与事件的事实来源，首版沿用单实例调度。
 
 ## 验收记录
 

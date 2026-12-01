@@ -37,6 +37,8 @@ export async function migrateIdentity() {
       device text NOT NULL, access_hash text UNIQUE NOT NULL, refresh_hash text UNIQUE NOT NULL,
       access_until timestamptz NOT NULL, expires_at timestamptz NOT NULL, last_seen timestamptz NOT NULL DEFAULT now()
     );
+    ALTER TABLE vacp_mobile_sessions ADD COLUMN IF NOT EXISTS connected_at timestamptz;
+    CREATE INDEX IF NOT EXISTS vacp_mobile_online ON vacp_mobile_sessions(connected_at) WHERE connected_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS vacp_mobile_user ON vacp_mobile_sessions(user_id);
     CREATE OR REPLACE FUNCTION vacp_clear_mobile_on_password_change() RETURNS trigger LANGUAGE plpgsql AS $fn$
     BEGIN
@@ -169,6 +171,23 @@ export async function migrateIdentity() {
       content bytea NOT NULL,
       UNIQUE(message_id,position)
     );
+    ALTER TABLE vacp_team_files ADD COLUMN IF NOT EXISTS cached_bytes integer;
+    CREATE TABLE IF NOT EXISTS vacp_team_file_cache (
+      file_id uuid PRIMARY KEY REFERENCES vacp_team_files(id) ON DELETE CASCADE,
+      expires_at timestamptz NOT NULL, payload bytea NOT NULL
+    );
+    ALTER TABLE vacp_team_file_cache ADD COLUMN IF NOT EXISTS workspace_id uuid REFERENCES vacp_workspaces(id) ON DELETE CASCADE;
+    UPDATE vacp_team_file_cache c SET workspace_id=r.workspace_id
+      FROM vacp_team_files f JOIN vacp_chat_messages m ON m.id=f.message_id JOIN vacp_chat_rooms r ON r.id=m.room_id
+      WHERE c.file_id=f.id AND c.workspace_id IS NULL;
+    ALTER TABLE vacp_team_file_cache ALTER COLUMN workspace_id SET NOT NULL;
+    CREATE INDEX IF NOT EXISTS vacp_team_file_cache_workspace ON vacp_team_file_cache(workspace_id,expires_at);
+    CREATE TABLE IF NOT EXISTS vacp_workspace_cache_policy(
+      workspace_id uuid PRIMARY KEY REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
+      quota_mib integer NOT NULL CHECK (quota_mib BETWEEN 1 AND 65536),
+      ttl_hours integer NOT NULL CHECK (ttl_hours BETWEEN 1 AND 8760)
+    );
+    CREATE INDEX IF NOT EXISTS vacp_team_file_cache_expiry ON vacp_team_file_cache(expires_at);
     ALTER TABLE vacp_chat_rooms
       ADD COLUMN IF NOT EXISTS reply_mode text NOT NULL DEFAULT 'mention' CHECK(reply_mode IN ('mention','leader')),
       ADD COLUMN IF NOT EXISTS leader_node_id uuid REFERENCES vacp_mock_nodes(id) ON DELETE SET NULL,

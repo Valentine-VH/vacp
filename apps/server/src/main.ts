@@ -23,9 +23,10 @@ import { DshConversationsController, installDshConnector } from './dsh-conversat
 import { encryptedDshPath, installEncryptedDshTransport } from './dsh-encrypted-transport.js'
 import { encryptedMobilePath, installEncryptedMobileProbe } from './mobile-encrypted-probe.js'
 import { isMobileRequest, rewriteMobileUrl } from './mobile-access.js'
-import { MobileAuthController } from './mobile-auth.js'
+import { AppConnectionsController, MobileAuthController } from './mobile-auth.js'
 import { ClientLoginCodesController } from './client-login-codes.js'
 
+let cacheCleanup: ReturnType<typeof setInterval> | undefined
 let stopSkillScan: (() => Promise<void>) | undefined
 let stopDshConnector: (() => void) | undefined
 let stopEncryptedDsh: (() => void) | undefined
@@ -55,6 +56,7 @@ class HealthController {
   }
 
   async beforeApplicationShutdown() {
+    clearInterval(cacheCleanup)
     stopCertificateHousekeeping?.()
     stopDshConnector?.()
     stopEncryptedDsh?.()
@@ -67,12 +69,23 @@ class HealthController {
   }
 }
 
-@Module({ controllers: [AndroidUpdatesController, HealthController, IdentityController, MobileAuthController, ClientLoginCodesController, MockTaskController, SkillsController, SkillCatalogController, SkillImportController, SystemController, McpController, AgentPluginsController, AgentPluginRepositoryController, DshCertificateController, AgentPluginGitHubController, AgentTeamsController, AgentPluginModelsController, ModelGatewayAdminController, ModelGatewayController, AgentPluginAccountController, AgentPluginAuthController, AgentPluginSessionsController, AgentPluginConfigController, AgentPluginProfilesController, DshConversationsController] })
+@Module({ controllers: [AppConnectionsController, AndroidUpdatesController, HealthController, IdentityController, MobileAuthController, ClientLoginCodesController, MockTaskController, SkillsController, SkillCatalogController, SkillImportController, SystemController, McpController, AgentPluginsController, AgentPluginRepositoryController, DshCertificateController, AgentPluginGitHubController, AgentTeamsController, AgentPluginModelsController, ModelGatewayAdminController, ModelGatewayController, AgentPluginAccountController, AgentPluginAuthController, AgentPluginSessionsController, AgentPluginConfigController, AgentPluginProfilesController, DshConversationsController] })
 class AppModule {}
 
 const adapter = new FastifyAdapter({ rewriteUrl: rewriteMobileUrl })
 const app = await NestFactory.create(AppModule, adapter)
 await migrateIdentity()
+let sweeping=false
+async function sweepFileCache() {
+  if (sweeping) return
+  sweeping=true
+  try { await pool.query('DELETE FROM vacp_team_file_cache WHERE expires_at<=now()') }
+  catch { console.error('Team attachment cache cleanup failed') }
+  finally { sweeping=false }
+}
+void sweepFileCache()
+cacheCleanup=setInterval(sweepFileCache,15*60_000)
+cacheCleanup.unref()
 stopSkillScan = await startSkillScanDispatcher()
 adapter.getInstance().addHook('onRequest', async (request, reply) => {
   if (isMobileRequest(request)) return

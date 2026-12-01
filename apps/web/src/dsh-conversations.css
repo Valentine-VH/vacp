@@ -242,3 +242,7 @@
   .dsh-model-menu-trigger { max-width: min(180px, 48vw); }
   .dsh-conversation-status .ant-tag { margin-inline-end: 0; }
 }
+
+.dsh-user-question { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--ant-color-border, #ccd2dc); border-radius: 12px; max-height: 45dvh; overflow: auto; overflow-wrap: anywhere; }
+.dsh-user-question fieldset { display: grid; gap: 8px; border: 0; padding: 0; margin: 0; min-width: 0; }
+.dsh-user-question small { display: block; opacity: .75; }

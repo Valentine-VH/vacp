@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
+import {workspaceResourceSession} from './resource-bindings.js'
 import { createVacpClient } from './account-client.js'
 
 export const workspaceIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
@@ -115,14 +116,19 @@ export function createWorkspaceResources(ctx) {
     return result
   }
 
-  async function sync(account,workspace) {
+  async function sync(account,workspace,defaults,configs) {
     if (!account || !workspace) { await clear();return state }
     const client=createVacpClient(account.address)
     try {
       const same=current?.workspace===workspace && current.account===account.token && current.address===account.address
-      const token=same ? current.token : (await client.connectWorkspace(account.token,workspace,'resources')).accessToken
-      const config=await client.listResources(token)
-      const {skills,mcps}=selectedResources(config,workspace)
+      const token=await workspaceResourceSession(client,account.token,workspace)
+      let pending=configs?.get(token)
+      if(!pending){
+        pending=client.listResources(token)
+        configs?.set(token,pending)
+      }
+      const config=await pending
+      const {skills,mcps}=selectedResources(defaults ? {...config,defaults} : config,workspace)
       const signature=JSON.stringify([workspace,account.address,token,mcps])
       if (installedSignature!==signature) {
         await clear()
@@ -135,7 +141,7 @@ export function createWorkspaceResources(ctx) {
         const retried=await mount(pending,account,token)
         state={...state,mcps:state.mcps.map(item=>retried.find(next=>next.id===item.id)??item)}
       }
-      const changed=!current || JSON.stringify(current.skills)!==JSON.stringify(skills)
+      const changed=!current || !same || current.token!==token || JSON.stringify(current.skills)!==JSON.stringify(skills)
       if (changed) {
         current={workspace,account:account.token,address:account.address,client,token,skills}
         invalidate()

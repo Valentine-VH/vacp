@@ -35,7 +35,7 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
     const attachments=await upload(sessionId,files,signal)
     if (model!==undefined) await prepareSessionModel(sessionId,model,signal)
     signal.throwIfAborted()
-    await controller.prompt({sessionId,requestId:id,mode:'queue',content:[{type:'text',text},...attachments]},signal)
+    await controller.prompt({sessionId,requestId:'vacp:'+id,mode:'queue',content:[{type:'text',text},...attachments]},signal)
     let completed='', partial='', started=false
     const combined=()=>[completed,partial].filter(Boolean).join('\n\n').slice(0,textLimit)
     while (!signal.aborted) {

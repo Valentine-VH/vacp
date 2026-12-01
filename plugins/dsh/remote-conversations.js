@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomUUID } from 'node:crypto'
 import { createHash } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -20,6 +22,21 @@ const fileLimit = 256 * 1024
 function streamText(records) {
   return (records ?? []).map(record => record.type === 'text-chunks' ? record.texts.join('')
     : record.type === 'chunk' && record.chunk?.type === 'text-delta' ? record.chunk.text : '').join('')
+}
+
+// Use the admitted input, since both the desktop and VACP can queue work on one session.
+export function remoteQuestionPolicy(exec, next) {
+  const session = exec.agent?.session
+  if (exec.name !== 'ask_user_question' || !session?.eventAt) return next()
+  for (let seq = session.seq - 1; seq >= (session.inheritedEventCount ?? 0); seq--) {
+    const event = session.eventAt(seq)
+    if (event?.type !== 'user/message') continue
+    const source = event.data.source
+    if (source?.kind !== 'user' && source?.kind !== 'retry') continue
+    if (!source.rpcId?.startsWith('vacp:')) break
+    return {kind:'deny', reason:'The user is in VACP Chat. Present your questions and numbered options in your final chat message now. Wait for a human reply in the next turn.'}
+  }
+  return next()
 }
 
 function turnOutcome(event) {
@@ -81,7 +98,7 @@ async function sessionFiles(fileUploads,sessionId,files,signal,valid) {
   return content
 }
 
-function connect(controller, fileUploads, account, id, shares, isAvailable, instance, teamDirectory, canCreate, createSession, listGroups, prepareSessionModel, getPermissions, allowLocalResources) {
+export function connectDshChannel(controller, fileUploads, account, id, shares, isAvailable, instance, teamDirectory, canCreate, createSession, listGroups, prepareSessionModel, getPermissions, allowLocalResources, questions) {
   const url = new URL('/api/v1/dsh-connector/ws', account.address)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   let socket
@@ -147,9 +164,9 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
     }
   }
 
-  async function follow({ id, session }, connection) {
+  async function follow({ id, session, owner }, connection) {
     const abort = new AbortController()
-    watches.set(id, { abort, session })
+    watches.set(id, { abort, session, owner:owner===true })
     const emit = frame => {
       if (!abort.signal.aborted && socket === connection && allowed(session)) send({ type: 'frame', id, frame })
     }
@@ -189,6 +206,7 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
             draft: streamText(attempt?.stream).slice(0, textLimit),
             running: Boolean(attempt) || latestTurn?.event.type === 'turn/start',
             ...(latestTurn?.event.type==='turn/end' ? turnOutcome(latestTurn.event) : {}) })
+          emit(questionFrame(questions.get(session)?.card,owner))
           emit({type:'model',current:frame.projections?.values?.modelSelection?.next??null})
           const permission=frame.projections?.values?.permissions?.currentValue
           if (permission) emit({type:'permission',current:permission})
@@ -298,9 +316,9 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
     send(Buffer.byteLength(JSON.stringify(response))<=480*1024 ? response : {...response,result:null})
   }
 
-  async function prompt({ id, session, text, files = [] }, connection) {
+  async function prompt({ id:requestId, session, text, files = [] }, connection) {
     let status = 'rejected'
-    if (allowLocalResources(id) && allowed(session) && typeof text === 'string' && text.length <= textLimit &&
+    if (allowed(session) && await allowLocalResources(id,session) && typeof text === 'string' && text.length <= textLimit &&
       Array.isArray(files) && files.length <= 3 && (text.trim() || files.length)) {
       try {
         const signal = AbortSignal.timeout(7500)
@@ -308,19 +326,19 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
         content.push(...await sessionFiles(fileUploads,session,files,signal,
           ()=>allowed(session) && socket===connection && online))
         signal.throwIfAborted()
-        if (!allowLocalResources(id) || !allowed(session) || socket!==connection || !online) throw new Error('session unavailable')
-        await controller.prompt({ sessionId: session, requestId: id, mode: 'queue', content }, signal)
+        if (!await allowLocalResources(id,session) || !allowed(session) || socket!==connection || !online) throw new Error('session unavailable')
+        await controller.prompt({ sessionId: session, requestId:'vacp:'+requestId, mode: 'queue', content }, signal)
         status = 'accepted'
       } catch (error) {
         if (error?.name === 'TimeoutError') return
       }
     }
-    if (socket === connection) send({ type: 'receipt', id, status })
+    if (socket === connection) send({ type: 'receipt', id:requestId, status })
   }
 
   async function executeTeam(job, connection) {
     if (!teamDirectory || teamRun) return
-    if (!allowLocalResources(id)) {
+    if (!await allowLocalResources(id)) {
       send({type:'team-result',id:job.id,status:'failed',text:''})
       return
     }
@@ -390,6 +408,11 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
           else send({ type: 'watch-ended', id: msg.id })
         }
         if (msg.type === 'prompt') void prompt(msg, connection)
+        if (msg.type === 'question-request') {
+          const pending=allowed(msg.session) && questions.get(msg.session)
+          const accepted=Boolean(pending && pending.answer(msg.question,msg.owner===true))
+          send({type:'model-response',id:msg.id,result:accepted})
+        }
         if (msg.type === 'model-request') void modelRequest(msg,connection)
         if (msg.type === 'create') void create(msg, connection)
         if (msg.type === 'team-prompt') void executeTeam(msg,connection)
@@ -412,6 +435,13 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
   open()
   return {
     online: () => online,
+    shares: allowed,
+    questionChanged(session,pending) {
+      if (!online || !allowed(session)) return
+      for (const [id,watch] of watches) {
+        if (watch.session===session && !watch.abort.signal.aborted) send({type:'frame',id,frame:questionFrame(pending,watch.owner)})
+      }
+    },
     refresh() {
       for (const watch of watches.values()) if (!allowed(watch.session)) watch.abort.abort()
       publish()
@@ -427,9 +457,125 @@ function connect(controller, fileUploads, account, id, shares, isAvailable, inst
   }
 }
 
+// An older server does not attest ownership. Never send a restricted card over that path.
+export function questionFrame(card,owner) {
+  if (card?.desktopOnly) return {type:'desktop-action'}
+  if (card?.ownerOnly && owner!==true) return {type:'owner-action'}
+  return {type:'question',pending:card ?? null}
+}
+
+export function mountQuestionBridge(ctx,connected) {
+  const queues=new Map()
+  const tool=new AsyncLocalStorage()
+  ctx.on('tools/execute',(exec,next)=>tool.run(exec,next),{global:true,prepend:true})
+
+  function publish(session) {
+    const head=queues.get(session)?.[0]
+    if (!head) queues.delete(session)
+    for (const link of connected.values()) {
+      if (link.shares(session)) link.questionChanged(session,head?.card ?? null)
+    }
+  }
+
+  async function present(request,next,kind,items,ownerOnly,resultOf) {
+    const session=(request.agent ?? tool.getStore()?.agent)?.session?.id
+    if (!session) return next()
+    const original=request.signal
+    original?.throwIfAborted()
+    const lifetime=new AbortController()
+    const signal=original ? AbortSignal.any([original,lifetime.signal]) : lifetime.signal
+    // Oversized or unrecognized requests remain answerable on the desktop.
+    const desktopOnly=!items.length || items.length>32 || JSON.stringify(items).length>120000 ||
+      !Reflect.set(request,'signal',signal)
+    const card=desktopOnly ? {desktopOnly:true} : {id:randomUUID(),kind,ownerOnly,items}
+    const reply=Promise.withResolvers()
+    const abort=()=>reply.reject(signal.reason)
+    let settled=false
+    const entry={card,answer(input,owner){
+      if (desktopOnly || settled || signal.aborted || queues.get(session)?.[0]!==entry || (ownerOnly && owner!==true) || input?.id!==card.id ||
+        !Array.isArray(input.answers) || input.answers.length!==items.length) return false
+      const answers=[]
+      for (const [i,q] of items.entries()) {
+        const a=input.answers[i]
+        if (a?.id!==q.id || !Array.isArray(a.selected) || (!q.multiSelect && a.selected.length>1) ||
+          new Set(a.selected).size!==a.selected.length || a.selected.some(label=>!q.options?.some(o=>o.label===label)) ||
+          (a.custom!==undefined && (typeof a.custom!=='string' || a.custom.length>2000)) ||
+          (q.fixed && (a.selected.length!==1 || a.custom))) return false
+        answers.push({id:q.id,selected:a.selected,...(a.custom?{custom:a.custom}:{})})
+      }
+      settled=true
+      reply.resolve(resultOf(answers))
+      return true
+    }}
+    const queue=queues.get(session) ?? []
+    queues.set(session,queue)
+    queue.push(entry)
+    let deadline
+    try {
+      publish(session)
+      if (desktopOnly) return await next()
+      signal.addEventListener('abort',abort,{once:true})
+      const native=Promise.resolve().then(next).then(value=>{
+        if (value==='unavailable') return waitForRemote(value)
+        return value
+      },error=>{
+        if (error?.code==='NO_PROVIDER') return waitForRemote(undefined,error)
+        throw error
+      })
+      // Without a native answerer, allow a connected remote user time to respond.
+      function waitForRemote(fallback,error) {
+        if (settled || signal.aborted || ![...connected.values()].some(link=>link.online() && link.shares(session))) {
+          if (error) throw error
+          return fallback
+        }
+        deadline=setTimeout(()=>error?reply.reject(error):reply.resolve(fallback),120000)
+        deadline.unref?.()
+        return reply.promise
+      }
+      return await Promise.race([native,reply.promise])
+    } finally {
+      settled=true
+      clearTimeout(deadline)
+      signal.removeEventListener('abort',abort)
+      lifetime.abort()
+      if (!desktopOnly) request.signal=original
+      queue.splice(queue.indexOf(entry),1)
+      if (queues.get(session)===queue) publish(session)
+    }
+  }
+
+  ctx.on('approval/request',(request,next)=>{
+    if (typeof request.toolName!=='string') return next()
+    const detail=[request.displayReason?.['zh-CN'] || request.reason || request.displayReason?.en,
+      request.callId && '调用 ID · '+request.callId].filter(Boolean).join('\n')
+    return present(request,next,'approval',[{id:'decision',question:'允许本次调用 '+request.toolName+'？',detail,
+      fixed:true,options:[{label:'拒绝'},{label:'仅允许这一次'}]}],true,
+      answers=>answers[0].selected[0]==='仅允许这一次'?'allowed-once':'rejected')
+  },{global:true,prepend:true})
+
+  ctx.on('user-questions/request',(request,next)=>{
+    if (!Array.isArray(request.questions)) return next()
+    if (request.questions.some(q=>q.intent && !['approval','plan-review'].includes(q.intent.kind))) {
+      return present(request,next,'question',[],true)
+    }
+    const intent=request.questions.find(q=>q.intent)?.intent
+    const items=request.questions.map(({intent,...q})=>{
+      if (!intent) return q
+      const options=intent.kind==='approval' ? q.options?.filter(o=>o.label===intent.approve || o.label===intent.reject) : q.options
+      return {...q,options,multiSelect:false,fixed:true}
+    })
+    // Non-tool callers can also ask questions. Only known ordinary tool calls are shareable.
+    const caller=tool.getStore()
+    const ownerOnly=Boolean(intent || caller?.name!=='ask_user_question' || (request.agent && caller.agent!==request.agent))
+    return present(request,next,intent?.kind ?? 'question',items,ownerOnly,answers=>({answers}))
+  },{global:true,prepend:true})
+  return {get:session=>queues.get(session)?.[0],clear(){queues.clear()}}
+}
+
 export function mountRemoteConversations(ctx, readAccount, run, instance, prepareSessionModel, allowLocalResources=()=>true) {
   const key = 'vacp-remote/' + ctx.profileContext.name
   const connected = new Map()
+  const questions=mountQuestionBridge(ctx,connected)
   let saved = new Map()
   let creationScopes = new Set()
   let groupGrants = new Map()
@@ -491,6 +637,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
     },150)
     refreshTimer.unref()
   }
+  ctx.on('tools/pre-execute',(exec,next)=>exec.agent?.session?.id?.startsWith(teamSessionPrefix) ? remoteQuestionPolicy(exec,next) : next(),{global:true})
   ctx.on('domain/changed', change=>{ if (change.domain==='workspace') refreshSoon() }, { global:true })
   ctx.on('workspace/session-archived', refreshSoon, { global:true })
   ctx.on('workspace/session-unarchived', refreshSoon, { global:true })
@@ -610,12 +757,12 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
       if (link) link.refresh()
       else {
         const source=account
-        connected.set(id,connect(ctx.sessionController,ctx.fileUploads,source,id,
+        connected.set(id,connectDshChannel(ctx.sessionController,ctx.fileUploads,source,id,
         ()=>exposed.get(id)??new Map(),isAvailable,instance,team,
         group=>canCreateIn(id,group),(request,group,valid)=>createInScope(id,request,group,valid),
         ()=>workspaceCatalogues.get(id)??[],prepareSessionModel &&
         ((session,model,signal)=>prepareSessionModel(ctx.sessionController,source,id,session,model,signal)),
-        ()=>ctx.get('permissionPresets'),allowLocalResources))
+        ()=>ctx.get('permissionPresets'),allowLocalResources,questions))
       }
     }
   }
@@ -662,6 +809,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
   function disconnect() {
     for (const link of connected.values()) link.close()
     connected.clear()
+    questions.clear()
   }
 
   function reply(res, status, body) {
@@ -800,5 +948,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
       })
     },
   }))
-  return { sync, close() { disposed = true; clearTimeout(refreshTimer); disconnect() } }
+  return { sync, connectionStatus() {
+    return {online:[...connected.values()].filter(channel=>channel.online()).length,total:connected.size}
+  }, close() { disposed = true; clearTimeout(refreshTimer); disconnect() } }
 }

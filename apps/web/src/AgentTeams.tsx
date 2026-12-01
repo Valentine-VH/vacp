@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Card, Dropdown, Empty, Form, Input, List, Modal, Select, Space, Tag, Typography } from 'antd'
 import { ArrowLeftOutlined, TeamOutlined } from '@ant-design/icons'
 import { chatRequestId, useWorkbench, watch, saveDraft, useThreadBack } from './mobile/transport'
-import { PetCompanion, useMobileViewport, type PetState } from '@vacp/mobile-ui'
+import { playPetCompletion, useNativeBack, useMobileViewport, type PetState } from '@vacp/mobile-ui'
 import { ChatComposer, ChatTranscript, useChatAttachments, type ChatFileLimits, type ChatMessage, type ChatSenderRef } from './components/chat'
 import './agent-teams.css'
 
@@ -11,7 +11,7 @@ type RoomSettings = { replyMode:'mention'|'leader'; leaderId:string|null }
 type Room = RoomSettings & { id:string; kind:'group'|'direct'; name:string|null; participants:Participant[] }
 type Message = { id:string; sender:string; senderId:string; body:string; createdAt:string; replyToMessageId:string|null;
   targetAgentId:string|null; agentName:string|null; agentStatus:string|null; agentReply:string|null; agentRuntime?:'mock'|'dsh';
-  agentDraft?:string|null; files?:{id:string;name:string;bytes:number}[];
+  agentDraft?:string|null; files?:{id:string;name:string;bytes:number;expired?:boolean}[];
   childTasks:{id:string;agentName:string;status:string;result:string|null;draft?:string|null}[] }
 type Api = <T>(path:string,method?:string,body?:object)=>Promise<T>
 type Group = { name:string; userIds?:string[]; agentIds?:string[] }
@@ -48,10 +48,18 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
   const [settings,setSettings] = useState<Room>()
   const [busy,setBusy] = useState(false)
   const [error,setError] = useState('')
+  const [streamAttempt,setStreamAttempt]=useState(0)
+  const [streamRevision,retryStream]=useState(0)
   const [refreshError,setRefreshError] = useState('')
   const [messageError,setMessageError] = useState('')
   const [fileLimits,setFileLimits] = useState<ChatFileLimits>()
   const {transport,compact,drafts}=useWorkbench()
+  useNativeBack('overlay',Boolean(creating || settings || mobileMembersOpen),()=>{
+    if(creationPicker)setCreationPicker(undefined)
+    else if(creating)closeCreation()
+    else if(settings){if(!busy)setSettings(undefined)}
+    else setMobileMembersOpen(false)
+  })
   const closeRoom=useThreadBack(mobileThreadOpen,selected??'',()=>{setMobileThreadOpen(false);setMobileMembersOpen(false);if(compact)setSelected('')})
   const draftKey=selected ? base+'/rooms/'+selected : ''
   const attachments = useChatAttachments(fileLimits,busy,setError,draftKey)
@@ -107,8 +115,10 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
     return ()=>{active=false;clearTimeout(timer)}
   },[base,api])
 
+  const messagesRoom=useRef('')
   useEffect(()=>{
-    setMessages([])
+    setStreamAttempt(0)
+    if(messagesRoom.current!==draftKey){setMessages([]);messagesRoom.current=draftKey}
     setMessageError('')
     setTarget(drafts?.get(draftKey)?.target)
     setReply(drafts?.get(draftKey)?.quote)
@@ -117,6 +127,7 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
     if (!selected) return
     let active=true
     let loading=false, refreshAgain=false
+    let pendingTasks = new Set<string>()
     const path=base+'/rooms/'+selected
     async function refresh() {
       if (!active) return
@@ -124,7 +135,12 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
       loading=true
       try {
         const next=await api<Message[]>(path+'/messages')
-        if (active) { setMessages(next); setMessageError('') }
+        if (active) {
+          if (next.some(item=>item.agentStatus==='succeeded' && pendingTasks.has(item.id))) playPetCompletion()
+          pendingTasks = new Set(next.filter(item=>['queued','running','waiting','offline'].includes(item.agentStatus ?? '')).map(item=>item.id))
+          setMessages(next)
+          setMessageError('')
+        }
       } catch (cause) {
         if (active) {
           if (cause instanceof Error && 'status' in cause && [401,403,404].includes(Number(cause.status))) setMessages([])
@@ -136,8 +152,9 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
       }
     }
     const resume=()=>{if (document.visibilityState!=='hidden' && navigator.onLine!==false) void refresh()}
-    const unsubscribe=watch(transport,path+'/updates',resume)
-    const timer=setInterval(resume,2500)
+    let paused=false
+    const unsubscribe=watch(transport,path+'/updates',()=>{paused=false;setStreamAttempt(0);resume()},attempt=>{paused=attempt>0;setStreamAttempt(attempt)})
+    const timer=setInterval(()=>{if(!paused)resume()},2500)
     document.addEventListener('visibilitychange',resume)
     window.addEventListener('online',resume)
     void refresh()
@@ -148,7 +165,7 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
       document.removeEventListener('visibilitychange',resume)
       window.removeEventListener('online',resume)
     }
-  },[base,api,selected,transport,draftKey,drafts])
+  },[base,api,selected,transport,draftKey,drafts,streamRevision])
 
   async function run(action:()=>Promise<void>) {
     setBusy(true)
@@ -285,8 +302,8 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
       quote:msg.replyToMessageId && <blockquote className="agent-teams-quote">
         {reference?.sender??'历史消息'} · {reference?.body.slice(0,140)||'附件或引用'}
       </blockquote>,
-      files:msg.files?.map(file=>({key:file.id,name:file.name,byte:file.bytes,type:'file',
-        downloadUrl:'/api/v1/'+base+'/rooms/'+selected+'/files/'+file.id})),
+      files:msg.files?.map(file=>({key:file.id,name:file.expired?file.name+'（已过期）':file.name,byte:file.bytes,type:'file',
+        downloadUrl:file.expired?undefined:'/api/v1/'+base+'/rooms/'+selected+'/files/'+file.id})),
       actions:writable ? [{key:'quote',label:'引用',onItemClick:()=>{
         const quote={id:msg.id,sender:msg.sender,body:msg.body}
         setReply(quote)
@@ -305,7 +322,7 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
   }
 
   return <div className={`agent-teams${current && mobileThreadOpen ? ' mobile-thread-open' : ''}`}>
-    <Card size="small" title={compact?<h1>团队会话</h1>:'会话'} extra={mobile && !mobileThreadOpen && <PetCompanion />} className="agent-teams-sidebar">
+    <Card size="small" title={compact?<h1>团队会话</h1>:'会话'} className="agent-teams-sidebar">
       {writable && <Space wrap>
         <Button type="primary" disabled={busy} onClick={()=>void open('group')}>新建群聊</Button>
         <Button disabled={busy} onClick={()=>void open('direct')}>发起私聊</Button>
@@ -325,7 +342,6 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
     <Card title={<div className="vacp-chat-thread-heading">
       <Button className="vacp-mobile-back" type="text" icon={<ArrowLeftOutlined />} aria-label="返回 Team 会话列表"
         onClick={closeRoom} />
-      {mobile && mobileThreadOpen && <PetCompanion key={selected} activity={petState} />}
       <Typography.Text ellipsis strong>{current ? title(current) : 'Team'}</Typography.Text>
     </div>} className="agent-teams-thread"
       extra={canManage && current?.kind==='group' && <Button size="small" disabled={busy} onClick={()=>{setError('');setSettings(current)}}>房间设置</Button>}>
@@ -340,10 +356,11 @@ export function AgentTeams({ workspaceId,userId,userEmail,writable,canManage,api
           </Tag>
         )}
         </Space>}
-        <div className={current.kind==='group' ? 'agent-teams-room-group' : undefined}>
+        <div className={current.kind==='group' ? 'agent-teams-room-group' : 'agent-teams-room-direct'}>
           <div className="agent-teams-conversation">
-            {messageError && <Alert type="warning" title={messageError} showIcon />}
-            <ChatTranscript messages={transcript} />
+            {streamAttempt>0 && <Alert type="info" title={streamAttempt>3 ? '自动重连已停止' : `正在重连（${streamAttempt}/3）…`} action={streamAttempt>3 && <Button onClick={()=>retryStream(n=>n+1)}>重新连接</Button>}/>}
+            {!streamAttempt && messageError && <Alert type="warning" title={messageError} showIcon />}
+            <ChatTranscript petState={mobile && mobileThreadOpen ? petState : undefined} messages={transcript} />
             {writable && <ChatComposer value={text} onChange={edit} onSubmit={value=>void send(value)}
               senderRef={composer} submitting={busy} disabled={busy} maxLength={2000}
               attachments={attachments.props} tools={<>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Card, Divider, Form, InputNumber, Popconfirm, Space, Spin, Statistic, Switch, Table, Tag } from 'antd'
+import { Alert, Button, Card, Divider, Form, InputNumber, Modal, Popconfirm, Space, Spin, Statistic, Switch, Table, Tag } from 'antd'
 
 export type PlatformRole = 'super_admin' | 'user'
 export const platformRoleLabel = (role: PlatformRole) => role === 'super_admin' ? '超管' : '默认用户'
@@ -10,9 +10,11 @@ export const systemSections = [
   { key:'system-roles', label:'角色' },
   { key:'system-menus', label:'菜单' },
   { key:'system-status', label:'系统' },
+  { key:'system-file-cache', label:'文件缓存' },
   { key:'system-certificates', label:'证书管理' },
 ] as const
 
+type CacheRow={id:string;name:string;quotaMiB:number;ttlHours:number;usedBytes:number;files:number}
 type Section = typeof systemSections[number]['key']
 type Api = <T>(path:string,method?:string,body?:object) => Promise<T>
 type User = {id:string;email:string;platformRole:PlatformRole;workspaceCount:number}
@@ -25,6 +27,10 @@ type FileRelay = {enabled:boolean;maxFiles:number;maxTotalKiB:number;maxConcurre
 export function SystemAdmin({ section, api, userId, onSelfChanged }: {
   section: Section; api:Api; userId:string; onSelfChanged:() => Promise<void>
 }) {
+  const [cacheRows,setCacheRows]=useState<CacheRow[]>([])
+  const [editing,setEditing]=useState<CacheRow>()
+  const [cacheError,setCacheError]=useState('')
+  const [cacheForm]=Form.useForm<Pick<CacheRow,'quotaMiB'|'ttlHours'>>()
   const [users,setUsers] = useState<User[]>([])
   const [spaces,setSpaces] = useState<Workspace[]>([])
   const [roles,setRoles] = useState<Role[]>([])
@@ -47,6 +53,7 @@ export function SystemAdmin({ section, api, userId, onSelfChanged }: {
     setSaved(false)
     async function load() {
       switch (section) {
+        case 'system-file-cache': { const rows=await api<CacheRow[]>('system/settings/file-cache'); if(active)setCacheRows(rows); break }
         case 'system-users': { const rows = await api<User[]>('system/users'); if (active) setUsers(rows); break }
         case 'system-workspaces': { const rows = await api<Workspace[]>('system/workspaces'); if (active) setSpaces(rows); break }
         case 'system-roles': { const rows = await api<Role[]>('system/roles'); if (active) setRoles(rows); break }
@@ -129,6 +136,34 @@ export function SystemAdmin({ section, api, userId, onSelfChanged }: {
         </Popconfirm>
       }},
     ]} />}
+    {section==='system-file-cache' && <>
+      <Table<CacheRow> rowKey="id" size="small" loading={busy} dataSource={cacheRows} scroll={{x:650}} columns={[
+        {title:'工作空间',dataIndex:'name'},
+        {title:'已用 / 额度',render:(_,row)=><span>{row.usedBytes<1048576?Math.ceil(row.usedBytes/1024)+' KiB':(row.usedBytes/1048576).toFixed(1)+' MiB'} / {row.quotaMiB} MiB</span>},
+        {title:'缓存文件',dataIndex:'files'},
+        {title:'有效期',render:(_,row)=>row.ttlHours+' 小时'},
+        {title:'操作',render:(_,row)=><Button type="link" onClick={()=>{setEditing(row);setCacheError('');cacheForm.setFieldsValue(row)}}>配置</Button>},
+      ]}/>
+      <p>统计未过期的 Team 附件，每个文件最少占用 4 KiB 额度。</p>
+      <Modal title={'文件缓存 · '+(editing?.name??'')} open={!!editing} forceRender confirmLoading={saving}
+        onCancel={()=>{if(!saving)setEditing(undefined)}} onOk={()=>cacheForm.submit()} okText="保存" cancelText="取消">
+        <Form form={cacheForm} layout="vertical" onFinish={async values=>{
+          if(!editing||saving)return
+          setSaving(true);setCacheError('')
+          try {
+            await api('system/settings/file-cache/'+editing.id,'PUT',values)
+            setEditing(undefined);setRevision(n=>n+1)
+          }catch(e){setCacheError(e instanceof Error?e.message:'保存失败')}finally{setSaving(false)}
+        }}>
+          <Form.Item label="工作空间额度（MiB）" name="quotaMiB" rules={[{required:true,type:'integer',min:1,max:65536}]}
+            extra="额度低于当前用量时暂停接收新附件，已有文件按原有效期保留。"><InputNumber min={1} max={65536} precision={0}/></Form.Item>
+          <Form.Item label="新附件有效期（小时）" name="ttlHours" rules={[{required:true,type:'integer',min:1,max:8760}]}>
+            <InputNumber min={1} max={8760} precision={0}/>
+          </Form.Item>
+          {cacheError && <Alert type="error" title={cacheError}/>}
+        </Form>
+      </Modal>
+    </>}
     {section==='system-roles' && <Table<Role> rowKey="id" size="small" loading={busy} dataSource={roles} columns={[
       {title:'角色',dataIndex:'name'}, {title:'权限范围',dataIndex:'description'}, {title:'用户数',dataIndex:'count'},
     ]} />}
@@ -153,7 +188,7 @@ export function SystemAdmin({ section, api, userId, onSelfChanged }: {
             onChange={value => void changeAndroidUpdates(value)} />
           启用 App 自动检查更新
         </Space>
-        <p>默认关闭。开启后，已配对的 App 每六小时最多检查一次，可在登录前获取正式签名的更新包。</p>
+        <p>默认关闭。开启后，已配对的 App 每半小时最多检查一次，可在登录前获取正式签名的更新包。</p>
       </Card>
       <Card size="small" title="全局设置 · DSH 附件中转">
         {saved && <Alert type="success" title="设置已保存" showIcon style={{marginBottom:12}} />}

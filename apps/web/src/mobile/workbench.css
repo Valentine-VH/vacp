@@ -12,7 +12,7 @@
 .mw-bar,.mw-nav { display:flex; align-items:center; flex:none; border-block-end:1px solid var(--line); }
 .mw-bar { min-height:56px; padding:max(10px,env(safe-area-inset-top)) 18px 10px; justify-content:space-between; gap:12px; }
 .mw-brand { display:inline-flex; align-items:center; gap:9px; font-size:19px; font-weight:780; letter-spacing:.075em; }
-.mw-brand i { width:16px; height:16px; border-radius:5px; background:var(--accent); display:inline-block; }
+.mobile-workbench[data-mode="night"] { --whale-color: white; }
 .mw-space { display:flex; align-items:center; color:var(--muted); min-width:0; gap:5px; }
 .mw-space select { color:inherit; background:var(--paper); border:0; font:inherit; max-width:48vw; min-height:36px; }
 .mw-page { flex:1; min-height:0; min-width:0; overflow:auto; overscroll-behavior:contain; padding:18px 18px 24px; }
@@ -53,7 +53,7 @@
 .mw-auth-request {margin:12px 0 18px;overflow-wrap:anywhere;}
 .mw-auth-request summary {cursor:pointer;font-size:13px;}
 .mw-page:has(.mobile-thread-open) {padding:8px 12px;overflow:hidden;display:flex;flex-direction:column;}
-.mw-page:has(.mobile-thread-open) :is(.dsh-workbench,.dsh-workbench>.ant-card-body,.dsh-conversations,.vacp-chat-layout.mobile-thread-open,.vacp-chat-main,.agent-teams.mobile-thread-open,.agent-teams-thread,.agent-teams-thread>.ant-card-body,.agent-teams-room-group,.agent-teams-conversation) {display:flex;flex:1;flex-direction:column;min-height:0;min-width:0;}
+.mw-page:has(.mobile-thread-open) :is(.dsh-workbench,.dsh-workbench>.ant-card-body,.dsh-conversations,.vacp-chat-layout.mobile-thread-open,.vacp-chat-main,.agent-teams.mobile-thread-open,.agent-teams-thread,.agent-teams-thread>.ant-card-body,.agent-teams-room-group,.agent-teams-room-direct,.agent-teams-conversation) {display:flex;flex:1;flex-direction:column;min-height:0;min-width:0;}
 .mw-page .mobile-thread-open .vacp-chat-transcript {height:auto;min-height:0;flex:1;}
 .mw-page:has(.mobile-thread-open) :is(.dsh-workbench>.ant-card-head,.dsh-scope-field,.vacp-chat-conversations,.agent-teams-sidebar) {display:none;}
 .mw-page .agent-teams:not(.mobile-thread-open) .agent-teams-thread {display:none;}
@@ -68,3 +68,11 @@
 .mobile-workbench[data-mode="night"] .agent-teams-member-details {color:var(--muted);}
 .mobile-workbench :focus-visible {outline:2px solid var(--accent);outline-offset:2px;}
 @media (min-width:761px) {.mw-page,.mw-bar,.mw-nav {width:min(100%,850px);margin-inline:auto;}}
+
+/* Team changes from a two-column grid to a column flexbox inside a phone thread. */
+.mw-page .agent-teams.mobile-thread-open { align-items: stretch; }
+.agent-teams-thread, .agent-teams-conversation { min-inline-size: 0; }
+.mw-page .agent-teams-conversation :is(.vacp-chat-transcript, .vacp-chat-composer) {
+  inline-size: 100%;
+  min-inline-size: 0;
+}

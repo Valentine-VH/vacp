@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Header, HttpCode, Param, Post, Req, UnauthorizedException } from '@nestjs/common'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { pool } from './database.js'
-import { field, uuid } from './identity.js'
+import { actor, field, uuid } from './identity.js'
 import { withClientLogin } from './client-login-codes.js'
 import { isMobileRequest, mobileActor, mobileDigest, type MobileRequest } from './mobile-access.js'
 
@@ -56,5 +56,20 @@ export class MobileAuthController {
   async revoke(@Req() req: MobileRequest,@Param('id') id:string) {
     const user = await mobileActor(req)
     if (uuid.test(id)) await pool.query('DELETE FROM vacp_mobile_sessions WHERE id=$1 AND user_id=$2',[id,user.id])
+  }
+}
+
+@Controller('api/v1/app-connections')
+export class AppConnectionsController {
+  @Get() @Header('Cache-Control','no-store')
+  async list(@Req() req: MobileRequest) {
+    const user=await actor(req)
+    const {rows}=await pool.query(
+      `SELECT s.id,s.device,u.email,s.connected_at AS "lastSeen"
+       FROM vacp_mobile_sessions s JOIN vacp_users u ON u.id=s.user_id
+       WHERE s.expires_at>now() AND s.connected_at>now()-interval '65 seconds'
+         AND (s.user_id=$1 OR $2::boolean) ORDER BY s.connected_at DESC`,
+      [user.id,user.platformRole==='super_admin'])
+    return rows
   }
 }

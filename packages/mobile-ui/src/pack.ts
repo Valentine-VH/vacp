@@ -1,5 +1,5 @@
-export const mobilePet = { id: 'whale-girl', name: '鲸娘' } as const
-export type PetId = typeof mobilePet.id
+export const petNames = { 'deepy-whale': 'Deepy', 'whale-girl': '鲸鱼娘' } as const
+export type PetId = keyof typeof petNames
 
 export type PetState = 'idle' | 'thinking' | 'working' | 'attention' | 'notification' | 'error' | 'sleeping'
 export type Animation = { sheet: string; frameW: number; frameH: number; cols: number; loop: boolean;

@@ -1,5 +1,7 @@
 # Vector Agent Control Plane（VACP）开发启动规格
 
+> 这是启动阶段的历史规格。当前移动 Web 与 Android APK 共用 React 工作台，uni-app 原型仅保留为占位，暂无开发计划。目录和构建命令见 [README](README.md)。
+
 > **状态**：v0.1 / 开发启动基线  
 > **技术路线**：TypeScript Server + TypeScript Connector / Monorepo / Web + uni-app  
 > **面向对象**：Codex（实施者）、项目维护者  

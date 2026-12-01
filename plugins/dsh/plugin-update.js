@@ -35,6 +35,7 @@ async function readArchive(client, token, workspace, release) {
 }
 
 export function createPluginUpdate(ctx) {
+  const cached=new Map()
   const manager = () => ctx.get('pluginManager')
   async function check(client, token, workspace, pluginManager) {
     const catalog = await client.listPlugins(token, workspace)
@@ -57,8 +58,14 @@ export function createPluginUpdate(ctx) {
   }
 
   return {
-    check(account, workspace) {
-      return check(createVacpClient(account.address), account.token, workspace, manager())
+    async check(account, workspace, fresh=false) {
+      const key=createHash('sha256').update(account.token+'\n'+workspace).digest('hex')
+      const previous=cached.get(key)
+      if(!fresh && previous && Date.now()<previous.until)return previous.value
+      const value=await check(createVacpClient(account.address), account.token, workspace, manager())
+      if(cached.size>=64)cached.delete(cached.keys().next().value)
+      cached.set(key,{value,until:Date.now()+30*60000})
+      return value
     },
     async install(account, workspace, selection) {
       const pluginManager = manager()

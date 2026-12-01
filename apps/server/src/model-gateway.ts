@@ -1,3 +1,4 @@
+import { probeModel } from './gateway-probe.js'
 import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Header, HttpCode, Logger, NotFoundException, Param, Patch, Post, Put, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common'
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -276,6 +277,20 @@ export class ModelGatewayAdminController {
   async create(@Req() req:WorkspaceRequest,@Param('workspaceId') workspaceId:string,@Body() body:unknown) {
     const user = await requireWorkspaceAccess(req,workspaceId,true)
     return addRoute(workspaceId,user.id,body)
+  }
+
+  @Post('routes/:id/test')
+  @HttpCode(200)
+  async testRoute(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Param('id') id:string) {
+    await requireWorkspaceAccess(req,workspace,true)
+    if (!uuid.test(id)) throw new NotFoundException()
+    const {rows:[route]}=await pool.query<GatewayRoute>('SELECT * FROM vacp_gateway_routes WHERE workspace_id=$1 AND id=$2',[workspace,id])
+    if (!route) throw new NotFoundException()
+    const secret=openSecret(route)
+    const run=(stream:boolean)=>probeModel(route.base_url,secret,route.upstream_model,route.max_output_tokens,stream)
+    const plain=await run(false)
+    const streaming=await run(true)
+    return {plain,streaming}
   }
 
   @Patch('routes/:id/limits')

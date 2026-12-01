@@ -1,3 +1,4 @@
+import { useNativeBack } from '@vacp/mobile-ui'
 import { useId, useRef, useState, type ComponentPropsWithRef, type ComponentRef, type DragEvent, type ReactNode, type Ref } from 'react'
 import { Badge, Button, Flex, Input, Typography } from 'antd'
 import { PaperClipOutlined } from '@ant-design/icons'
@@ -38,6 +39,7 @@ export function ChatComposer({ value, onChange, onSubmit, onStop, placeholder = 
   disabled, submitting, generating, compact = false, attachments, prompts, suggestions, speech, tools, endTools, senderRef }: ChatComposerProps) {
   const attachmentsRef = useRef<ComponentRef<typeof Attachments>>(null)
   const [attachmentOpen,setAttachmentOpen] = useState(false)
+  useNativeBack('overlay',compact && attachmentOpen,()=>setAttachmentOpen(false))
   const [dragging,setDragging] = useState(false)
   const dragDepth = useRef(0)
   const detailsId = useId()

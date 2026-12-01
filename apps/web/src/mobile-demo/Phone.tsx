@@ -181,7 +181,7 @@ export function Phone({ style, bench }: { style: 'paper' | 'night'; bench: Workb
   const selectedDevice = route.page === 'agent' && devices.find(item => item.actor === route.id)
   const { enabled } = useAppearance()
   return <div className="phone" data-style={style} data-has-companion={enabled || undefined}>
-    <header className="app-bar"><b className="wordmark"><i />VACP</b><span className="workspace"><FolderOutlined />移动预览工作空间</span></header>
+    <header className="app-bar"><b className="wordmark"><span className="vacp-whale" aria-hidden="true"/>VACP</b><span className="workspace"><FolderOutlined />移动预览工作空间</span></header>
     {enabled && <div className="preview-pet"><PetCompanion key={thread?.id ?? route.page} activity={bench.replying ? 'working' : 'idle'} inspect /></div>}
     {thread ? <ThreadView key={thread.id} thread={thread} bench={bench} /> :
       <div className="page-scroll" key={[route.page, route.id].join('/')}>

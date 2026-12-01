@@ -78,7 +78,7 @@ async function savedSource(workspace: string, id: string, host: SavedSource['hos
   return row
 }
 
-async function latestRelease(source: SavedSource) {
+async function fetchLatestRelease(source: SavedSource) {
   const release = await github<GitHubRelease>('/repos/' + source.fullName + '/releases/latest', '该仓库没有公开的稳定 Release')
   if (release.draft || release.prerelease || typeof release.tag_name !== 'string' ||
     !release.tag_name || release.tag_name.length > 200 || !Array.isArray(release.assets)) {
@@ -92,6 +92,20 @@ async function latestRelease(source: SavedSource) {
     return [{ id: String(asset.id), filename: asset.name, bytes: asset.size, sha256: digest?.[1].toLowerCase() ?? null }]
   })
   return { tag: release.tag_name, assets }
+}
+
+const releaseChecks=new Map<string,{until:number;result:ReturnType<typeof fetchLatestRelease>}>()
+function latestRelease(source:SavedSource) {
+  const key=source.fullName.toLowerCase()
+  const cached=releaseChecks.get(key)
+  if(cached && cached.until>Date.now())return cached.result
+  const result=fetchLatestRelease(source).catch(error=>{
+    if(releaseChecks.get(key)?.result===result)releaseChecks.delete(key)
+    throw error
+  })
+  if(releaseChecks.size>=256)releaseChecks.delete(releaseChecks.keys().next().value!)
+  releaseChecks.set(key,{until:Date.now()+30*60_000,result})
+  return result
 }
 
 async function fetchArchive(source: SavedSource, tag: string, asset: ReleaseAsset) {
@@ -242,6 +256,11 @@ export class AgentPluginGitHubController {
       const latest = await latestRelease(source)
       const asset = latest.assets.find(item => item.id === body.assetId)
       if (latest.tag !== body.tag || !asset) throw new ConflictException('GitHub Release 已变更，请重新选择安装包')
+      const {rows:[saved]}=await pool.query<{release:CachedRelease}>(`
+        SELECT release FROM vacp_plugin_github_releases WHERE workspace_id=$1 AND repo_id=$2 AND host=$3
+      `,[workspace,id,host])
+      if(saved && saved.release.id===asset.id && saved.release.tag===latest.tag && saved.release.bytes===asset.bytes &&
+        (asset.sha256 ? saved.release.sha256===asset.sha256 : Date.parse(saved.release.syncedAt)>Date.now()-30*60_000))return saved.release
       const { content, sha256 } = await fetchArchive(source, latest.tag, asset)
       const release: CachedRelease = { ...asset, sha256, tag: latest.tag, syncedAt: new Date().toISOString() }
       const { rowCount } = await pool.query(`

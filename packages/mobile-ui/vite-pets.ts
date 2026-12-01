@@ -1,26 +1,28 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { loadEnv, type Plugin } from 'vite'
-import { mobilePet } from './src/pack'
+import { petNames } from './src/pack'
 
 // A local checkout is available in development. Including artwork in an export is explicit.
-export function mobilePetPacks(): Plugin {
+export function mobilePetPacks(options: { privateBuildMode?: string } = {}): Plugin {
   const assets = new Map<string, Buffer>()
   return {
     name: 'vacp-mobile-pet-packs',
     configResolved(config) {
       const configured = process.env.VACP_PET_PACKS_DIR || loadEnv(config.mode, config.envDir, 'VACP_PET_').VACP_PET_PACKS_DIR
       const local = resolve(config.root, '../../.local-mobile-pets')
-      const root = configured || (config.command === 'serve' && existsSync(local) ? local : undefined)
+      const privateBuild = config.mode === options.privateBuildMode
+      const root = configured || (privateBuild || (config.command === 'serve' && existsSync(local)) ? local : undefined)
       if (!root) return
-      const id = mobilePet.id
-      const manifest = readFileSync(resolve(root, id, 'pack.json'))
-      const pack = JSON.parse(manifest.toString('utf8'))
-      if (pack.id !== id || pack.schema !== 1 || !pack.animations?.idle) throw Error('Invalid pet pack: ' + id)
-      assets.set('mobile-pets/' + id + '/pack.json', manifest)
-      for (const animation of Object.values(pack.animations) as { sheet: string }[]) {
-        if (!/^[\w-]+\.png$/.test(animation.sheet)) throw Error('Invalid pet sprite sheet in ' + id)
-        assets.set('mobile-pets/' + id + '/' + animation.sheet, readFileSync(resolve(root, id, animation.sheet)))
+      for (const id of Object.keys(petNames)) {
+        const manifest = readFileSync(resolve(root, id, 'pack.json'))
+        const pack = JSON.parse(manifest.toString('utf8'))
+        if (pack.id !== id || pack.schema !== 1 || !pack.animations?.idle) throw Error('Invalid pet pack: ' + id)
+        assets.set('mobile-pets/' + id + '/pack.json', manifest)
+        for (const animation of Object.values(pack.animations) as { sheet: string }[]) {
+          if (!/^[\w-]+\.png$/.test(animation.sheet)) throw Error('Invalid pet sprite sheet in ' + id)
+          assets.set('mobile-pets/' + id + '/' + animation.sheet, readFileSync(resolve(root, id, animation.sheet)))
+        }
       }
     },
     configureServer(server) {

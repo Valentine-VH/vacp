@@ -1,3 +1,6 @@
+import { DshQuestionCard, type DshQuestion } from './DshQuestionCard'
+import {usePageVisible} from './usePageVisible'
+import { playPetCompletion, useNativeBack } from '@vacp/mobile-ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Alert, Button, Card, Drawer, Dropdown, Flex, Menu, Modal, Select, Tag, Tooltip, Typography, type MenuProps } from 'antd'
@@ -6,13 +9,12 @@ import type { ConversationsProps } from '@ant-design/x'
 import { ChatPanel, useChatAttachments, type ChatMessage, type ChatFileLimits } from './components/chat'
 import { DshSessionTelemetry, type SessionStats } from './DshSessionTelemetry'
 import { DshTrajectory, type TraceEntry } from './DshTrajectory'
-import { PetCompanion } from '@vacp/mobile-ui'
 import { useWorkbench, watch, saveDraft, chatRequestId, useThreadBack } from './mobile/transport'
 import './dsh-conversations.css'
 
 type Session = { id: string; title: string; updatedAt?:number; scope:string; files:boolean; modelPicker:boolean; canChangePermissions?:boolean }
 type Device = { id: string; name: string; hostName?: string; instanceId?: string }
-type Catalogue = { available:boolean; createScope?:string; sessions:Session[] }
+type Catalogue = { available:boolean; syncedAt?:number; unavailableReason?:'unauthorized'|'offline'; createScope?:string; sessions:Session[] }
 type DiscoveredDevice = Device & { groups:{id:string;name:string}[]; supportsGroups:boolean }
 type Message = { seq: number; role: 'assistant' | 'user'; text: string; files?: { name: string; bytes: number }[] }
 type ModelSelection = {provider:string;model:string;reasoningEffort?:string}
@@ -22,6 +24,8 @@ type ModelCatalogue = {current:ModelSelection|null;fallback:ModelSelection|null;
   permissions?:{current:string;options:Choice[]}}
 type Frame = { type: 'snapshot'; messages: Message[]; draft: string; running?: boolean; result?:string }
   | { type: 'message'; message: Message } | { type: 'draft'; text?: string; reset?: boolean }
+  | { type:'question';pending:DshQuestion|null }
+  | { type:'owner-action'|'desktop-action' }
   | { type: 'activity' }
   | { type: 'model'; current:ModelSelection|null }
   | { type: 'permission'; current:string }
@@ -49,7 +53,9 @@ export default function DshConversations({ api,initialDevice }: { api: Api; init
   const [loading,setLoading] = useState(true)
   const [error,setError] = useState('')
 
+  const pageVisible=usePageVisible()
   useEffect(() => {
+    if (!pageVisible) return
     let active = true
     let timer: ReturnType<typeof setTimeout>
     async function load() {
@@ -62,12 +68,12 @@ export default function DshConversations({ api,initialDevice }: { api: Api; init
       } catch (cause) {
         if (active) setError(cause instanceof Error ? cause.message : '客户端列表加载失败')
       } finally {
-        if (active) { setLoading(false); timer=setTimeout(load,2500) }
+        if (active) { setLoading(false); timer=setTimeout(load,10000) }
       }
     }
     void load()
     return () => { active=false; clearTimeout(timer) }
-  },[api,compact])
+  },[api,compact,pageVisible])
 
   const device=devices.find(item=>item.id===selectedDevice)
   const group=device?.groups.find(item=>item.id===selectedGroup)
@@ -80,7 +86,7 @@ export default function DshConversations({ api,initialDevice }: { api: Api; init
       ? '请在 DSH 的「VACP → Chat 授权」打开工作区共享开关。'
       : '请将客户端的 VACP 插件更新到支持 DSH 工作区的版本。'}
     : {title:'先选 Agent 客户端',description:'请启动 DSH 客户端，并确认已连接 VACP。'}
-  return <Card title={compact ? <div className="mw-title"><h1>最近会话</h1><PetCompanion/></div> : "DSH 会话"} className="dsh-workbench">
+  return <Card title={compact ? <div className="mw-title"><h1>最近会话</h1></div> : "DSH 会话"} className="dsh-workbench">
     <Flex vertical gap={16} className="dsh-conversations">
       <Flex align="center" wrap="wrap" gap={8} className="dsh-scope-field">
         <Typography.Text strong>Agent 客户端</Typography.Text>
@@ -97,13 +103,13 @@ export default function DshConversations({ api,initialDevice }: { api: Api; init
           options={device?.groups?.map(item=>({value:item.id,label:item.name}))??[]} onChange={setSelectedGroup} />
       </Flex>
       {error && <Alert type="error" title={error} showIcon />}
-      {selectedDevice && selectedGroup ? <ScopedChat key={selectedDevice+'/'+selectedGroup} group={selectedGroup} groupName={group?.name} deviceId={selectedDevice} api={api} />
+      {selectedDevice && selectedGroup ? <ScopedChat key={selectedDevice+'/'+selectedGroup} group={selectedGroup} groupName={group?.name} device={device} deviceId={selectedDevice} api={api} />
         : compact ? <div className="mw-empty"><strong>{loading?'正在查找在线客户端…':welcome.title}</strong><p>{!loading&&welcome.description}</p></div> : <ChatPanel messages={[]} conversations={{items:[]}} welcome={welcome} />}
     </Flex>
   </Card>
 }
 
-function ScopedChat({ group, groupName, deviceId, api }: { group: string; groupName?: string; deviceId: string; api: Api }) {
+function ScopedChat({ group, groupName, device, deviceId, api }: { device?:Device; group: string; groupName?: string; deviceId: string; api: Api }) {
   const {compact,navigation}=useWorkbench()
   const listKey='list/'+deviceId+'/'+group
   const [catalogue,setCatalogue] = useState<Catalogue>()
@@ -112,15 +118,19 @@ function ScopedChat({ group, groupName, deviceId, api }: { group: string; groupN
   const [selectedSession,setSelectedSession] = useState('')
   const [mobileThreadOpen,setMobileThreadOpen] = useState(false)
   const [visible,setVisible] = useState(Number(navigation?.get(listKey+'/count'))||5)
-  const scrollPosition=useRef(0)
+  const scrollPosition=useRef<number|null>(null)
   const back=useThreadBack(mobileThreadOpen,selectedSession,()=>setMobileThreadOpen(false))
-  useEffect(()=>{if(!mobileThreadOpen && compact){const el=document.querySelector('.mw-page');if(el)el.scrollTop=scrollPosition.current}},[mobileThreadOpen,compact])
+  useEffect(()=>{if(!mobileThreadOpen && compact && scrollPosition.current!==null){const el=document.querySelector('.mw-page[data-active="true"]');if(el)el.scrollTop=scrollPosition.current;scrollPosition.current=null}},[mobileThreadOpen,compact])
   const [creating,setCreating] = useState(false)
   const [creationError,setCreationError] = useState('')
   const creation = useRef<string | null>(null)
   const catalogueEpoch = useRef(0)
+  const [revision,setRevision] = useState(0)
+  const [syncedAt,setSyncedAt] = useState<number>()
 
+  const pageVisible=usePageVisible()
   useEffect(() => {
+    if (!pageVisible) return
     let active = true
     let refresh: ReturnType<typeof setTimeout>
     async function load() {
@@ -128,15 +138,16 @@ function ScopedChat({ group, groupName, deviceId, api }: { group: string; groupN
       try {
         const data = await api<Catalogue>('dsh-conversations/devices/'+encodeURIComponent(deviceId)+'/catalogue?group='+encodeURIComponent(group))
         if (active && epoch===catalogueEpoch.current) {
-          setCatalogue(previous=>data.available ? data : {...data,sessions:previous?.sessions??[]})
+          if (data.available) setSyncedAt(data.syncedAt)
+          setCatalogue(previous=>data.available || data.unavailableReason==='unauthorized' ? data : {...data,sessions:previous?.sessions??[]})
           setError('')
           // Keep the selection while the same device reconnects.
           setSelectedSession(previous=>data.available && previous && !data.sessions.some(item=>item.id===previous) ? '' : previous)
         }
       } catch (cause) {
-        if (active) setError(cause instanceof Error ? cause.message : '会话列表加载失败')
+        if (active && epoch===catalogueEpoch.current) setError(cause instanceof Error ? cause.message : '会话列表加载失败')
       } finally {
-        if (active) refresh = setTimeout(load, 2500)
+        if (active) refresh = setTimeout(load, 10000)
       }
     }
     void load()
@@ -144,7 +155,7 @@ function ScopedChat({ group, groupName, deviceId, api }: { group: string; groupN
       .then(settings=>{if(active) setFileRelay(settings)})
       .catch(()=>{if(active) setFileRelay(undefined)})
     return () => { active = false; clearTimeout(refresh) }
-  }, [api, group, deviceId])
+  }, [api, group, deviceId, revision, pageVisible])
 
   const session = catalogue?.sessions.find(item => item.id === selectedSession)
   const channel = session
@@ -192,19 +203,24 @@ function ScopedChat({ group, groupName, deviceId, api }: { group: string; groupN
       : { title: '当前工作区暂无会话', description: catalogue.createScope ? '点击「新建会话」开始对话。' : undefined }
     : !catalogue && !error
       ? {title:'加载会话中'}
-      : {title:'此范围暂不可用',description:'客户端重新连接到此范围后会恢复会话列表。'}
+      : catalogue?.unavailableReason==='unauthorized' ? {title:'工作区未授权或已移除',description:'请在客户端检查 Chat 授权。'} : {title:error?'读取会话失败':'设备离线',description:'客户端重新连接后会恢复会话列表。'}
   const conversationActions = catalogue?.available && <Tooltip
     title={!catalogue.createScope ? '请在客户端「Chat 授权」中允许网页新建会话' : undefined}>
     <span><Button size="small" type="primary" icon={<PlusOutlined/>} disabled={!catalogue.createScope}
       loading={creating} onClick={()=>void create()}>新建会话</Button></span>
   </Tooltip>
+  const syncInfo=<Flex align="center" wrap="wrap" gap={8} style={{marginBlockEnd:12}}>
+    <Typography.Text type="secondary">{device?.hostName || device?.name || '所选设备'} · {(device?.instanceId || deviceId).slice(-4)} · {groupName || group} · {catalogue?.unavailableReason==='offline'?'设备离线 · ':''}{syncedAt ? '列表同步 '+new Date(syncedAt).toLocaleTimeString('zh-CN') : '尚未同步'}</Typography.Text>
+    <Button size="small" onClick={()=>setRevision(value=>value+1)}>刷新会话</Button>
+  </Flex>
   if (compact && (!mobileThreadOpen || !channel)) {
     const rows=catalogue?.sessions.slice(0,visible)??[]
     return <div className="mw-recents">
       <div className="mw-section"><h2>工作区会话</h2>{conversationActions}</div>
+      {syncInfo}
       {(error||creationError)&&<Alert type="warning" title={error||creationError}/>}
       {rows.map((item,i)=><button type="button" key={item.id} className={i===0?'mw-lead':'mw-row'}
-        onClick={()=>{scrollPosition.current=document.querySelector('.mw-page')?.scrollTop??0;setSelectedSession(item.id);setMobileThreadOpen(true)}}>
+        onClick={()=>{scrollPosition.current=document.querySelector('.mw-page[data-active="true"]')?.scrollTop??0;setSelectedSession(item.id);setMobileThreadOpen(true)}}>
         {i===0&&<small>最近更新</small>}<strong>{item.title}</strong>
         {Boolean(item.updatedAt)&&<time>{new Date(item.updatedAt!).toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}</time>}
         {i===0&&<span>继续对话 →</span>}</button>)}
@@ -213,9 +229,11 @@ function ScopedChat({ group, groupName, deviceId, api }: { group: string; groupN
     </div>
   }
   return <>
+      {!compact && syncInfo}
       {error && <Alert type="error" title={error} showIcon />}
       {creationError && <Alert type="warning" title={creationError} showIcon />}
       {channel ? <Conversation key={channel} channel={channel} online={Boolean(session && catalogue?.available)}
+        deviceLabel={[device?.hostName || device?.name,device?.instanceId?.slice(0,8)].filter(Boolean).join(' · ')}
         modelPicker={session?.modelPicker===true} canChangePermissions={session?.canChangePermissions}
         fileRelay={session?.files === true ? fileRelay : undefined} title={session?.title} groupName={groupName} conversations={conversations}
         mobileThreadOpen={mobileThreadOpen} onMobileBack={back}
@@ -225,19 +243,24 @@ function ScopedChat({ group, groupName, deviceId, api }: { group: string; groupN
   </>
 }
 
-function Conversation({ channel, online, api, fileRelay, title, groupName, conversations, conversationActions, conversationFooter, modelPicker, canChangePermissions,
+function Conversation({ channel, online, api, fileRelay, title, groupName, deviceLabel, conversations, conversationActions, conversationFooter, modelPicker, canChangePermissions,
   mobileThreadOpen, onMobileBack }: {
   channel: string; online: boolean; api: Api; fileRelay?: ChatFileLimits; title?: string; groupName?: string; conversations: ConversationsProps;
   conversationActions?:ReactNode; conversationFooter?:ReactNode; modelPicker:boolean; canChangePermissions?:boolean
   mobileThreadOpen:boolean; onMobileBack:()=>void
+  deviceLabel:string
 }) {
   const {transport,drafts,compact}=useWorkbench()
   const attempt=useRef(drafts?.get(channel)?.attempt)
   const [messages, setMessages] = useState<Message[]>([])
   const [draft, setDraft] = useState('')
+  const [question,setQuestion]=useState<DshQuestion|null>(null)
+  const [waitingMessage,setWaitingMessage]=useState('')
   const [running, setRunning] = useState(false)
   const [text, setText] = useState(drafts?.get(channel)?.text??'')
   function edit(value:string){setText(value);saveDraft(drafts,channel,{text:value})}
+  const [streamAttempt,setStreamAttempt]=useState(0)
+  const [streamRevision,retryStream]=useState(0)
   const [connected, setConnected] = useState(false)
   const [pending, setPending] = useState(false)
   const [notice, setNotice] = useState('')
@@ -251,6 +274,13 @@ function Conversation({ channel, online, api, fileRelay, title, groupName, conve
   const [modelCurrent,setModelCurrent]=useState<ModelSelection|null>()
   const [permissionCurrent,setPermissionCurrent]=useState<string>()
   const [confirmFullAccess,setConfirmFullAccess]=useState(false)
+  const [permissionMenu,setPermissionMenu]=useState(false)
+  useNativeBack('popup',compact && permissionMenu,()=>setPermissionMenu(false))
+  useNativeBack('overlay',confirmFullAccess || modelSheetOpen || traceOpen,()=>{
+    if(confirmFullAccess)setConfirmFullAccess(false)
+    else if(modelSheetOpen)setModelSheetOpen(false)
+    else setTraceOpen(false)
+  })
   const [modelLoading,setModelLoading]=useState(false)
   const [modelSaving,setModelSaving]=useState(false)
   const [modelError,setModelError]=useState('')
@@ -261,21 +291,28 @@ function Conversation({ channel, online, api, fileRelay, title, groupName, conve
   const attachments = useChatAttachments(fileRelay,pending,setNotice,channel)
 
   useEffect(() => {
+    setStreamAttempt(0)
     setConnected(false)
     if (!online) {
       return
     }
+    let liveTurn = false
     return watch(transport,channel+'/stream', data => {
       const frame=JSON.parse(data) as Frame
       switch (frame.type) {
         case 'snapshot':
+          liveTurn = frame.running === true
           setMessages(frame.messages)
           setDraft(frame.draft)
           setRunning(frame.running === true)
           setTurnError(frame.running ? '' : turnNotice(frame.result))
+          setStreamAttempt(0)
           setConnected(true)
           setSnapshot(true)
           break
+        case 'question': setQuestion(frame.pending); setWaitingMessage(''); break
+        case 'owner-action': setQuestion(null); setWaitingMessage('等待设备所有者处理'); break
+        case 'desktop-action': setQuestion(null); setWaitingMessage('请在 DSH 桌面端处理此请求'); break
         case 'message':
           setMessages(previous => [...previous.filter(item => item.seq !== frame.message.seq), frame.message].slice(-40))
           if (frame.message.role === 'assistant') setDraft('')
@@ -284,6 +321,7 @@ function Conversation({ channel, online, api, fileRelay, title, groupName, conve
           setDraft(previous => frame.reset ? '' : (previous + (frame.text ?? '')).slice(0, 8000))
           break
         case 'activity':
+          liveTurn = true
           setRunning(true)
           setTurnError('')
           break
@@ -303,13 +341,17 @@ function Conversation({ channel, online, api, fileRelay, title, groupName, conve
           setTrace(previous=>[...previous.filter(item=>item.seq!==frame.entry.seq),frame.entry].slice(-80))
           break
         case 'state':
+          setQuestion(null)
+          setWaitingMessage('')
+          if (liveTurn && frame.result === 'completed') playPetCompletion()
+          liveTurn = false
           setDraft('')
           setRunning(false)
           setTurnError(turnNotice(frame.result))
           break
       }
-    },()=>setConnected(false))
-  }, [channel, online, transport])
+    },attempt=>{setConnected(false);setStreamAttempt(attempt)})
+  }, [channel, online, transport,streamRevision])
 
   useEffect(()=>{
     if (!connected || !modelPicker) return
@@ -445,12 +487,12 @@ function Conversation({ channel, online, api, fileRelay, title, groupName, conve
       files: files?.map((file, i) => ({ key: seq + '-' + i, name: file.name, byte: file.bytes })),
     })), [messages])
   const items: ChatMessage[] = draft
-    ? [...history, { id: 'live-reply', role: 'assistant', text: draft, status: 'streaming' }]
-    : running && connected
+    ? [...history, { id: 'live-reply', role: 'assistant', text: draft, status: question || waitingMessage ? undefined : 'streaming' }]
+    : running && connected && !question && !waitingMessage
       ? [...history, { id: 'live-reply', role: 'assistant', text: '', status: 'loading' }]
       : history
   const connectedToSession = connected && online
-  const connectionLabel = connectedToSession ? '已连接' : online ? '正在连接' : '设备离线'
+  const connectionLabel = connectedToSession ? '已连接' : !online ? '设备离线' : streamAttempt>3 ? '自动重连已停止' : streamAttempt ? `正在重连（${streamAttempt}/3）` : '正在连接'
   function refreshChoices(open:boolean) {
     if (open && !modelLoading) setModelRefresh(value=>value+1)
   }
@@ -469,7 +511,7 @@ function Conversation({ channel, online, api, fileRelay, title, groupName, conve
     petState={turnError ? 'error' : confirmFullAccess ? 'notification' : !online ? 'sleeping' : draft ? 'working' : running || pending ? 'thinking' : 'idle'}
     mobileThreadOpen={mobileThreadOpen} onMobileBack={onMobileBack}
     conversationActions={conversationActions} conversationFooter={conversationFooter}
-    composerFooter={stats && <DshSessionTelemetry stats={stats} online={connectedToSession} compact={compact}/>}
+    composerFooter={(stats || compact) && <DshSessionTelemetry stats={stats ?? {}} online={connectedToSession} compact={compact}/>}
     header={compact ? <div className="dsh-mobile-heading">
       <div className="dsh-mobile-identity">
         <strong>{title || '原 DSH 会话'}</strong>
@@ -477,28 +519,33 @@ function Conversation({ channel, online, api, fileRelay, title, groupName, conve
           {groupName && <span className="dsh-group-name">{groupName}</span>}
         </small>
       </div>
+      {streamAttempt>3 && <Button size="small" onClick={()=>retryStream(n=>n+1)}>重新连接</Button>}
       {traceButton}
     </div> : <Flex justify="space-between" align="center" gap={8} className="dsh-conversation-status">
       <Typography.Text ellipsis strong>{title ?? '原 DSH 会话'}</Typography.Text>
       <Flex align="center" gap={6} style={{flexShrink:0}}>
         <Tag color={connectedToSession ? 'green' : 'orange'}>{connectionLabel}</Tag>
-        {traceButton}
+        {streamAttempt>3 && <Button size="small" onClick={()=>retryStream(n=>n+1)}>重新连接</Button>}
+      {traceButton}
       </Flex>
     </Flex>}
     empty={<Typography.Text type="secondary">
       {snapshot ? '暂无可显示的文本消息' : online ? '正在等待会话记录…' : '设备重新在线后会恢复会话'}
     </Typography.Text>}
-    status={(notice || turnError || modelError) && <Flex vertical gap={8}>
+    status={(question || waitingMessage || notice || turnError || modelError) && <Flex vertical gap={8}>
+      {waitingMessage && <Alert type="info" title={waitingMessage} description={deviceLabel || undefined} showIcon/>}
+      {question && <DshQuestionCard key={question.id} card={question} connected={connectedToSession}
+        submit={answers=>api(channel+'/question','PUT',{id:question.id,answers})}/>}
       {modelError && <Alert type="warning" title={modelError} showIcon />}
       {notice && <Alert type="warning" title={notice} showIcon />}
       {turnError && <Alert type="warning" title={turnError} showIcon />}
     </Flex>}
-    composer={{ value: text, onChange: edit, onSubmit: value => void send(value), compact,
+    composer={question || waitingMessage ? undefined : { value: text, onChange: edit, onSubmit: value => void send(value), compact,
       disabled: !connected || !online || modelSaving, submitting: pending, placeholder: compact ? '输入消息…' : '给原会话发消息', maxLength: 8000,
       tools: <>
         {permissionEditable ? <Dropdown trigger={['click']} placement="topLeft" disabled={settingsDisabled}
           menu={{items:permissionItems,selectable:true,selectedKeys:permission?[permission]:[],onClick:({key})=>void savePermission(key)}}
-          onOpenChange={refreshChoices}>
+          open={permissionMenu} onOpenChange={open=>{setPermissionMenu(open);refreshChoices(open)}}>
           <Button size="small" type="text" className="dsh-permission-trigger" aria-label={`DSH 权限，当前：${permissionName??'未读取'}`} aria-haspopup="menu"
             icon={compact ? <SafetyOutlined/> : undefined} disabled={settingsDisabled}><span>{permissionName??'DSH 权限'}</span>{!compact && <DownOutlined/>}</Button>
           </Dropdown>

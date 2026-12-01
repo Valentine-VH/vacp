@@ -11,8 +11,6 @@ html[data-mobile-mode="night"] :is(.console-mobile-nav button[aria-current],.con
 html[data-mobile-mode] .console-hero { box-shadow: none; background: #254ad6; }
 html[data-mobile-mode="night"] .console-hero { background: #17372f; color: #edf7f5; }
 html[data-mobile-mode="night"] :is(.console-hero p,.console-hero-context) { color: #c0d8cf; }
-html[data-mobile-mode="night"] .console-mark { background: #77edbf; box-shadow: none; }
-html[data-mobile-mode="paper"] .console-mark { background: #254ad6; box-shadow: none; }
 .login-appearance summary { cursor: pointer; font-size: 13px; }
 .console-mobile-menu .vacp-appearance-settings { margin-block: 12px; }
 .console-hero > .vacp-pet { float: right; }
@@ -65,14 +63,6 @@ body { margin: 0; background: #f4f6fb; }
   letter-spacing: .1em;
 }
 .console-navigation > .console-brand { flex: none; height: 68px; margin: 0 14px 14px; }
-.console-mark {
-  width: 20px;
-  height: 20px;
-  border-radius: 5px;
-  background: linear-gradient(140deg, #7be9f7, #8073ff 58%, #4d44cb);
-  box-shadow: 0 0 16px #7f78ff45;
-  transform: rotate(-12deg);
-}
 .console-navigation .ant-menu { background: transparent; border: 0; }
 .console-navigation .ant-menu-root { min-height: 0; overflow-y: auto; }
 .console-version {
@@ -249,3 +239,7 @@ body { margin: 0; background: #f4f6fb; }
   .skill-metric-arrow { display: none; }
   .skill-panel .ant-card-body { padding: 12px; }
 }
+
+.vacp-backend-notice { max-width: 32rem; margin: 20vh auto 0; padding-inline: 16px; }
+
+.console-navigation, html[data-mobile-mode="night"] { --whale-color: white; }

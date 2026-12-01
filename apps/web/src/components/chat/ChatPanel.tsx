@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { Button, Flex, Typography } from 'antd'
 import { ArrowLeftOutlined } from '@ant-design/icons'
-import { PetCompanion, useMobileViewport, type PetState } from '@vacp/mobile-ui'
+import { useMobileViewport, type PetState } from '@vacp/mobile-ui'
 import { Conversations, Welcome, type ConversationsProps, type WelcomeProps } from '@ant-design/x'
 import { ChatComposer, type ChatComposerProps } from './ChatComposer'
 import { ChatTranscript, type ChatTranscriptProps } from './ChatTranscript'
@@ -28,7 +28,6 @@ export function ChatPanel({ composer, composerFooter, conversations, conversatio
     {conversations && <aside aria-label="会话列表" className="vacp-chat-conversations">
       <Flex align="center" justify="space-between" gap={8} wrap className="vacp-chat-list-heading">
         <Typography.Text strong>会话</Typography.Text>
-        {mobile && !mobileThreadOpen && <PetCompanion />}
         {conversationActions}
       </Flex>
       <Conversations {...conversations} />
@@ -38,13 +37,12 @@ export function ChatPanel({ composer, composerFooter, conversations, conversatio
       <div className="vacp-chat-thread-heading" hidden={!header}>
         {onMobileBack && <Button className="vacp-mobile-back" type="text" icon={<ArrowLeftOutlined />}
           aria-label="返回 Chat 会话列表" onClick={onMobileBack} />}
-        {mobile && mobileThreadOpen && <PetCompanion activity={petState} />}
         {header}
       </div>
-      <ChatTranscript {...transcript} empty={welcome ? <Welcome {...welcome} /> : empty} />
+      <ChatTranscript {...transcript} mobileStats={mobile && mobileThreadOpen ? composerFooter : undefined} petState={mobile && mobileThreadOpen ? petState : undefined} empty={welcome ? <Welcome {...welcome} /> : empty} />
       {status}
       {composer && <ChatComposer {...composer} />}
-      {composerFooter}
+      {!(mobile && mobileThreadOpen) && composerFooter}
     </Flex>
   </div>
 }

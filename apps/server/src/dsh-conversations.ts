@@ -31,13 +31,15 @@ type SessionStats = Partial<Record<typeof statFields[number],number>>
 type Frame = { type: 'snapshot'; messages: Message[]; draft: string; running?: boolean; result?:string }
   | { type: 'message'; message: Message }
   | { type: 'draft'; text: string } | { type: 'draft'; reset: true }
+  | { type:'question'; pending:{id:string;kind?:'approval'|'plan-review'|'question';ownerOnly?:boolean;items:unknown[]}|null }
+  | { type:'owner-action'|'desktop-action' }
   | { type: 'activity' }
   | { type: 'model'; current:ModelSelection|null }
   | { type: 'permission'; current:string }
   | { type: 'trace'; entry:TraceEntry }
   | { type: 'telemetry'; stats:SessionStats; trace?:TraceEntry[] }
   | { type: 'state'; result: string }
-type Watch = { session: string; userId: string; emit: (frame: Frame) => void; end: () => void }
+type Watch = { session: string; userId: string; answerableQuestion?:string; emit: (frame: Frame) => void; end: () => void }
 type Device = Scope & {
   routeId: string; instanceId?: string; hostName?: string; pluginVersion?: string; lastSeen: number; teamNode?:string
   workspace: string; ws: WebSocket; ready: boolean; files: boolean; canCreate: boolean; sessions: Map<string, SharedSession>
@@ -45,6 +47,7 @@ type Device = Scope & {
   modelPicker: boolean
   modelQueries: Map<string,{session:string;finish:(result?:unknown)=>void}>
   watches: Map<string, Watch>; prompts: Map<string, (status: Delivery) => void>
+  catalogueAt?: number
   pendingCatalogue?: Map<string, SharedSession>
   pendingGroups?: LocalGroup[]
   groups?: LocalGroup[]
@@ -153,11 +156,28 @@ function readMessage(value: unknown): Message | undefined {
 
 function readFrame(value: unknown): Frame | undefined {
   const frame = object(value)
+  if (frame.type==='owner-action' || frame.type==='desktop-action') return {type:frame.type}
   if (frame.type === 'snapshot' && Array.isArray(frame.messages) && frame.messages.length <= 32 &&
     typeof frame.draft === 'string' && frame.draft.length <= 8000) {
     return { type: 'snapshot', messages: frame.messages.map(readMessage).filter(message => message !== undefined),
       draft: frame.draft, ...(frame.running === true ? { running: true } : {}),
       ...(typeof frame.result==='string' && frame.result.length<=40 ? {result:frame.result} : {}) }
+  }
+  if (frame.type==='question') {
+    if (frame.pending===null) return {type:'question',pending:null}
+    const {id,items,kind,ownerOnly}=object(frame.pending)
+    if (typeof id!=='string' || !uuid.test(id) || !Array.isArray(items) || !items.length ||
+        items.length>32 || JSON.stringify(items).length>120000) return
+    for (const item of items) {
+      const q=object(item)
+      if (typeof q.id!=='string' || typeof q.question!=='string' || q.intent ||
+          (q.header!==undefined && typeof q.header!=='string') ||
+          (q.detail!==undefined && typeof q.detail!=='string') ||
+          (q.options!==undefined && (!Array.isArray(q.options) || !q.options.every(opt=>
+            typeof object(opt).label==='string' && (object(opt).description===undefined || typeof object(opt).description==='string'))))) return
+    }
+    if (kind!==undefined && kind!=='question' && kind!=='plan-review' && kind!=='approval') return
+    return {type:'question',pending:{id,items,kind,ownerOnly:ownerOnly===true || kind==='approval' || kind==='plan-review'}}
   }
   if (frame.type === 'activity') return { type: 'activity' }
   if (frame.type === 'model') {
@@ -192,7 +212,17 @@ function readFrame(value: unknown): Frame | undefined {
   }
 }
 
-async function scope(workspace: string, account: { tokenHash: string } | { id: string }) {
+const pendingScopes=new Map<string,Promise<Scope|undefined>>()
+function scope(workspace:string,account:{tokenHash:string}|{id:string}) {
+  if(!('id' in account))return readScope(workspace,account)
+  const key=workspace+'/'+account.id
+  const existing=pendingScopes.get(key)
+  if(existing)return existing
+  const result=readScope(workspace,account).finally(()=>pendingScopes.delete(key))
+  pendingScopes.set(key,result)
+  return result
+}
+async function readScope(workspace: string, account: { tokenHash: string } | { id: string }) {
   const { rows: [result] } = await pool.query<Scope>(`
     SELECT a.id,a.user_id AS "userId",a.device AS name
     FROM vacp_plugin_accounts a
@@ -238,6 +268,7 @@ function receive(device: Device, msg: Record<string, unknown>) {
     device.groups = msg.paged === true ? device.pendingGroups : groups
     device.pendingCatalogue = undefined
     device.pendingGroups = undefined
+    device.catalogueAt = Date.now()
     device.sessions = sessions
     device.canCreate = msg.canCreate === true
     device.ready = true
@@ -279,7 +310,12 @@ function receive(device: Device, msg: Record<string, unknown>) {
     const watch = device.watches.get(msg.id)
     if (!watch || !device.sessions.has(watch.session)) return
     const frame = readFrame(msg.frame)
-    if (frame) watch.emit(frame)
+    if (!frame) return
+    if (frame.type==='question') {
+      watch.answerableQuestion=frame.pending?.ownerOnly ? undefined : frame.pending?.id
+      if (frame.pending?.ownerOnly && watch.userId!==device.userId) return watch.emit({type:'owner-action'})
+    } else if (frame.type==='owner-action' || frame.type==='desktop-action' || frame.type==='state') watch.answerableQuestion=undefined
+    watch.emit(frame)
   }
   if (msg?.type === 'watch-ended') device.watches.get(msg.id)?.end()
   if (msg?.type === 'receipt' && (msg.status === 'accepted' || msg.status === 'rejected')) {
@@ -473,7 +509,8 @@ export class DshConversationsController {
     @Param('device') id:string,@Query('group') group?:string) {
     if (!sessionId(group)) throw new BadRequestException('无效的 DSH 工作区')
     const access = await chatAccess(req,workspace)
-    const sources = (await onlineDevices(access,workspace,id))
+    const online = await onlineDevices(access,workspace,id)
+    const sources = online
       .filter(device=>visibleGroups(device,access.userId).some(item=>item.id===group))
       .sort((a,b)=>Number(b.workspace===defaultScope)-Number(a.workspace===defaultScope) || a.workspace.localeCompare(b.workspace))
     const sessions = new Map<string,ReturnType<typeof sessionView> & {scope:string}>()
@@ -484,7 +521,7 @@ export class DshConversationsController {
         }
       }
     }
-    return { available:sources.length>0,createScope:sources.find(source=>canCreateIn(source,group))?.workspace,
+    return { available:sources.length>0,syncedAt:sources.length ? Math.max(...sources.map(source=>source.catalogueAt??0)) : undefined,unavailableReason:sources.length ? undefined : online.length ? 'unauthorized' : 'offline',createScope:sources.find(source=>canCreateIn(source,group))?.workspace,
       sessions:[...sessions.values()].sort((left,right)=>right.updatedAt-left.updatedAt) }
   }
 
@@ -544,16 +581,21 @@ export class DshConversationsController {
   }
 
   private async modelRequest(req:WorkspaceRequest,workspace:string,id:string,session:string,
-    update?:{selection:ModelSelection}|{permission:{preset:string;confirmed:boolean}}) {
+    update?:{question:{id:string;answers:unknown[]}}|{selection:ModelSelection}|{permission:{preset:string;confirmed:boolean}}) {
     const {device,userId}=await getDevice(req,workspace,id,session)
     const permissionUpdate = update && 'permission' in update ? update.permission : undefined
+    if (update && 'question' in update && userId!==device.userId &&
+      !Array.from(device.watches.values()).some(watch=>watch.session===session && watch.userId===userId &&
+        watch.answerableQuestion===update.question.id)) {
+      throw new ForbiddenException('仅可回答当前会话中已向你展示的问题')
+    }
     if (permissionUpdate && !canChangePermissions(device,userId,device.sessions.get(session))) {
       throw new ForbiddenException('此 DSH 工作区未授权成员切换权限')
     }
     const change = permissionUpdate
       ? {permission:{...permissionUpdate,member:device.userId!==userId}}
       : update
-    if (!device.modelPicker) throw new ConflictException('请更新 DSH 的 VACP 插件，以在 Chat 中选择模型')
+    if (!(update && 'question' in update) && !device.modelPicker) throw new ConflictException('请更新 DSH 的 VACP 插件，以在 Chat 中选择模型')
     if (device.modelQueries.size>=8) throw new HttpException('客户端正忙，请稍后重试',HttpStatus.TOO_MANY_REQUESTS)
     const requestId=randomUUID()
     const result=await new Promise<unknown>(resolve=>{
@@ -564,11 +606,22 @@ export class DshConversationsController {
         resolve(value)
       }
       device.modelQueries.set(requestId,{session,finish})
-      if (!tell(device,{type:'model-request',id:requestId,session,...change})) finish()
+      if (!tell(device,{type:update && 'question' in update?'question-request':'model-request',id:requestId,session,...change,owner:userId===device.userId})) finish()
     })
     if ((await getDevice(req,workspace,id,session)).device!==device) throw new ConflictException('客户端已重新连接，请重试')
-    if (result===undefined) throw new HttpException('DSH 未确认模型请求，请刷新后重试',HttpStatus.GATEWAY_TIMEOUT)
+    if (result===undefined) throw new HttpException(update && 'question' in update?'DSH 未确认回答，请重连后查看问题状态':'DSH 未确认模型请求，请刷新后重试',HttpStatus.GATEWAY_TIMEOUT)
     return {result,canChange:canChangePermissions(device,userId,device.sessions.get(session))}
+  }
+
+  @Put(':device/:session/question')
+  async answerQuestion(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
+    @Param('device') id:string,@Param('session') session:string,@Body() body:unknown) {
+    const {id:call,answers}=object(body)
+    if (typeof call!=='string' || !uuid.test(call) || !Array.isArray(answers) || answers.length>32 ||
+      JSON.stringify(answers).length>64000) throw new BadRequestException('回答格式无效')
+    const {result}=await this.modelRequest(req,workspace,id,session,{question:{id:call,answers}})
+    if (result!==true) throw new ConflictException('问题已结束或回答无效，请检查当前会话')
+    return {accepted:true}
   }
 
   @Get(':device/:session/model')
@@ -622,16 +675,40 @@ export class DshConversationsController {
       tell(device, { type: 'unwatch', id: watch })
       response.end()
     }
+    let checking=false
     const timer = setInterval(() => {
+      if(checking)return
+      checking=true
       void getDevice(req, workspace, id, session).then(() => {
-        if (!response.writableEnded && !response.write(': heartbeat\n\n')) end()
-      }).catch(end)
+        if (!response.writableEnded && !response.writableNeedDrain) response.write(': heartbeat\n\n')
+      }).catch(end).finally(()=>{checking=false})
     }, 5000)
     response.on('close', () => { if (device.watches.has(watch)) end() })
+    // Older hosts report an open ask_user_question in the trace but cannot relay its card.
+    // Only the native question frame can authorize or carry an answer.
+    const openQuestions=new Set<string>()
+    let hasNativeCard=false, desktopHint=false
+    function track(entry:TraceEntry) {
+      if (entry.type==='turn/start' || entry.type==='turn/end') openQuestions.clear()
+      if (entry.type==='tool/call' && entry.name==='ask_user_question' && entry.callId) openQuestions.add(entry.callId)
+      if (entry.type==='tool/result' && entry.callId) openQuestions.delete(entry.callId)
+    }
     device.watches.set(watch, { session, userId, end, emit(frame) {
-      if (!response.writableEnded && !response.write('data: ' + JSON.stringify(frame) + '\n\n')) end()
+      if (response.writableEnded) return
+      if (response.writableLength>512*1024) return end()
+      response.write('data: ' + JSON.stringify(frame) + '\n\n')
+      if (frame.type==='question') {hasNativeCard=Boolean(frame.pending);desktopHint=false}
+      if (frame.type==='owner-action' || frame.type==='desktop-action') {hasNativeCard=true;desktopHint=false}
+      if (frame.type==='snapshot' || frame.type==='state') {openQuestions.clear();hasNativeCard=false;desktopHint=false}
+      if (frame.type==='telemetry' && frame.trace) {openQuestions.clear();frame.trace.forEach(track)}
+      if (frame.type==='trace') track(frame.entry)
+      const hint=!hasNativeCard && openQuestions.size>0
+      if (hint!==desktopHint) {
+        response.write('data: '+JSON.stringify(hint?{type:'desktop-action'}:{type:'question',pending:null})+'\n\n')
+        desktopHint=hint
+      }
     } })
-    if (!tell(device, { type: 'watch', id: watch, session })) end()
+    if (!tell(device, { type: 'watch', id: watch, session, owner:userId===device.userId })) end()
     else response.flushHeaders()
   }
 

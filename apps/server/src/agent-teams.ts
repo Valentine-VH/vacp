@@ -1,4 +1,4 @@
-import { Body, Controller, ForbiddenException, Get, Header, NotFoundException, Param, Patch, Post, Req, Res, StreamableFile, BadRequestException, ConflictException } from '@nestjs/common'
+import { Body, Controller, GoneException, ForbiddenException, Get, Header, NotFoundException, Param, Patch, Post, Req, Res, StreamableFile, BadRequestException, ConflictException } from '@nestjs/common'
 import { createHash, randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import type { Pool, PoolClient } from 'pg'
@@ -6,6 +6,7 @@ import { pool } from './database.js'
 import { actor, field, uuid } from './identity.js'
 import type { WorkspaceRequest } from './workspace-access.js'
 import { promptFiles, readFileRelaySettings } from './file-relay-settings.js'
+import { cacheTeamFiles } from './team-file-cache.js'
 import { teamChanged, watchTeam } from './team-updates.js'
 
 type Request = WorkspaceRequest
@@ -196,8 +197,9 @@ export class AgentTeamsController {
             WHEN t.status='queued' AND t.dispatch_until IS NOT NULL THEN 'offline' ELSE t.status END AS "agentStatus",
           COALESCE(t.result,t.runtime_error) AS "agentReply",
           CASE WHEN t.status='running' AND t.lease_until>=now() THEN t.live_text END AS "agentDraft",
-          COALESCE((SELECT jsonb_agg(jsonb_build_object('id',f.id,'name',f.name,'bytes',octet_length(f.content))
-            ORDER BY f.position) FROM vacp_team_files f WHERE f.message_id=m.id),'[]'::jsonb) AS files,
+          COALESCE((SELECT jsonb_agg(jsonb_build_object('id',f.id,'name',f.name,'bytes',COALESCE(f.cached_bytes,octet_length(f.content)),
+            'expired',f.cached_bytes IS NOT NULL AND (c.expires_at IS NULL OR c.expires_at<=now()))
+            ORDER BY f.position) FROM vacp_team_files f LEFT JOIN vacp_team_file_cache c ON c.file_id=f.id WHERE f.message_id=m.id),'[]'::jsonb) AS files,
           CASE WHEN n.dsh_account_id IS NOT NULL THEN 'dsh' WHEN n.id IS NOT NULL THEN 'mock' END AS "agentRuntime",
           COALESCE((SELECT jsonb_agg(jsonb_build_object('id',child.id,'agentName',worker.name,
             'status',CASE WHEN child.runtime_error IS NOT NULL THEN 'failed'
@@ -249,13 +251,15 @@ export class AgentTeamsController {
     checkId(fileId)
     const user = await actor(req)
     const {rows:[file]} = await pool.query<{name:string;content:Buffer}>(`
-      SELECT f.name,f.content FROM vacp_team_files f JOIN vacp_chat_messages msg ON msg.id=f.message_id
+      SELECT f.name,CASE WHEN f.cached_bytes IS NULL THEN f.content ELSE c.payload END AS content FROM vacp_team_files f
+      LEFT JOIN vacp_team_file_cache c ON c.file_id=f.id AND c.expires_at>now() JOIN vacp_chat_messages msg ON msg.id=f.message_id
       JOIN vacp_chat_rooms r ON r.id=msg.room_id
       JOIN vacp_chat_people p ON p.room_id=r.id AND p.user_id=$4
       JOIN vacp_members m ON m.workspace_id=r.workspace_id AND m.user_id=p.user_id
       WHERE r.workspace_id=$1 AND r.id=$2 AND f.id=$3
     `,[workspace,id,fileId,user.id])
     if (!file) throw new NotFoundException('附件不存在或无权访问')
+    if (!file.content) throw new GoneException('附件缓存已过期，请重新上传')
     return new StreamableFile(file.content,{type:'application/octet-stream',length:file.content.length,
       disposition:"attachment; filename*=UTF-8''"+encodeURIComponent(file.name).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16))})
   }
@@ -341,10 +345,7 @@ export class AgentTeamsController {
         (id,room_id,sender_id,body,task_id,sender_name,sequence,client_message_id,request_digest,reply_to_message_id,target_node_id)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
         [mid,id,user.id,content,taskId,user.email,sequence.next_sequence,clientMessageId,digest,replyId,execute ? target : null])
-      for (const [position,file] of files.entries()) {
-        await db.query('INSERT INTO vacp_team_files VALUES($1,$2,$3,$4,$5)',
-          [randomUUID(),mid,position,file.name,Buffer.from(file.data,'base64')])
-      }
+      if (files.length) await cacheTeamFiles(db,workspace,mid,files)
       return { id:mid,taskId }
     })
     teamChanged(id)

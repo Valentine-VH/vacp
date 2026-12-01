@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - 'apps/android/**'
+      - 'apps/mobile-android/**'
       - 'apps/web/**'
       - 'packages/mobile-ui/**'
       - 'pnpm-lock.yaml'
@@ -32,17 +32,17 @@ jobs:
           cache: gradle
       - name: Install dependencies and build the UI
         run: |
-          pnpm install --frozen-lockfile --filter @vacp/android...
-          pnpm --filter @vacp/android typecheck
-          pnpm --filter @vacp/android build
-          pnpm --filter @vacp/android sync:android
+          pnpm install --frozen-lockfile --filter @vacp/mobile-android...
+          pnpm --filter @vacp/mobile-android typecheck
+          pnpm --filter @vacp/mobile-android build
+          pnpm --filter @vacp/mobile-android sync:android
       - name: Build debug APK
-        working-directory: apps/android/android
+        working-directory: apps/mobile-android/android
         run: |
           sdkmanager "platforms;android-36" "build-tools;35.0.0"
           bash gradlew --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: vacp-android-0.0.1-debug
-          path: apps/android/android/app/build/outputs/apk/debug/app-debug.apk
+          path: apps/mobile-android/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

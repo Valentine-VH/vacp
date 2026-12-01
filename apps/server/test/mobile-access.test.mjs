@@ -9,9 +9,12 @@ const room = 'f26f308c-5825-4d98-99ac-fd109a485801'
 
 test('mobile Chat, Team and device requests use existing workspace handlers', () => {
   const routes = [
+    ['DELETE', 'workspaces/' + workspace + '/agent-plugin-sessions/' + room],
     ['GET', 'dsh-conversations/devices/client/catalogue?group=ungrouped'],
     ['GET', 'dsh-conversations/client/session/stream'],
     ['PUT', 'workspaces/' + workspace + '/dsh-conversations/client/session/model'],
+    ['PUT', 'workspaces/' + workspace + '/dsh-conversations/client/session/question'],
+    ['PUT', 'dsh-conversations/client/session/question'],
     ['POST', 'workspaces/' + workspace + '/agent-teams/rooms/' + room + '/messages'],
     ['GET', 'workspaces/' + workspace + '/agent-teams/rooms/' + room + '/updates'],
     ['GET', 'workspaces/' + workspace + '/agent-plugin-sessions'],
@@ -25,7 +28,8 @@ test('mobile Chat, Team and device requests use existing workspace handlers', ()
 test('mobile operations expose only their declared methods and resources', () => {
   for (const [method, path] of [
     ['GET', 'auth/login'], ['POST', 'app/auth/login'], ['GET', 'app/system/settings'],
-    ['POST', 'app/workspaces'], ['DELETE', 'app/workspaces/' + workspace + '/agent-plugin-sessions/' + room],
+    ['POST', 'app/workspaces'], ['DELETE', 'app/workspaces/' + workspace + '/agent-plugin-sessions'],
+    ['DELETE', 'app/workspaces/' + workspace + '/agent-plugin-sessions/not-a-login'],
   ]) assert.equal(mobileRoute(method, mobilePrefix + path), undefined)
 })
 

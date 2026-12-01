@@ -1,4 +1,4 @@
-# VACP · Vector Agent Control Plane
+# <img src="packages/mobile-ui/brand/whale.svg" width="48" alt=""> VACP · Vector Agent Control Plane
 
 VACP 把团队成员、模型和工具放在同一个工作空间里管理。用户可以从浏览器或 Android 手机续聊自己授权的 DeepSeek Harness（DSH）会话，也可以在 Team 房间中与其他成员和 Agent 协作。Agent 在接入的宿主上执行，VACP 负责身份、授权、资源分发和消息转发。
 
@@ -14,7 +14,7 @@ VACP 把团队成员、模型和工具放在同一个工作空间里管理。用
 | Agent、插件 | 查看登录设备、实例和授权状态。分发 DSH、OpenCode 插件包和校验值，按工作空间浏览 GitHub 插件来源。OpenCode 插件提供仓库查询与下载工具。[OpenCode 使用说明](plugins/opencode/README.md) |
 | 工具 | 从 SkillHub、ClawHub 或 ZIP 导入技能。Cisco Skill Scanner 异步扫描，按审核策略自动通过或进入人工复核。可撤销版本，也可配置带 Bearer Token 或 API Key 的 MCP 服务。 |
 | 模型 | 配置工作空间上游、默认模型、网关 Key 和请求频率，查看用量。网关提供 `/v1/models` 和支持流式响应的 `/v1/chat/completions`。 |
-| App | 下载 Android APK 并复制本实例的配对配置。移动 Web 和 APK 均支持登录、Chat、Team、Agent，以及白纸／夜航外观。[Android 安装与构建](apps/android/README.md) |
+| App | 下载 Android APK 并复制本实例的配对配置。移动 Web 和 APK 均支持登录、Chat、Team、Agent，以及白纸／夜航外观。[Android 安装与构建](apps/mobile-android/README.md) |
 
 跨宿主任务委派和 OpenViking 知识库接入属于后续阶段。[愿景 PoC 计划](docs/spec/vision-poc-plan.md)
 
@@ -72,17 +72,19 @@ $env:VACP_TEST_DATABASE_URL = $env:DATABASE_URL
 node --test "apps/server/test/*.test.mjs"
 ```
 
-用开发或测试数据库运行最后两行。数据库角色需要能够创建临时 schema。服务端测试从 `apps/server/dist` 加载构建产物，证书用例还需要 npm 和 OpenSSL。Android 原生 APK 的组装步骤见[移动端构建说明](apps/android/README.md#构建与安装)。
+用开发或测试数据库运行最后两行。数据库角色需要能够创建临时 schema。服务端测试从 `apps/server/dist` 加载构建产物，证书用例还需要 npm 和 OpenSSL。Android 原生 APK 的组装步骤见[移动端构建说明](apps/mobile-android/README.md#构建与安装)。
 
 ## 仓库导航
 
 | 目录 | 内容 |
 | --- | --- |
 | `apps/server`、`apps/web` | API 与 Web 控制台 |
-| `apps/web/src/mobile`、`packages/mobile-ui`、`apps/android` | React 移动工作台、共用外观组件和 Capacitor Android 工程 |
+| `apps/web/src/mobile`、`packages/mobile-ui` | 手机浏览器与 Android APK 共用的 React 工作台和外观组件 |
+| `apps/mobile-android` | Capacitor Android 工程，负责原生能力和 APK 构建 |
+| `apps/mobile-uniapp` | 早期 uni-app H5 原型占位，暂无开发和发布计划 |
 | `plugins/dsh`、`plugins/opencode`、`plugins/releases` | 宿主插件源码和[发布目录说明](plugins/releases/README.md) |
 | `infra/compose` | 本地 PostgreSQL、Cisco 技能扫描器及任务交换目录配置 |
-| `connectors/mock`、`poc/identity`、`apps/mobile` | 模拟节点、身份 PoC 和早期 uni-app H5 原型 |
+| `connectors/mock`、`poc/identity` | 模拟节点和身份 PoC |
 | `docs/spec` | [身份架构](docs/spec/identity-architecture.md)、[工作空间治理](docs/spec/workspace-governance.md)、[技能审核](docs/spec/skill-review-and-distribution.md)、[移动端设计](docs/spec/mobile-web-and-android.md) |
 
 ## Agent 插件账号登录

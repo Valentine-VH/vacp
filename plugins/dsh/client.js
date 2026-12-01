@@ -56,39 +56,64 @@ window.__ModuleLoader__.load({
     }
 
     function LocalWorkspaceResources({workspaces}) {
-      const url='/api/vacp-plugin/local-resources'
-      const [status,setStatus]=useState()
-      const [workspace,setWorkspace]=useState('')
+      const [groups,setGroups]=useState([])
+      const [group,setGroup]=useState('')
       const [error,setError]=useState('')
-      const [busy,setBusy]=useState(false)
       useEffect(()=>{
-        const controller=new AbortController()
-        void request('GET',undefined,controller.signal,url).then(value=>{
-          if (!controller.signal.aborted) {setStatus(value);setWorkspace(value.workspace??'')}
-        }).catch(cause=>{if (!controller.signal.aborted) setError(cause.message)})
-        return ()=>controller.abort()
+        const abort=new AbortController()
+        request('GET',undefined,abort.signal,'/api/vacp-plugin/local-resources').then(data=>{
+          if(!abort.signal.aborted){setGroups(data.groups);setGroup(data.groups[0]?.id??'')}
+        }).catch(e=>{if(!abort.signal.aborted)setError(e.message)})
+        return ()=>abort.abort()
       },[])
-      async function apply() {
+      return h('section',{className:'vacp-resource-list'},h('h2',null,'工作区默认资源'),
+        h('label',{className:'vacp-field'},'DSH 工作区',h('select',{value:group,onChange:e=>setGroup(e.target.value)},
+          ...groups.map(g=>h('option',{value:g.id,key:g.id},g.title)))),
+        error && h('p',{role:'alert'},error),
+        group && h(BindingForm,{key:group,group,workspaces}))
+    }
+
+    function BindingForm({group,workspaces}) {
+      const url='/api/vacp-plugin/local-resources'
+      const [binding,set]=useState(null)
+      const [catalog,setCatalog]=useState(null)
+      const [busy,setBusy]=useState(false)
+      const [message,notice]=useState('')
+      useEffect(()=>{
+        const abort=new AbortController()
+        request('GET',undefined,abort.signal,url+'?group='+encodeURIComponent(group)).then(data=>{
+          if(!abort.signal.aborted)set(data.binding??{workspace:'',skillIds:[],mcpIds:[]})
+        }).catch(e=>{if(!abort.signal.aborted)notice(e.message)})
+        return ()=>abort.abort()
+      },[group])
+      useEffect(()=>{
+        setCatalog(null)
+        if(!binding?.workspace)return
+        const abort=new AbortController()
+        request('GET',undefined,abort.signal,'/api/vacp-plugin/resources?workspace='+encodeURIComponent(binding.workspace)).then(data=>{
+          if(!abort.signal.aborted)setCatalog(data)
+        }).catch(e=>{if(!abort.signal.aborted)notice(e.message)})
+        return ()=>abort.abort()
+      },[binding?.workspace])
+      async function save(){
         setBusy(true)
-        setError('')
-        try { setStatus(await request('PUT',{workspace:workspace||null},undefined,url)) }
-        catch (cause) { setError(cause.message) }
-        finally { setBusy(false) }
+        try{await request('PUT',{...binding,group,workspace:binding.workspace||null},undefined,url);notice('已保存')}
+        catch(e){notice(e.message)}finally{setBusy(false)}
       }
-      return h('section',{className:'vacp-resource-list','aria-label':'本地接入'},
-        h('h2',null,'本地接入'),
-        h('p',{className:'vacp-muted'},'一个 DSH Profile 使用一个 VACP 工作空间的默认资源。分开使用多个工作空间时，请使用独立 Profile。'),
-        h('label',{className:'vacp-field'},'工作空间',
-          h('select',{value:workspace,disabled:busy,onChange:event=>setWorkspace(event.target.value)},
-            h('option',{value:''},'停用本地资源'),
-            ...workspaces.map(item=>h('option',{key:item.id,value:item.id},item.name)))),
-        h(Button,{disabled:busy,onClick:apply},'应用到此 DSH Profile'),
-        (error||status?.error) && h('p',{role:'alert',className:'vacp-notice'},error||status.error),
-        status && h('div',{role:'status'},
-          h('p',null,status.workspace ? '已选择工作空间 · '+(workspaces.find(w=>w.id===status.workspace)?.name??status.workspace) : '本地资源已停用'),
-          ...status.skills.map(skill=>h('p',{key:skill.id},'Skill · '+skill.name+' · '+skill.version)),
-          ...status.mcps.map(mcp=>h('p',{key:mcp.id},'MCP · '+mcp.name+' · '+
-            ({ready:'已挂载',connecting:'连接中',unavailable:'连接失败'}[mcp.status]??'')))))
+      function choices(label,key,rows){
+        return h('fieldset',{disabled:busy},h('legend',null,label),...rows.map(r=>h('label',{key:r.id},
+          h('input',{type:'checkbox',checked:binding[key].includes(r.id),onChange:e=>{
+            const checked=e.target.checked
+            set(old=>({...old,[key]:checked?[...old[key],r.id]:old[key].filter(id=>id!==r.id)}));notice('')
+          }}),r.name,r.version?' · '+r.version:'')))
+      }
+      return h(Fragment,null,binding && h('label',{className:'vacp-field'},'VACP 工作空间',
+        h('select',{value:binding.workspace,disabled:busy,onChange:e=>{setCatalog(null);set({workspace:e.target.value,skillIds:[],mcpIds:[]});notice('')}},
+          h('option',{value:''},'未绑定'),...workspaces.map(w=>h('option',{key:w.id,value:w.id},w.name)))),
+        catalog && choices('默认 Skill','skillIds',catalog.skills.filter(r=>r.installed)),
+        catalog && choices('默认 MCP','mcpIds',catalog.mcps),
+        h(Button,{disabled:busy||!binding||(binding.workspace&&!catalog),onClick:save},'保存绑定'),
+        message && h('p',{role:'status'},message))
     }
 
     function skillRepositoryStatus(item) {
@@ -230,12 +255,14 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!id) return
         const abort = new AbortController()
-        void request('GET', undefined, abort.signal, url).then(data => {
+        const load = (force=false) => request('GET', undefined, abort.signal, url+(force?'&fresh=1':'')).then(data => {
           if (!abort.signal.aborted) setCheck({ id, revision, data })
         }).catch(error => {
           if (!abort.signal.aborted) setCheck({ id, revision, error: error.message })
         })
-        return () => abort.abort()
+        void load(revision>0)
+        const timer=setInterval(()=>{if(!document.hidden)void load()},30*60000)
+        return () => {clearInterval(timer);abort.abort()}
       }, [id, url, revision])
 
       async function update() {
@@ -504,6 +531,61 @@ window.__ModuleLoader__.load({
       const [address, setAddress] = useState()
       const [loginMode,setLoginMode] = useState('password')
 
+      const [editor,setEditor]=useState(null)
+      const [importText,setImportText]=useState(null)
+      const [removing,setRemoving]=useState(null)
+      const [serviceError,setServiceError]=useState('')
+      const [pin,setPin]=useState('')
+      const [revision,refreshServices]=useState(0)
+      const [services,setServices]=useState([])
+      useEffect(()=>{
+        const controller=new AbortController()
+        request('GET',undefined,controller.signal,path+'/services')
+          .then(data=>setServices(data.services)).catch(error=>{if(!controller.signal.aborted)setServiceError(error.message)})
+        return ()=>controller.abort()
+      },[state,revision])
+
+      async function switchService(target) {
+        setBusy(true)
+        try {
+          await request('POST',{address:target},undefined,path+'/services')
+          setAddress(target ?? '')
+          setPin(services.find(service=>service.address===target)?.fingerprint || '')
+          setSection('models')
+          setUpdateAvailable(false)
+          setState(undefined)
+          load()
+        } catch(error) { setBusy(false);setMessage(error.message) }
+      }
+
+      async function manageService(body) {
+        setBusy(true)
+        setServiceError('')
+        try {
+          await request('POST',body,undefined,path+'/services')
+          if (address===body.original) {
+            setAddress(body.action==='save'?body.address:'')
+            setPin(body.action==='save'?body.fingerprint:'')
+          }
+          setRemoving(null)
+          setEditor(null)
+          refreshServices(value=>value+1)
+        } catch(error) {setServiceError(error.message)} finally {setBusy(false)}
+      }
+
+      function importService() {
+        try {
+          const config=JSON.parse(importText)
+          if (![1,2].includes(config?.v) || typeof config.name!=='string' || typeof config.origin!=='string' ||
+              (config.fingerprint!==undefined && typeof config.fingerprint!=='string')) throw new Error()
+          const address=new URL(config.origin).origin
+          setEditor({original:services.find(service=>service.address===address)?.address,
+            name:config.name,address:config.origin,fingerprint:config.fingerprint || ''})
+          setImportText(null)
+          setServiceError('')
+        } catch {setServiceError('请粘贴有效的 VACP v1 或 v2 配对 JSON。')}
+      }
+
       function load(signal) {
         setBusy(true)
         setMessage('')
@@ -548,11 +630,19 @@ window.__ModuleLoader__.load({
         content = h('div', { className: 'vacp-account' },
           h('section', { className: 'vacp-card vacp-session', 'aria-label': '当前账号' },
             h('div', null,
-              h('span', { className: 'vacp-status' }, '已登录'),
+              h('span', { className: 'vacp-status' }, state.connection?.reachable===false?'已保存账号':'已登录'),
               h('p', { className: 'vacp-email' }, state.account.email),
               h('p', { className: 'vacp-muted' }, state.account.address),
               state.account.encrypted && h('p', {className:'vacp-status'},'已启用指纹校验加密')),
             h(Button, { variant: 'outline', disabled: busy, onClick: () => change('DELETE') }, '退出 VACP')),
+          state.connection && h('details',{className:'vacp-card'},
+            h('summary',null,'服务器连接 · '+(state.connection.reachable?'已连接':'无法连接')),
+            h('p',null,'服务地址：'+state.account.address),
+            h('p',null,'通信方式：'+(state.account.encrypted?'TLS · 固定证书指纹':state.account.address.startsWith('https:')?'HTTPS':'HTTP')),
+            h('p',null,'Chat 通道：'+(state.connection.channels?.total ? state.connection.channels.online+' / '+state.connection.channels.total+' 在线' : '未建立')),
+            h('p',null,'实例识别号：'+state.instanceId),
+            h('p',null,'最近检查：'+new Date(state.connection.checkedAt).toLocaleTimeString()),
+            h(Button,{variant:'outline',disabled:busy,onClick:()=>load()},'刷新连接信息')),
           messageView,
           h('form', {className:'vacp-card vacp-form',onSubmit(event){
             event.preventDefault()
@@ -574,7 +664,7 @@ window.__ModuleLoader__.load({
           h('div', { hidden: section !== 'update' },
             h(PluginUpdate, { workspaces: state.workspaces, address: state.account.address, onAvailable: setUpdateAvailable })))
       } else {
-        const loginAddress = address ?? state.presetAddress ?? ''
+        const loginAddress = address ?? state.presetAddressForLogin ?? state.presetAddress ?? ''
         const serviceOrigin = /^https?:\/\/[^/?#@\\\s]+\/?$/i.test(loginAddress) && URL.canParse(loginAddress)
           ? new URL(loginAddress).origin : undefined
         const usePreset = !!serviceOrigin && serviceOrigin === state.presetAddress
@@ -586,14 +676,15 @@ window.__ModuleLoader__.load({
           if (form.elements.password) form.elements.password.value = ''
           void change('POST', Object.fromEntries(data))
         } },
+        h('p',{className:'vacp-muted'},'服务器连接 · 尚未登录验证'),
         h('fieldset', { disabled: busy },
-          field('服务地址', { name: 'address', type: 'url', value: loginAddress, onChange: event => setAddress(event.target.value),
+          field('服务地址', { name: 'address', type: 'url', value: loginAddress, onChange: event => {setAddress(event.target.value);setPin('')},
             placeholder: 'https://vacp.example.com', autoComplete: 'url' }),
           usePreset ? h('details', {key:'preset-pin'}, h('summary',null,'已使用下载来源预置的证书指纹'),
-              field('手动指定证书 SHA-256 指纹', {name:'fingerprint', required:false, maxLength:110, autoComplete:'off',
+              field('手动指定证书 SHA-256 指纹', {name:'fingerprint', value:pin,onChange:e=>setPin(e.target.value), required:false, maxLength:110, autoComplete:'off',
                 spellCheck:false, placeholder:'换证后可填写已核对的新指纹'}))
             : h(Fragment, {key:serviceOrigin ?? 'manual'},
-              field('证书 SHA-256 指纹', { name: 'fingerprint', maxLength:110,
+              field('证书 SHA-256 指纹', { name: 'fingerprint', value:pin,onChange:e=>setPin(e.target.value), maxLength:110,
                 placeholder: '粘贴目标 VACP 的证书指纹', autoComplete:'off', spellCheck:false }),
               serviceOrigin && h('a', {href:serviceOrigin+'/#plugin-market', target:'_blank', rel:'noopener noreferrer'},
                 '在目标 VACP 的「插件 → VACP 发布」查看证书 ↗')),
@@ -616,6 +707,32 @@ window.__ModuleLoader__.load({
             h('div', null,
               h('h1', null, 'VACP 账号'),
               h('p', { className: 'vacp-muted' }, '查看工作空间的模型、Skill 和 MCP。'))),
+          state && h('section',{className:'vacp-card vacp-field'},
+            h('strong',null,'服务端配置'),
+            ...services.map(service=>h('div',{key:service.address,className:'vacp-field'},
+              h('strong',null,service.name+(service.current?' · 当前服务':'')),
+              h('small',null,[service.address,service.email].filter(Boolean).join(' · ')),
+              !service.current && h('div',{className:'vacp-resources-nav'},
+                h(Button,{disabled:busy,onClick:()=>switchService(service.address)},service.authenticated?'切换':'去登录'),
+                h(Button,{disabled:busy,onClick:()=>{setServiceError('');setImportText(null);setRemoving(null);setEditor({...service,original:service.address})}},'编辑'),
+                h(Button,{disabled:busy,onClick:()=>{setEditor(null);setImportText(null);setServiceError('');setRemoving(service.address)}},'删除')),
+              removing===service.address && h('div',null,'从本机删除此配置及保存的登录信息？',
+                h(Button,{disabled:busy,onClick:()=>manageService({action:'remove',original:service.address})},'确认删除'),
+                h(Button,{disabled:busy,onClick:()=>setRemoving(null)},'取消')))),
+            h('div',{className:'vacp-resources-nav'},
+              h(Button,{disabled:busy,onClick:()=>{setEditor(null);setRemoving(null);setServiceError('');setImportText('')}},'导入配对配置'),
+              h(Button,{disabled:busy,onClick:()=>{setImportText(null);setRemoving(null);setServiceError('');setEditor({name:'',address:'',fingerprint:''})}},'添加服务'),
+              state.account && h(Button,{disabled:busy,onClick:()=>switchService(null)},'连接其他服务端')),
+            importText!==null && h('div',{className:'vacp-field'},
+              h('textarea',{'aria-label':'配对配置 JSON',maxLength:2048,value:importText,onChange:e=>setImportText(e.target.value)}),
+              h(Button,{onClick:importService},'核对配置'),h(Button,{onClick:()=>setImportText(null)},'取消')),
+            editor && h('form',{className:'vacp-form',onSubmit:e=>{e.preventDefault();void manageService({...editor,action:'save'})}},
+              ...[['name','服务名称',48],['address','服务地址',512],['fingerprint','DSH 加密入口 SHA-256 指纹',110]].map(([key,label,maxLength])=>
+                field(label,{key,value:editor[key],maxLength,required:key!=='fingerprint',onChange:e=>setEditor({...editor,[key]:e.target.value})})),
+              h('small',null,'请核对 DSH 入口指纹。更换地址或指纹后需要重新登录。'),
+              h(Button,{type:'submit',disabled:busy},'保存配置'),
+              h(Button,{type:'button',disabled:busy,onClick:()=>setEditor(null)},'取消')),
+            serviceError && h('p',{role:'alert'},serviceError)),
           content))
     }
 
@@ -624,6 +741,21 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'uiWorkspace'],
       apply(ctx) {
         ctx.effect(installAccountStyle)
+        ctx.inject(['sessions'], scope => {
+          scope.on('command/executed', (sessionId, name, result) => {
+            if (name !== 'vacp' || !result.text) return
+            const session = scope.sessions.scope(sessionId)
+            session?.get('conversation')?.input.for(session).notify(result.kind === 'error' ? 'error' : 'info', result.text)
+          })
+        })
+        ctx.inject(['commandUi', 'layout'], scope => {
+          scope.effect(() => scope.commandUi.register({
+            name: 'vacp-panel',
+            description: () => '打开 VACP 账号与工作空间资源面板',
+            available: () => true,
+            ui: { kind: 'action', run: () => scope.layout.selectPanel(panelId) },
+          }), 'VACP account command')
+        })
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',
           id: panelId,

@@ -35,7 +35,7 @@ console.log('#setup=' + token)
 
 侧栏「插件 → VACP 发布」提供 DeepSeek Harness 和 OpenCode 的版本包、SHA-256 和安装指南。客户端通过工作空间权限访问同一目录。DSH 内的「VACP → 插件仓库」支持校验后下载，OpenCode 安装包内的 `cli.js` 支持终端登录、列出版本和校验下载。发布目录和接口见 [Agent 插件发布说明](../plugins/releases/README.md)。
 
-工作空间成员从侧栏的「App」下载 VACP Android 安装包。APK 与插件使用同一发布目录，更新安装包后刷新页面即可。文件命名见 [Android 发布说明](../apps/android/README.md#在控制台提供-apk-下载)。
+工作空间成员从侧栏的「App」下载 VACP Android 安装包。APK 与插件使用同一发布目录，更新安装包后刷新页面即可。文件命名见 [Android 发布说明](../apps/mobile-android/README.md#在控制台提供-apk-下载)。
 
 「插件 → GitHub 来源」支持按仓库名搜索（例如 `DSH-*`）或按客户端发现热门插件。工作空间所有者和管理员可从搜索结果添加条目，也可以直接提交公开仓库地址。成员可查看仓库和 Releases，按作者说明安装。服务端需要访问 `api.github.com`，可选环境变量 `VACP_GITHUB_TOKEN` 用于提高 API 频率限制。
 
@@ -55,7 +55,17 @@ vacp-dsh <workspace-id> mcp-list <mcp-id>
 vacp-dsh <workspace-id> mcp-call <mcp-id> <tool-name> '{"query":"example"}'
 ```
 
-有认证的 MCP 由 VACP 代理并代填上游凭据。无认证的 HTTPS MCP 可直接连接。切换 Profile 的工作空间后，来自其他 VACP 工作空间的远程调用会拒绝使用该 Profile 的本地资源。
+在 DSH 的 **VACP → 本地接入** 中选择已有 DSH 工作区和 VACP 工作空间，勾选默认 Skill 和 MCP，点击「保存绑定」。每个 DSH 工作区可单独设置，空集合也可以保存。终端通过 `VACP_DSH_PROFILE_DIR` 指向保存绑定的 Profile 目录，并设置 `VACP_URL` 和 `VACP_DSH_EMAIL`。
+
+```sh
+vacp-dsh --dsh-workspace <DSH工作区ID> skill search github
+vacp-dsh --dsh-workspace <DSH工作区ID> skill list --page 2 --size 5
+vacp-dsh --dsh-workspace <DSH工作区ID> skill use <Skill版本ID> "检查项目说明"
+vacp-dsh --dsh-workspace <DSH工作区ID> mcp use <MCP服务ID>
+vacp-dsh --dsh-workspace <DSH工作区ID> mcp use <MCP服务ID> <工具名> '{"query":"example"}'
+```
+
+会话内可直接输入 `/vacp skill search github` 等命令。工作区取自当前会话。显式 `use` 对本次调用生效，有认证的 MCP 由 VACP 代理并代填上游凭据。
 `skill` 读取审核正文。`skill-run` 将任务与已校验的正文交给本机 `dsh --profile headless`，执行使用该 Profile 的模型和权限。
 
 ### DSH 加密直连
@@ -149,3 +159,15 @@ try { node connectors/mock/worker.mjs } finally { Remove-Item Env:VACP_NODE_TOKE
 ```
 
 节点在线后，在 AgentTeams 中向它发送消息即可验证任务投递和回显。节点用 HTTP 轮询领取任务，超出租约可再次领取。DSH 续聊采用独立的 WebSocket 连接。
+
+### 移动端连接与在线设备
+
+APK 通过当前服务的加密连接每 20 秒确认一次健康状态。已登录时心跳校验移动端会话。Web 控制台「App → 已连接的 App」每 15 秒刷新，显示最近 65 秒有身份验证心跳且授权仍有效的设备。列表以设备登录会话区分实例，普通账号仅能读取本人，平台超管可读取全部。旧版 APK 没有持续心跳，仅登录记录无法证明设备仍然在线。
+
+后端切换期间显示重连进度，连续三次重连失败后暂停，点击「重新连接」重新开始。断线恢复重新订阅会话快照，不重发消息或其他写入操作。APK 连续处于后台或熄屏 10 分钟后关闭网络连接；若系统冻结进程，则在恢复执行时核对实际经过的时间。回到前台后重新验证连接，证书校验失败需要先核对服务配置。
+
+### Team 附件缓存
+
+新上传的 Team 附件写入 PostgreSQL 独立缓存表，沿用房间下载权限。默认有效期 72 小时，可用 `VACP_TEAM_FILE_CACHE_HOURS` 配置。每个工作空间独立计量，新空间默认额度由 `VACP_TEAM_FILE_CACHE_MIB` 指定，默认 256 MiB，每个文件至少按 4 KiB 计费。超管可在「系统 → 文件缓存」查看各工作空间的用量、文件数并单独调整额度及新附件有效期。降低额度不提前删除旧文件。这个额度计算缓存内容，数据库索引、消息元数据和 WAL 另占空间。
+
+服务启动时及每 15 分钟清理过期内容，写入前也会回收过期项。额度不足时附件消息整笔拒绝，可以仅发送文字。附件过期后保留文件名和大小，下载返回 HTTP 410。升级前已有的附件仍按原方式读取。

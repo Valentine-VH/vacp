@@ -45,7 +45,7 @@ export default function ClientAuthorization({hash}: {hash: string}) {
   }
   const code = grant && !expired ? grant.code : undefined
   return <main className="client-authorization"><Card>
-    <div className="client-authorization-brand">VACP</div>
+    <div className="client-authorization-brand"><span className="vacp-whale" aria-hidden="true"/> VACP</div>
     <Typography.Title level={2}>客户端授权</Typography.Title>
     {!request ? <Form layout="vertical" onFinish={({value}: {value:string})=>{
       if (!readRequest(value)) {setError('请复制客户端显示的完整授权请求。');return}

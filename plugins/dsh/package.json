@@ -10,12 +10,13 @@
     "./client": "./client.js",
     "./account-client": "./account-client.js"
   },
-  "files": ["host.js", "client.js", "account-client.js", "encrypted-transport.js", "owner.js", "models.js", "remote-conversations.js", "session-telemetry.js", "team-run.js", "plugin-update.js", "workspace-resources.js", "resources-cli.js", "cordis.patch.yml"],
+  "files": ["host.js", "client.js", "account-client.js", "encrypted-transport.js", "owner.js", "models.js", "remote-conversations.js", "session-telemetry.js", "team-run.js", "plugin-update.js", "workspace-resources.js", "resource-bindings.js", "resource-mcp.js", "resource-command.js", "resources-cli.js", "cordis.patch.yml"],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {
       "platform": "web",
       "inject": [
+        "@deepseek-ai/dsh-client-ui-commands",
         "@deepseek-ai/dsh-client-ui-settings",
         "@deepseek-ai/dsh-client-ui-layout",
         "@deepseek-ai/dsh-client-ui-sidebar",

@@ -77,6 +77,19 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
   const [saving,setSaving] = useState(false)
   const [error,setError] = useState('')
   const [notice,setNotice] = useState('')
+  type Probe = {ok:boolean;ms:number;detail:string}
+  const [testing,setTesting] = useState('')
+  const [report,setReport] = useState<{alias:string;plain:Probe;streaming:Probe}>()
+  async function test(row:Route) {
+    setTesting(row.id)
+    setReport(undefined)
+    setError('')
+    try {
+      const result=await api<{plain:Probe;streaming:Probe}>(path+'/routes/'+row.id+'/test','POST')
+      setReport({...result,alias:row.alias})
+    } catch(cause) {setError(cause instanceof Error?cause.message:'测试失败')}
+    finally {setTesting('')}
+  }
   const baseUrl = window.location.origin + '/v1'
 
   useEffect(()=>{
@@ -117,6 +130,8 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
     <Typography.Paragraph copyable={{text:baseUrl}}>OpenAI 兼容 API 地址 · <code>{baseUrl}</code></Typography.Paragraph>
     {error && !dialog && <Alert type="error" title={error} showIcon />}
     {notice && <Alert type="success" title={notice} showIcon />}
+    {report && <Alert type={report.plain.ok && report.streaming.ok?'success':'warning'} showIcon title={report.alias+' · 测试结果'}
+      description={<>{'普通回复 · '+report.plain.detail+' · '+report.plain.ms+' ms'}<br/>{'流式回复 · '+report.streaming.detail+' · '+report.streaming.ms+' ms'}</>} />}
     <Tabs activeKey={tab} onChange={setTab} items={[
       {key:'routes',label:'上游模型',children:<Table<Route> rowKey="id" dataSource={routes} loading={busy} scroll={{x:690}} columns={[
         {title:'网关模型',dataIndex:'alias',render:(alias:string,row)=><Space wrap>
@@ -127,6 +142,7 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
         {title:'状态',dataIndex:'enabled',render:(enabled:boolean)=><Tag color={enabled?'green':undefined}>{enabled?'启用':'停用'}</Tag>},
         {title:'操作',render:(_,row)=><Space wrap>
           <Button type="link" onClick={()=>open({kind:'edit',route:row})}>编辑模型</Button>
+          <Button type="link" loading={testing===row.id} disabled={Boolean(testing)} onClick={()=>void test(row)}>测试</Button>
           {row.enabled && <Button type="link" disabled={saving} onClick={()=>void action(async()=>{
             await api(path+'/default','PUT',{routeId:row.isDefault?null:row.id})
           },row.isDefault?'已取消默认模型':'已设为工作空间默认模型')}>{row.isDefault?'取消默认':'设为默认'}</Button>}

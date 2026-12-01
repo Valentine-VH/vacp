@@ -1,3 +1,4 @@
+import { backendFetch } from './backendConnection'
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { Alert, Button, Card, Drawer, Empty, Form, Input, Layout, Menu, Modal, Select, Space, Spin, Table, Tag, Typography } from 'antd'
 import { AppstoreOutlined, MessageOutlined, RobotOutlined, TeamOutlined } from '@ant-design/icons'
@@ -8,11 +9,11 @@ import { ModelGateway } from './ModelGateway'
 import { AgentPluginLogins } from './AgentPluginLogins'
 import { DshResourceDefaults } from './DshResourceDefaults'
 import { PluginMarketplace } from './PluginMarketplace'
-import { AndroidAppDownload } from './AndroidAppDownload'
+import { AndroidAppDownload, ConnectedApps } from './AndroidAppDownload'
 import { AgentTeams } from './AgentTeams'
 import { SystemAdmin, platformRoleLabel, systemSections, type PlatformRole } from './SystemAdmin'
 import { CertificateLoginNotice, SystemCertificates } from './SystemCertificates'
-import { WorkbenchContext, webTransport, type Draft } from './mobile/transport'
+import { WorkbenchContext, webApi, webTransport, type Draft } from './mobile/transport'
 import { version } from '../../../package.json'
 
 const DshConversations = lazy(() => import('./DshConversations'))
@@ -50,7 +51,7 @@ const sectionDescriptions: Record<string,string> = {
   chat: '按授权范围新建或继续 DSH 会话。',
   agent: '查看已登录的 Agent 客户端和设备。',
   'plugin-market': '查看 DeepSeek Harness 和 OpenCode 的插件版本、安装包和安装指南。',
-  apps: '下载 VACP 移动工作台，在 Android 上使用 Chat、Team 和 Agent。',
+  apps: '查看已连接的移动设备，下载 Android 工作台。',
   'agent-teams': '在当前工作空间组织成员与 Agent，开展群聊和私聊。',
   skills: '发现技能、审核版本，并管理当前空间可用的技能。',
   mcp: '管理工作空间的 MCP 地址、认证与启用状态。',
@@ -65,20 +66,7 @@ function bootstrapTokenFromUrl() {
   return new URLSearchParams(window.location.hash.slice(1)).get('setup')
 }
 
-async function api<T>(path: string, method = 'GET', body?: object): Promise<T> {
-  const response = await fetch('/api/v1/' + path, {
-    method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(30_000),
-  })
-  if (!response.ok) {
-    const detail = await response.json().catch(() => null)
-    const message = Array.isArray(detail?.message) ? detail.message.join(' · ') : detail?.message
-    throw Object.assign(new Error(message ?? '请求失败 · ' + response.status), { status: response.status })
-  }
-  return response.status === 204 ? undefined as T : response.json()
-}
+const api=webApi
 
 export default function App() {
   const mobile = useMobileViewport()
@@ -175,13 +163,23 @@ export default function App() {
   }, [activeSection,parentMenu])
 
   useEffect(() => {
-    void run(async () => {
-      const session = await fetch('/api/v1/auth/me')
-      if (session.status === 401) return
-      if (!session.ok) throw new Error('无法恢复会话')
-      setUser(await session.json())
-      await refreshSpaces()
-    })
+    let needsRestore=true
+    let restoring=false
+    const restore=()=>{
+      if(!needsRestore || restoring)return
+      restoring=true
+      void run(async () => {
+        const session=await backendFetch('/api/v1/auth/me',{method:'GET',cache:'no-store'})
+        if(session.status===401){needsRestore=false;return}
+        if(!session.ok)throw Error('无法恢复会话')
+        setUser(await session.json())
+        await refreshSpaces()
+        needsRestore=false
+      }).finally(()=>{restoring=false})
+    }
+    restore()
+    window.addEventListener('vacp-reconnected',restore)
+    return ()=>window.removeEventListener('vacp-reconnected',restore)
   }, [])
 
   function authenticate(values: Credentials, register = false) {
@@ -239,9 +237,9 @@ export default function App() {
         ]} />
     </Modal>
     <Layout.Header className="console-header">
-      {!showNavigation && <span className="console-brand"><span className="console-mark" aria-hidden="true" />VACP</span>}
+      {!showNavigation && <span className="console-brand"><span className="vacp-whale" aria-hidden="true" />VACP</span>}
       {mobile && !showNavigation && <details className="login-appearance"><summary>外观与角色</summary><AppearanceSettings /></details>}
-      {showNavigation && <span className="console-brand console-mobile-brand"><span className="console-mark" aria-hidden="true" />VACP</span>}
+      {showNavigation && <span className="console-brand console-mobile-brand"><span className="vacp-whale" aria-hidden="true" />VACP</span>}
       {user && <Space wrap className="console-workspace-controls">
         <Select aria-label="当前工作空间" placeholder="选择工作空间" value={selected || undefined}
           disabled={busy || !spaces.length} className="console-workspace-select"
@@ -255,7 +253,7 @@ export default function App() {
       </Space>}
     </Layout.Header>
     {showNavigation && <nav className="console-navigation" aria-label="工作空间导航">
-      <span className="console-brand"><span className="console-mark" aria-hidden="true" />VACP</span>
+      <span className="console-brand"><span className="vacp-whale" aria-hidden="true" />VACP</span>
       <Menu mode="inline" theme="dark" inlineIndent={16} selectedKeys={[activeSection]} openKeys={openMenus} onOpenChange={setOpenMenus}
         items={menuItems} onClick={({ key }) => navigate(key)} />
       <small className="console-version" aria-label={`VACP 版本 ${version}`}>v{version}</small>
@@ -327,7 +325,7 @@ export default function App() {
             <h1 id="console-page-title">{pages.find(item => item.key === activeSection)?.label}</h1>
             <p>{sectionDescriptions[activeSection]}</p>
           </section>}
-          {!workspace && !systemPage && !busy && activeSection !== 'chat' && <Card><Empty description="你还没有工作空间">
+          {!workspace && !systemPage && !busy && !['chat','apps'].includes(activeSection) && <Card><Empty description="你还没有工作空间">
             <Space>
               <Button type="primary" onClick={() => { setError(''); setCreating(true) }}>创建第一个工作空间</Button>
               <Button href="#chat">打开 Chat</Button>
@@ -399,6 +397,7 @@ export default function App() {
             <WorkbenchContext.Provider value={workbench}><DshConversations api={api} /></WorkbenchContext.Provider>
           </Suspense>}
           {workspace && activeSection === 'plugin-market' && <PluginMarketplace key={workspace.id} workspaceId={workspace.id} writable={can('members:manage')} api={api} />}
+          {activeSection === 'apps' && <ConnectedApps api={api}/>}
           {workspace && activeSection === 'apps' && <AndroidAppDownload key={workspace.id} workspaceId={workspace.id} api={api} />}
           {workspace && activeSection === 'agent-teams' && <WorkbenchContext.Provider value={workbench}>
             <AgentTeams key={workspace.id} workspaceId={workspace.id}

@@ -1,9 +1,9 @@
 /* In a DSH thread, Back leads to the device, workspace and app navigation. */
-.mobile-workbench:has(.dsh-mobile-heading) > :is(.mw-bar, .mw-nav) {
+.mobile-workbench:has(.mw-page[data-active="true"] .dsh-mobile-heading) > :is(.mw-bar, .mw-nav) {
   display: none;
 }
 
-.mw-page:has(.dsh-mobile-heading) {
+.mw-page:has(.dsh-mobile-heading, .agent-teams.mobile-thread-open) {
   padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
 }
 
@@ -49,7 +49,7 @@
 .dsh-group-name { border-inline-start: 1px solid var(--line); padding-inline-start: 8px; }
 .dsh-mobile-heading .dsh-trace-trigger { min-height: 44px; color: var(--muted); }
 
-.mw-page .dsh-workbench .mobile-thread-open {
+.mw-page :is(.dsh-workbench .mobile-thread-open, .agent-teams.mobile-thread-open) {
   & .vacp-chat-transcript {
     border: 0;
     border-radius: 0;
@@ -65,7 +65,7 @@
   & .ant-bubble-list .ant-bubble { padding-block: 8px; }
   & .ant-bubble-list .ant-bubble-start {
     display: grid;
-    grid-template-columns: 26px minmax(0, 1fr) auto;
+    grid-template-columns: 26px minmax(0, 1fr);
     align-items: center;
     gap: 3px 7px;
     padding-inline: 0;
@@ -80,11 +80,11 @@
     grid-area: 1 / 2; margin: 0;
     color: var(--ink); font-size: 13px; font-weight: 650;
   }
-  & .ant-bubble-start .ant-bubble-footer { grid-area: 1 / 3; margin: 0; color: var(--muted); }
+  & .ant-bubble-start .ant-bubble-footer { grid-area: 3 / 1 / auto / -1; justify-self: start; margin: 0; color: var(--muted); }
   & .ant-bubble-start .ant-bubble-content { grid-area: 2 / 1 / auto / -1; min-width: 0; padding: 0; }
   & .ant-bubble-end .ant-bubble-body {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     align-items: center;
     column-gap: 4px;
   }
@@ -92,9 +92,9 @@
     position: absolute;
     width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
   }
-  & .ant-bubble-end .ant-bubble-footer { grid-area: 1 / 1; margin: 0; color: var(--muted); }
+  & .ant-bubble-end .ant-bubble-footer { grid-area: 2 / 1; justify-self: end; margin: 0; color: var(--muted); }
   & .vacp-chat-user {
-    grid-area: 1 / 2;
+    grid-area: 1 / 1; justify-self: end;
     border-radius: 16px 16px 5px 16px;
     padding: 8px 13px;
     background: var(--tint); color: var(--ink);
@@ -155,9 +155,42 @@
   border: 0; border-radius: 8px; background: transparent;
   color: var(--muted); font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer;
 }
-.dsh-telemetry-summary > span:not(.anticon) + span:not(.anticon)::before { content: '·'; margin-inline-end: 7px; }
+.dsh-telemetry-values { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-telemetry-values > span + span::before { content: '·'; margin-inline: 3px; }
+.dsh-telemetry-summary > .anticon { flex: none; }
+.dsh-telemetry-values:empty { display: none; }
 .dsh-telemetry-summary > .anticon:last-child { font-size: 10px; }
 .dsh-stat-details { margin: 0; font-variant-numeric: tabular-nums; }
 .dsh-stat-details > div { display: flex; justify-content: space-between; gap: 14px; padding-block: 8px; }
 .dsh-stat-details dt { color: var(--ant-color-text-secondary); }
 .dsh-stat-details dd { margin: 0; font-weight: 600; }
+
+.vacp-chat-transcript:has(> .dsh-telemetry-summary) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+.vacp-chat-transcript > .dsh-telemetry-summary {
+  justify-self: stretch;
+  min-width: 0;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  text-align: start;
+  column-gap: 5px;
+  row-gap: 0;
+}
+.vacp-chat-transcript:has(.vacp-chat-floating-pet > :first-child) > .dsh-telemetry-summary {
+  margin-inline-end: calc(var(--floating-pet-width) + 2px);
+}
+@media (max-width: 390px) {
+  .dsh-telemetry-summary .dsh-context-label { display: none; }
+}
+.dsh-telemetry-summary > span { white-space: nowrap; }
+
+/* Let the character rest on the sender while the stats retain their own padding. */
+.mw-page .vacp-chat-transcript:has(.vacp-chat-floating-pet .vacp-pet) + .vacp-chat-input-dock {
+  padding-top: 0;
+}
+.mw-page .agent-teams-conversation .vacp-chat-transcript:has(.vacp-chat-floating-pet .vacp-pet) {
+  margin-bottom: 0;
+}

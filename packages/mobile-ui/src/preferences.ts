@@ -1,10 +1,10 @@
 import { useSyncExternalStore } from 'react'
-import { mobilePet, type PetId } from './pack'
+import { type PetId } from './pack'
 
 export type ThemeChoice = 'system' | 'paper' | 'night'
-type Preferences = { theme: ThemeChoice; enabled: boolean; pet: PetId }
+type Preferences = { theme: ThemeChoice; enabled: boolean; pet: PetId; petSound: boolean }
 const key = 'vacp.mobile.appearance.v1'
-const defaults: Preferences = { theme: 'paper', enabled: false, pet: mobilePet.id }
+const defaults: Preferences = { theme: 'paper', enabled: false, pet: 'whale-girl', petSound: false }
 
 function read(): Preferences {
   try {
@@ -13,7 +13,9 @@ function read(): Preferences {
     return {
       ...defaults,
       theme: saved.theme === 'night' || saved.theme === 'system' ? saved.theme : defaults.theme,
-      enabled: saved.enabled === true && saved.pet === mobilePet.id,
+      enabled: saved.enabled === true,
+      petSound: saved.petSound === true,
+      pet: saved.pet === 'deepy-whale' ? saved.pet : defaults.pet,
     }
   } catch { return defaults }
 }
@@ -34,6 +36,7 @@ function subscribe(notify: () => void) {
     if (!listeners.size) window.removeEventListener('storage', restore)
   }
 }
+export const getAppearance = () => current
 export function setAppearance(change: Partial<Preferences>) {
   current = { ...current, ...change }
   try { localStorage.setItem(key, JSON.stringify(current)) } catch { /* Session-only if storage is unavailable. */ }
