@@ -15,6 +15,7 @@ export type ChatComposerProps = {
   onSubmit: (value: string) => void
   onStop?: () => void
   placeholder?: string
+  submitLabel?: string
   maxLength?: number
   disabled?: boolean
   submitting?: boolean
@@ -56,7 +57,7 @@ function supportsDictation() {
   return typeof browser.SpeechRecognition === 'function' || typeof browser.webkitSpeechRecognition === 'function'
 }
 
-export function ChatComposer({ value, onChange, onSubmit, onStop, placeholder = '输入消息', maxLength,
+export function ChatComposer({ value, onChange, onSubmit, onStop, placeholder = '输入消息', submitLabel='发送消息', maxLength,
   disabled, submitting, generating, compact = false, attachments, prompts, suggestions = defaultSuggestions,
   speech = supportsDictation(), context, tools, endTools, senderRef }: ChatComposerProps) {
   const inputRef = useRef<ChatSenderRef>(null)
@@ -181,9 +182,9 @@ export function ChatComposer({ value, onChange, onSubmit, onStop, placeholder = 
             {endTools}
             {generating && onStop
               ? <LoadingButton aria-label="停止生成" title="停止生成" disabled={false} />
-              : <SendButton aria-label="发送消息" title="发送消息" shape={compact ? 'circle' : 'default'}
+              : <SendButton aria-label={submitLabel} title={submitLabel} shape={compact ? 'circle' : 'default'}
                 className={compact ? 'vacp-chat-send-icon' : 'vacp-compose-send'}
-                disabled={sendDisabled} loading={submitting}>{!compact && '发送'}</SendButton>}
+                disabled={sendDisabled} loading={submitting}>{!compact && (submitLabel==='发送消息'?'发送':submitLabel)}</SendButton>}
           </Flex>
         </Flex>} />
       {canAttach && dragging && <div className="vacp-chat-file-drop">

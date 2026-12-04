@@ -346,7 +346,7 @@ window.__ModuleLoader__.load({
           h('p', { role: message.error ? 'alert' : 'status', className: message.error ? 'vacp-notice' : 'vacp-muted' }, message.text))
     }
 
-    function ConversationSharing({ workspaces, instanceId }) {
+    function ConversationSharing({ workspaces, instanceId, configOnly=false }) {
       const [selected, setSelected] = useState('')
       const [personal, setPersonal] = useState(false)
       const [revision, refresh] = useState(0)
@@ -358,7 +358,7 @@ window.__ModuleLoader__.load({
       const dialog=useRef(null)
       const allowed = workspaces.filter(item => item.role !== 'viewer')
       const workspace = allowed.find(item => item.id === selected) ?? allowed[0]
-      const id = personal || !workspace ? 'default' : workspace.id
+      const id = configOnly || personal || !workspace ? 'default' : workspace.id
       const isDefault = id === 'default'
       const url = '/api/vacp-plugin/conversations?workspace=' + encodeURIComponent(id)
       useEffect(() => {
@@ -402,6 +402,20 @@ window.__ModuleLoader__.load({
         h('input', { type:'checkbox', role:'switch', className:'vacp-chat-switch', 'aria-label':label,
           checked, disabled:pending || disabled,
           onChange:event=>void changeGrant('POST',query+'creation='+(event.target.checked?'1':'0')) }))
+      const choiceRow=(label,value,choices,change,disabled=false)=>h('div',{className:'vacp-chat-choice'},
+        h('strong',null,label),
+        h('div',{className:'vacp-chat-choices',role:'group','aria-label':label},
+          choices.map(([key,name])=>h('button',{key,type:'button',className:'vacp-chat-scope',
+            'aria-pressed':key===value,disabled:pending||disabled,onClick:()=>{if(key!==value)change(key)}},
+            name,h('span',{'aria-hidden':true},'›')))),
+        h('span',{className:'vacp-muted'},choices.find(([key])=>key===value)?.[2]))
+      if (configOnly) return h('section',{className:'vacp-card vacp-resource-list','aria-label':'远程配置'},
+        h('label',{className:'vacp-startup-row'},
+          h('span',null,h('strong',null,'允许从网页配置'),
+            h('small',{className:'vacp-muted'},'适用于本账号所有 VACP 工作空间。管理员和维护者可在 Web 或 App 启用或停用已共享的 Chat 工作区，本账号可调整 Team 执行。')),
+          h('input',{type:'checkbox',role:'switch',className:'vacp-chat-switch',checked:current?.webConfigAllowed!==false,
+            disabled:pending||!current,onChange:event=>void changeGrant('POST','webConfigAllowed='+(event.target.checked?'1':'0'))})),
+        error && h('p',{role:'alert',className:'vacp-notice'},error))
       const instanceView = instanceId && h('div', { className: 'vacp-instance' },
         h('span', { className: 'vacp-muted' }, '实例识别号'),
         h('code', null, instanceId),
@@ -439,60 +453,65 @@ window.__ModuleLoader__.load({
             h('h2', { className:'vacp-chat-heading' }, 'Team 执行'),
             h(Button, { variant:'ghost', disabled:pending, onClick:()=>refresh(n=>n+1) }, '刷新设置')),
           h('div', { className:'vacp-chat-workspace-settings' },
-            ...[
-              ['teamEnabled','enabled','允许此设备执行 Team 任务','适用于当前 VACP 工作空间，新任务使用独立的 Team 会话。'],
-              ['teamWebAllowed','webAllowed','允许从 Web 配置','本账号可在当前工作空间的 Agent 页面开启或关闭 Team 执行。'],
-            ].map(([query,field,label,detail])=>h('label',{key:field,className:'vacp-chat-creation'},
-              h('span',null,h('strong',null,label),h('span',{className:'vacp-muted'},detail)),
-              h('input',{type:'checkbox',role:'switch',className:'vacp-chat-switch','aria-label':label,
-                checked:current.teamSettings?.[field]===true,disabled:pending || !current.teamSettings,
-                onChange:event=>event.target.checked && field==='enabled'
-                  ? confirmGrant(query+'=1','允许此设备执行 Team 任务？','房间管理员可邀请此设备，可发言成员可请求它执行工具并访问工作区文件。执行受本机 Team 权限设置约束。')
-                  : void changeGrant('POST',query+'='+(event.target.checked?'1':'0'))})))),
-          h('label',{className:'vacp-field'},h('strong',null,'Team 命令审批'),
-            h('select',{value:current.teamSettings?.preset??'workspace-write',disabled:pending||!current.teamSettings,
-              onChange:event=>void changeGrant('POST','teamPreset='+encodeURIComponent(event.target.value))},
-              h('option',{value:'workspace-write'},'关闭人工审批 · 仅工作区内执行（默认）'),
-              h('option',{value:'auto'},'DSH Auto · 模型审核，完全访问沙箱'),
-              h('option',{value:'danger-full-access'},'完全访问 · 免审批')),
-            h('span',{className:'vacp-muted'},'需要人工确认的命令会被拒绝。此设置适用于本机在该工作空间的新任务，复核成员始终只读。')),
+            h('label',{className:'vacp-chat-creation'},
+              h('span',null,h('strong',null,'允许此设备执行 Team 任务'),
+                h('span',{className:'vacp-muted'},'适用于当前 VACP 工作空间，新任务使用独立的 Team 会话。')),
+              h('input',{type:'checkbox',role:'switch',className:'vacp-chat-switch','aria-label':'允许此设备执行 Team 任务',
+                checked:current.teamSettings?.enabled===true,disabled:pending || !current.teamSettings,
+                onChange:event=>event.target.checked
+                  ? confirmGrant('teamEnabled=1','允许此设备执行 Team 任务？','房间管理员可邀请此设备，可发言成员可请求它执行工具并访问工作区文件。执行受本机 Team 权限设置约束。')
+                  : void changeGrant('POST','teamEnabled=0')})),
+            choiceRow('Team 命令审批',current.teamSettings?.preset??'workspace-write',[
+              ['workspace-write','仅工作区','在工作区权限内执行，需要人工确认的命令会被拒绝。'],
+              ['auto','自动审批','由 DSH 模型审批，可访问完整沙箱。'],
+              ['danger-full-access','完全放行','以完全权限执行，跳过命令审批。'],
+            ],value=>void changeGrant('POST','teamPreset='+value),!current.teamSettings)),
           h('h2', { className:'vacp-chat-heading' }, 'DSH 工作区'),
           current.groups.length === 0 && h('p', { className:'vacp-muted' }, '暂无 DSH 工作区。'),
           current.groups.map(group => {
             const title = group.title==='default-workspace' ? '默认工作区' : group.title
             const query = 'group='+encodeURIComponent(group.id)
+            const access=group.memberAccess??(group.workspaceShared?'operate':'off')
             return h('details', { key:id+'/'+group.id, className:'vacp-chat-workspace' },
               h('summary', null, h('strong', null, title),
-                h('span', { className:group.workspaceShared ? 'vacp-status' : 'vacp-muted' },
-                  group.workspaceShared ? '已共享给成员' : group.shared ? '仅本人' : group.sharedElsewhere ? '已共享至其他空间' : '未共享')),
+                h('span', { className:access!=='off' && group.enabled ? 'vacp-status' : 'vacp-muted' },
+                  group.shared && group.enabled===false ? 'Chat 已停用' : access==='read' ? '成员只读' : access==='operate' ? '成员可操作' : group.shared ? '仅本人' : group.sharedElsewhere ? '已共享至其他空间' : '未共享')),
               h('div', { className:'vacp-chat-workspace-settings' },
                 h('label', { className:'vacp-chat-creation' },
                   h('span', null, h('strong', null, '共享会话'),
                     h('span', { className:'vacp-muted' }, group.sharedElsewhere
                       ? '请到原 VACP 工作空间撤销共享后再修改。'
                       : group.shared ? '关闭后，此设备的网页 Chat 将失去对此 DSH 工作区的访问。'
-                        : '开启后，所选 VACP 工作空间的可操作成员可以访问；成员访问可单独关闭。')),
+                        : '开启后仅本人可以访问，可另行授权给工作空间成员。')),
                   h('input', { type:'checkbox', role:'switch', className:'vacp-chat-switch',
                     'aria-label':'共享 DSH 工作区 · '+title, checked:group.shared, disabled:pending || group.sharedElsewhere,
                     onChange:event=>event.target.checked
-                      ? confirmGrant(query,'共享会话？','DSH 工作区「'+title+'」中的已有和新增会话将开放给可操作成员。他们可查看消息、继续会话，请先检查其中的敏感信息。')
+                      ? confirmGrant(query,'共享会话？','DSH 工作区「'+title+'」中的已有和新增会话将可从你的 VACP 账号继续。')
                       : void changeGrant('DELETE',query) })),
-                group.shared && h('label', { className:'vacp-chat-creation' },
-                  h('span', null, h('strong', null, '共享给工作空间成员'),
-                    h('span', { className:'vacp-muted' }, '开启后，成员可访问已有和新增会话。关闭后，仅设备所有者可访问。')),
-                  h('input', { type:'checkbox', role:'switch', className:'vacp-chat-switch',
-                    'aria-label':'共享给工作空间成员 · '+title, checked:group.workspaceShared, disabled:pending,
-                    onChange:event=>event.target.checked
-                      ? confirmGrant(query+'&members=1','共享给工作空间成员？','成员可阅读并继续「'+title+'」中的已有和未来会话，包括其中的消息及文件信息。')
-                      : void changeGrant('POST',query+'&members=0') })),
+                group.shared && h('label',{className:'vacp-chat-creation'},
+                  h('span',null,h('strong',null,'启用 Chat'),
+                    h('span',{className:'vacp-muted'},'停用会暂时关闭此工作区的远程 Chat，并保留共享设置。')),
+                  h('input',{type:'checkbox',role:'switch',className:'vacp-chat-switch','aria-label':'启用 Chat · '+title,
+                    checked:group.enabled!==false,disabled:pending,
+                    onChange:event=>void changeGrant('POST',query+'&enabled='+(event.target.checked?'1':'0'))})),
+                group.shared && choiceRow('共享给工作空间成员',access,[
+                  ['off','关闭','仅设备所有者可访问。'],
+                  ['read','只读','成员可查看已有和新增会话及其中的消息和文件。'],
+                  ['operate','可操作','成员可继续对话，可按工作区设置新建会话。模型和权限仍按角色及本机设置限制。'],
+                ],value=>{
+                  const change=query+'&memberAccess='+value
+                  if (value==='operate' || (value==='read' && access==='off')) {
+                    confirmGrant(change,'共享给工作空间成员？','成员将能'+(value==='operate'?'阅读并继续':'阅读')+'「'+title+'」中的已有和未来会话，包括其中的消息和文件。')
+                  } else void changeGrant('POST',change)
+                }),
                 group.shared && h('label', { className:'vacp-chat-creation' },
                   h('span', null, h('strong', null, '允许成员切换会话权限'),
-                    h('span', { className:'vacp-muted' }, group.workspaceShared
+                  h('span', { className:'vacp-muted' }, access==='operate'
                       ? '允许成员在网页 Chat 修改此工作区会话的审核权限，包括确认后启用完全权限。'
-                      : '共享给工作空间成员后可开启。')),
+                      : '设为「可操作」后可开启。')),
                   h('input', { type:'checkbox', role:'switch', className:'vacp-chat-switch',
                     'aria-label':'允许成员切换会话权限 · '+title, checked:group.membersCanChangePermissions===true,
-                    disabled:pending || !group.workspaceShared,
+                    disabled:pending || access!=='operate',
                     onChange:event=>void changeGrant('POST',query+'&memberPermissions='+(event.target.checked?'1':'0')) })),
                 createSwitch(group.canCreate, !group.shared, '允许网页 Chat 新建会话 · '+title,
                   group.shared ? '网页 Chat 可在此 DSH 工作区新建会话。' : '共享此工作区后可开启。',query+'&')))
@@ -628,6 +647,53 @@ window.__ModuleLoader__.load({
         message && h('p',{role:'status'},message))
     }
 
+    function AgentTags({workspaces}) {
+      const [workspace,setWorkspace]=useState(workspaces[0]?.id??'')
+      const [data,setData]=useState(null)
+      const [tagIds,setTagIds]=useState([])
+      const [busy,setBusy]=useState(false)
+      const [error,setError]=useState('')
+      const [revision,refresh]=useState(0)
+      const selected=workspaces.find(item=>item.id===workspace)?.id??workspaces[0]?.id
+      const url=path+'/agent-tags?workspace='+encodeURIComponent(selected??'')
+      useEffect(()=>{
+        if(!selected)return
+        const abort=new AbortController()
+        setData(null);setError('')
+        request('GET',undefined,abort.signal,url).then(result=>{
+          if(!abort.signal.aborted){setTagIds(result.tagIds);setData({workspace:selected,...result})}
+        }).catch(cause=>{if(!abort.signal.aborted)setError(cause.message)})
+        return ()=>abort.abort()
+      },[selected,url,revision])
+      async function save() {
+        setBusy(true);setError('')
+        try {
+          const result=await request('PUT',{tagIds},undefined,url)
+          setTagIds(result.tagIds);setData({workspace:selected,...result})
+        } catch(cause){setError(cause.message)}
+        finally{setBusy(false)}
+      }
+      const current=data?.workspace===selected ? data : null
+      return h('section',{className:'vacp-card vacp-resource-list','aria-label':'设备标签'},
+        h('h2',{className:'vacp-chat-heading'},'设备标签'),
+        h('p',{className:'vacp-muted'},'为此 DSH 实例选择工作空间标签。标签由管理员在 Web 的 Agent 页面维护。'),
+        selected && h('label',{className:'vacp-field'},h('span',null,'VACP 工作空间'),
+          h('select',{value:selected,disabled:busy,onChange:event=>setWorkspace(event.target.value)},
+            workspaces.map(item=>h('option',{key:item.id,value:item.id},item.name)))),
+        current && (current.tags.length ? h('div',{className:'vacp-chat-choices',role:'group','aria-label':'选择标签'},
+          current.tags.map(tag=>h('button',{key:tag.id,type:'button',className:'vacp-chat-scope',
+            'aria-pressed':tagIds.includes(tag.id),disabled:busy || (tagIds.length>=12 && !tagIds.includes(tag.id)),
+            onClick:()=>setTagIds(previous=>previous.includes(tag.id)?previous.filter(id=>id!==tag.id):[...previous,tag.id])},
+          h('span',{className:'vacp-tag-dot',style:{backgroundColor:tag.color},'aria-hidden':true}),tag.name)))
+          : h('p',{className:'vacp-muted'},'当前工作空间暂无标签。')),
+        !current && !error && h('p',{className:'vacp-muted'},selected?'正在读取标签…':'暂无可用工作空间。'),
+        selected && h('div',{className:'vacp-resource-toolbar'},
+          current?.tags.length>0 && h(Button,{variant:'outline',disabled:busy ||
+            (tagIds.length===current.tagIds.length && tagIds.every(id=>current.tagIds.includes(id))),onClick:()=>void save()},'保存标签'),
+          h(Button,{variant:'ghost',disabled:busy,onClick:()=>refresh(n=>n+1)},'刷新标签')),
+        error && h('p',{role:'alert',className:'vacp-notice'},error))
+    }
+
     function DesktopSettings() {
       const url='/api/vacp-plugin/desktop-startup'
       const [state,setState]=useState(null)
@@ -652,8 +718,8 @@ window.__ModuleLoader__.load({
       return h('section',{className:'vacp-card vacp-resource-list','aria-label':'本机配置'},
         h('label',{className:'vacp-startup-row'},
           h('span',null,h('strong',null,'开机自启'),h('small',{className:'vacp-muted'},
-            state?.supported?'登录 Windows 时启动此实例 · '+state.label
-            :state?'当前宿主没有可用的 Windows 桌面启动入口。':busy?'正在读取系统设置…':'')),
+            state?.supported?'登录系统时启动此实例 · '+state.label
+            :state?'仅支持有可用启动入口的 Windows、macOS DSH 桌面版。':busy?'正在读取系统设置…':'')),
           h('input',{type:'checkbox',role:'switch',checked:state?.enabled??false,disabled:busy||!state?.supported,
             onChange:e=>void change(e.target.checked)})),
         error && h('div',{role:'alert',className:'vacp-notice'},error,' ',h(Button,{disabled:busy,onClick:()=>setRetry(n=>n+1)},'重新读取')))
@@ -806,7 +872,10 @@ window.__ModuleLoader__.load({
               ...(state.remoteConversations ? [['conversations', 'Chat / Team 授权']] : []),['settings','配置']].map(([id, label]) =>
               h(Button, { key: id, variant: section === id ? 'outline' : 'ghost',
                 'aria-pressed': section === id, onClick: () => setSection(id) }, label))),
-          section === 'settings' ? h(DesktopSettings) : section === 'models' ? h(WorkspaceModels, { workspaces: state.workspaces, navigation,
+          section === 'settings' ? h(Fragment,null,h(DesktopSettings),
+            state.remoteConversations && h(ConversationSharing,{workspaces:state.workspaces,configOnly:true}),
+            h(AgentTags,{key:state.account.address,workspaces:state.workspaces}))
+            : section === 'models' ? h(WorkspaceModels, { workspaces: state.workspaces, navigation,
             syncing: busy, refresh: () => load(), updated: setState })
             : section === 'local' ? h(LocalWorkspaceResources,{workspaces:state.workspaces})
             : section === 'conversations' ? h(ConversationSharing, { workspaces: state.workspaces, instanceId: state.instanceId })
@@ -1044,6 +1113,12 @@ window.__ModuleLoader__.load({
         .vacp-chat-workspace summary { padding: 14px; cursor: pointer; }
         .vacp-chat-workspace summary span { float: inline-end; margin-inline-start: 12px; }
         .vacp-chat-workspace-settings { display: grid; gap: 8px; padding: 0 12px 12px; }
+        .vacp-chat-choice { display:grid; gap:7px; padding:12px 13px; border:1px solid var(--dsw-alias-border-l2); border-radius:10px; }
+        .vacp-chat-choice .vacp-muted { font-size:12px; }
+        .vacp-chat-choices { display:flex; flex-wrap:wrap; gap:6px; }
+        .vacp-chat-choices .vacp-chat-scope { display:inline-flex; align-items:center; justify-content:space-between; gap:10px; padding:6px 10px; white-space:nowrap; }
+        .vacp-chat-choices .vacp-chat-scope span { font-size:16px; line-height:1; }
+        .vacp-tag-dot { width:9px; height:9px; border-radius:50%; flex:none; }
         .vacp-chat-switch {
           appearance: none; display: grid; align-items: center; flex: none; width: 36px; height: 21px; margin: 0;
           padding: 2px; border: 1px solid var(--dsw-alias-border-l4); border-radius: 20px;
@@ -1077,7 +1152,7 @@ window.__ModuleLoader__.load({
         .vacp-section-heading h2 { margin: 0; font-size: 16px; font-weight: 600; }
         .vacp-startup-row { display:flex; align-items:center; justify-content:space-between; gap:16px; cursor:pointer; }
         .vacp-startup-row small { display:block; margin-top:4px; }
-        .vacp-startup-row input { width:18px; height:18px; flex:none; }
+        .vacp-startup-row input:not(.vacp-chat-switch) { width:18px; height:18px; flex:none; }
         .vacp-workspaces {
           list-style: none; margin: 0; padding: 0;
           border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; overflow: hidden;

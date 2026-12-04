@@ -4,9 +4,10 @@ import DshConversations from './DshConversations'
 import { AgentTeams } from './AgentTeams'
 import type { Api, User } from './mobile/transport'
 import type { TeamRoomFeed } from './mobile/team-room-feed'
+import type { AgentDeviceView } from './AgentPluginLogins'
 
-export default function ChatWorkbench({workspace,user,api,initialDevice,feed}:{
-  workspace?:{id:string;role:string}|null; user:User; api:Api; initialDevice?:string; feed?:TeamRoomFeed
+export default function ChatWorkbench({workspace,user,api,initialDevice,initialDeviceView,feed}:{
+  workspace?:{id:string;role:string}|null; user:User; api:Api; initialDevice?:string; initialDeviceView?:AgentDeviceView; feed?:TeamRoomFeed
 }) {
   const [mode,setMode]=useState<'dsh'|'members'>('dsh')
   return <>
@@ -15,6 +16,7 @@ export default function ChatWorkbench({workspace,user,api,initialDevice,feed}:{
     {workspace && mode==='members'
       ? <AgentTeams key={workspace.id} workspaceId={workspace.id} userId={user.id} userName={user.nickname??user.email}
           memberChatsOnly writable={workspace.role!=='viewer'} canManage={false} api={api} feed={feed}/>
-      : <DshConversations key={workspace?.id} workspaceId={workspace?.id} api={api} initialDevice={initialDevice}/>}
+      : <DshConversations key={workspace?.id} workspaceId={workspace?.id} api={api} user={user}
+          initialDevice={initialDevice} initialDeviceView={initialDeviceView}/>}
   </>
 }

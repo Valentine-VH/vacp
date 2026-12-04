@@ -5,7 +5,7 @@ import { AppearanceSettings, useAppearance, useNativeBack } from '@vacp/mobile-u
 import { loadConnections, parsePairing, storeConnections, validateConnection, type Connection } from './connections'
 import { LocalWorkbenchPreview, localWorkbenchUrl } from './LocalWorkbenchPreview'
 import { MobileWorkbench } from '@vacp/web/mobile-workbench'
-import { openService, type ConnectionStatus } from './workbenchTransport'
+import { openService, setPasswordAutofill, type ConnectionStatus } from './workbenchTransport'
 import { useAndroidUpdate } from './AndroidUpdatePrompt'
 import { useChatNotifications } from './ChatNotifications'
 import './style.css'
@@ -58,6 +58,7 @@ function Connected({service,back}:{service:Connection;back:()=>void}) {
     {connection && state !== 'online' && connectionPage}
     <div hidden={Boolean(connection && connection.state!=='online')} style={{display:connection && connection.state!=='online'?'none':'contents'}}>
     <MobileWorkbench transport={client.transport} service={service.name} manage={back} updateSettings={update.settings}
+      passwordAutofill={!connection || state==='online' ? setPasswordAutofill : undefined}
       notificationSettings={notifications.settings} notifyChatCompletion={notifications.notifyChat} notifyTeamCompletion={notifications.notifyTeam}
       serverLink={{name:service.name,origin:service.origin,
         security:service.origin.startsWith('http:')?'WebSocket 内 TLS · 指纹校验':service.fingerprint?'HTTPS · 指纹校验':'HTTPS · 系统证书校验',

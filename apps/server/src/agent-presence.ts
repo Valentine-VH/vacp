@@ -16,3 +16,10 @@ export function agentOnline(workspace:string,account:string,instance?:string) {
   const device=devices.get(deviceKey(workspace,route))
   return !!device?.ready && device.ws.readyState===WebSocket.OPEN
 }
+
+export function agentChatEditable(workspace:string,account:string,instance?:string) {
+  const route=instance && instance!==account ? account+'~'+instance : account
+  const device=devices.get(deviceKey(workspace,route))
+  return !!device?.ready && device.ws.readyState===WebSocket.OPEN &&
+    device.chatSettings?.webAllowed===true && device.chatSettings.groups.length>0
+}

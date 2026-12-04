@@ -245,6 +245,15 @@ export async function migrateIdentity() {
       user_id uuid REFERENCES vacp_users(id) ON DELETE CASCADE, PRIMARY KEY(room_id,user_id)
     );
     CREATE INDEX IF NOT EXISTS vacp_chat_people_user ON vacp_chat_people(user_id,room_id);
+    CREATE TABLE IF NOT EXISTS vacp_chat_room_preferences (
+      room_id uuid NOT NULL, user_id uuid NOT NULL,
+      archived boolean NOT NULL DEFAULT false, label text,
+      PRIMARY KEY(room_id,user_id),
+      FOREIGN KEY (room_id,user_id) REFERENCES vacp_chat_people(room_id,user_id) ON DELETE CASCADE
+    );
+    UPDATE vacp_chat_rooms r SET created_by=p.user_id
+      FROM vacp_chat_people p WHERE p.room_id=r.id AND r.kind='direct' AND r.created_by IS NULL
+        AND r.direct_key LIKE 'agent:%' AND split_part(r.direct_key,':',2)=p.user_id::text;
     CREATE TABLE IF NOT EXISTS vacp_chat_agents (
       room_id uuid REFERENCES vacp_chat_rooms(id) ON DELETE CASCADE,
       node_id uuid REFERENCES vacp_mock_nodes(id) ON DELETE CASCADE, PRIMARY KEY(room_id,node_id)
@@ -333,7 +342,8 @@ export async function migrateIdentity() {
       ADD COLUMN IF NOT EXISTS parent_task_id uuid REFERENCES vacp_mock_tasks(id) ON DELETE CASCADE,
       ADD COLUMN IF NOT EXISTS delegation_key uuid;
     ALTER TABLE vacp_mock_tasks ADD COLUMN IF NOT EXISTS live_text text,
-      ADD COLUMN IF NOT EXISTS live_revision integer NOT NULL DEFAULT 0;
+      ADD COLUMN IF NOT EXISTS live_revision integer NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS team_process jsonb;
     ALTER TABLE vacp_mock_nodes ADD COLUMN IF NOT EXISTS dsh_team_files boolean NOT NULL DEFAULT false;
     CREATE INDEX IF NOT EXISTS vacp_team_tasks_room ON vacp_mock_tasks ((team_context->>'roomId')) WHERE team_context IS NOT NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS vacp_team_delegation_key ON vacp_mock_tasks(parent_task_id,delegation_key)
@@ -423,6 +433,23 @@ export async function migrateIdentity() {
     );
     CREATE INDEX IF NOT EXISTS vacp_plugin_instances_account_seen
       ON vacp_plugin_account_instances(account_id,last_seen DESC);
+    CREATE TABLE IF NOT EXISTS vacp_agent_tags (
+      workspace_id uuid NOT NULL REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
+      id uuid NOT NULL,
+      name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 32),
+      color text NOT NULL CHECK (color ~ '^#[0-9a-f]{6}$'),
+      PRIMARY KEY(workspace_id,id)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS vacp_agent_tag_name ON vacp_agent_tags(workspace_id,lower(name));
+    CREATE TABLE IF NOT EXISTS vacp_agent_instance_tags (
+      workspace_id uuid NOT NULL,
+      user_id uuid NOT NULL REFERENCES vacp_users(id) ON DELETE CASCADE,
+      instance_id uuid NOT NULL,
+      tag_id uuid NOT NULL,
+      PRIMARY KEY(workspace_id,user_id,instance_id,tag_id),
+      FOREIGN KEY (workspace_id,tag_id) REFERENCES vacp_agent_tags(workspace_id,id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS vacp_agent_instance_tag_lookup ON vacp_agent_instance_tags(workspace_id,tag_id);
     ALTER TABLE vacp_mock_nodes ADD COLUMN IF NOT EXISTS dsh_account_id uuid REFERENCES vacp_plugin_accounts(id) ON DELETE CASCADE,
       ADD COLUMN IF NOT EXISTS dsh_instance_id uuid;
     CREATE UNIQUE INDEX IF NOT EXISTS vacp_team_dsh_node ON vacp_mock_nodes(workspace_id,dsh_account_id,dsh_instance_id)

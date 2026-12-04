@@ -173,6 +173,14 @@ public final class VacpWorkbenchPlugin extends Plugin {
         synchronized(this){ if (active!=null && active.contextId.equals(call.getString("contextId"))) clearActive(); }
         call.resolve();
     }
+    @PluginMethod public void setPasswordAutofill(PluginCall call) {
+        MainActivity activity = (MainActivity) getActivity();
+        activity.runOnUiThread(() -> {
+            activity.setPasswordAutofill(Boolean.TRUE.equals(call.getBoolean("enabled")));
+            call.resolve();
+        });
+    }
+
     @PluginMethod public void login(PluginCall call) { run(call,s->s.login(call.getString("email"),call.getString("password"))); }
     @PluginMethod public void authorizationRequest(PluginCall call) { run(call,MobileSession::authorizationRequest); }
     @PluginMethod public void openAuthorization(PluginCall call) {

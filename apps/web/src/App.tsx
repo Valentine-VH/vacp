@@ -394,7 +394,7 @@ export default function App() {
               <Button type="primary" href="#agent-teams">打开 Team</Button>
             </div>
             <Card title="已登录设备" extra={<Button href="#authorize">客户端授权</Button>}>
-              <AgentPluginLogins key={workspace.id} workspaceId={workspace.id} userId={user.id} api={api} />
+              <AgentPluginLogins key={workspace.id} workspaceId={workspace.id} userId={user.id} api={api} canManageTags={can('members:manage')} />
             </Card>
             {workspace.role!=='viewer' && <TeamHostSettings key={'team-'+workspace.id} workspaceId={workspace.id} workspaceName={workspace.name} api={api}/>}
             {can('tools:manage') && <DshResourceDefaults key={workspace.id} workspaceId={workspace.id} api={api}/>}

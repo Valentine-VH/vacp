@@ -4,10 +4,12 @@ import { FileOutlined } from '@ant-design/icons'
 import { useNativeBack } from '@vacp/mobile-ui'
 import type { ComponentProps } from '@ant-design/x-markdown'
 import { useWorkbench } from '../../mobile/transport'
+import { InlineImage } from './InlineImage'
 
 export type TeamFile = {id:string;name:string;bytes:number;expired?:boolean;taskId?:string|null}
-export type TeamDelivery = {files:TeamFile[];path:string}
+export type TeamDelivery = {files:TeamFile[];path:string;imagesOnly?:boolean}
 const FileLinkContext=createContext<(name:string,label:string)=>void>(()=>{})
+const isImage=(name:string)=>/\.(?:png|jpe?g|gif|webp)$/i.test(name)
 
 export function TeamFileLink({children,href}:ComponentProps) {
   const open=useContext(FileLinkContext)
@@ -26,13 +28,13 @@ export function TeamDeliverables({delivery,children}:{delivery:TeamDelivery;chil
   const [image,setImage]=useState('')
   const [error,setError]=useState('')
   const filePath=selected && delivery.path+'/'+selected.id
-  const preview=selected && /\.(?:png|jpe?g|gif|webp)$/i.test(selected.name)
+  const preview=selected && (delivery.imagesOnly || isImage(selected.name))
   const close=()=>{setSelected(undefined);setNotice('');setImage('');setError('')}
   useNativeBack('popup',compact && Boolean(selected || notice),close)
   function choose(file:TeamFile|undefined) {
     close()
-    if (!file) setNotice('这条回复只保留了设备上的文件链接。请让原 Agent 在该 Team 会话中重新发布文件。')
-    else if (file.expired) setNotice('文件缓存已过期，请让原 Agent 在该 Team 会话中重新发布文件。')
+    if (!file) setNotice('这条回复只保留了设备上的文件链接。请让原 Agent 在该会话中重新发布文件。')
+    else if (file.expired) setNotice('文件缓存已过期，请让原 Agent 在该会话中重新发布文件。')
     else setSelected(file)
   }
   useEffect(()=>{
@@ -47,9 +49,11 @@ export function TeamDeliverables({delivery,children}:{delivery:TeamDelivery;chil
   },[filePath,preview,transport])
   return <FileLinkContext.Provider value={(name,label)=>choose(delivery.files.find(f=>f.name===name)??delivery.files.find(f=>f.name===label))}>
     {children}
-    {delivery.files.length>0 && <Space wrap>{delivery.files.map(file=><Button key={file.id} icon={<FileOutlined/>}
+    {delivery.files.filter(file=>!file.expired && (delivery.imagesOnly || isImage(file.name))).map(file=>
+      <InlineImage key={file.id} name={file.name} path={delivery.path+'/'+file.id+'/preview'}/>)}
+    {!delivery.imagesOnly && delivery.files.length>0 && <Space wrap>{delivery.files.map(file=><Button key={file.id} icon={<FileOutlined/>}
       className="team-file-card" onClick={()=>choose(file)}>{file.name}{file.expired?'（已过期）':''}</Button>)}</Space>}
-    <Modal open={Boolean(selected||notice)} title={selected?.name??'文件未就绪'} onCancel={close} footer={selected && filePath
+    <Modal open={Boolean(selected||notice)} title={selected?.name??'文件未就绪'} onCancel={close} footer={!delivery.imagesOnly && selected && filePath
       ? transport.download ? <Button onClick={()=>void transport.download!(filePath,selected.name).catch(()=>setError('下载失败，请检查连接和文件有效期。'))}>保存文件</Button>
         : <Button href={'/api/v1/'+filePath} download={selected.name}>下载文件</Button> : null}>
       {notice && <p>{notice}</p>}

@@ -228,7 +228,7 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
   assert.equal(await claimTeamDshTask(shared),undefined)
   assert.ok(!(await api.directory(request,space)).some(p=>p.id===shared))
 
-  await t.test('room creators edit their own groups; workspace admins can identify legacy creators once',async()=>{
+  await t.test('room creators edit their own groups; legacy groups remain under administrative management',async()=>{
     await pool.query("UPDATE vacp_members SET role='owner' WHERE workspace_id=$1 AND user_id=$2",[space,user])
     await pool.query("UPDATE vacp_members SET role='member' WHERE workspace_id=$1 AND user_id=$2",[space,guest])
     const {id}=await api.create(guestRequest,space,{kind:'group',name:'我的群聊',userIds:[user],agentIds:[]})
@@ -244,12 +244,11 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
     await pool.query("UPDATE vacp_members SET role='viewer' WHERE workspace_id=$1 AND user_id=$2",[space,guest])
     await assert.rejects(api.settings(guestRequest,space,id,{name:'只读'}),{status:403})
     await pool.query("UPDATE vacp_members SET role='member' WHERE workspace_id=$1 AND user_id=$2",[space,guest])
-    await pool.query('UPDATE vacp_chat_rooms SET created_by=NULL WHERE id=$1',[id])
-    await assert.rejects(api.settings(guestRequest,space,id,{createdBy:guest}),{status:403})
-    await assert.rejects(api.settings(request,space,id,{createdBy:randomUUID()}),{status:400})
-    await api.settings(request,space,id,{createdBy:guest})
-    await assert.rejects(api.settings(request,space,id,{createdBy:user}),{status:409})
-    assert.equal((await api.settings(guestRequest,space,id,{name:'历史群聊'})).createdBy,guest)
+    const legacy=await api.create(request,space,{kind:'group',name:'历史群聊',userIds:[guest],agentIds:[]})
+    await pool.query('UPDATE vacp_chat_rooms SET created_by=NULL WHERE id=$1',[legacy.id])
+    await assert.rejects(api.settings(guestRequest,space,legacy.id,{name:'成员编辑'}),{status:403})
+    await assert.rejects(api.settings(request,space,legacy.id,{createdBy:guest}),{status:400})
+    assert.equal((await api.settings(request,space,legacy.id,{name:'管理员编辑'})).createdBy,null)
   })
 
   await t.test('super-admin quota applies independently per workspace and creator even during concurrent creation',async()=>{

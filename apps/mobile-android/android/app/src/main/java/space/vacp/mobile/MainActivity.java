@@ -1,8 +1,10 @@
 package space.vacp.mobile;
 
 import android.os.Bundle;
+import android.os.Build;
 import android.os.SystemClock;
 import android.view.MotionEvent;
+import android.view.View;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
@@ -18,6 +20,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(VacpWorkbenchPlugin.class);
         registerPlugin(VacpChatNotificationsPlugin.class);
         super.onCreate(savedInstanceState);
+        setPasswordAutofill(false);
         WebBundle.restore(this);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
@@ -33,6 +36,13 @@ public class MainActivity extends BridgeActivity {
                 });
             }
         });
+    }
+
+    void setPasswordAutofill(boolean enabled) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            getBridge().getWebView().setImportantForAutofill(
+                enabled ? View.IMPORTANT_FOR_AUTOFILL_AUTO : View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        }
     }
 
     private void handleRootBack() {

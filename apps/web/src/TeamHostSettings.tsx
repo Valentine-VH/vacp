@@ -36,7 +36,7 @@ export function TeamHostSettings({workspaceId,workspaceName,api}:{workspaceId:st
     onClick={()=>refresh(n=>n+1)}>刷新</Button>}>
     <Typography.Paragraph type="secondary">开启后，当前工作空间的房间管理员可以邀请这台设备，群内可发言的成员可以点名它执行任务。</Typography.Paragraph>
     {error && <Alert type="warning" title={error}/>}
-    <List loading={loading} dataSource={hosts} locale={{emptyText:'请在自己的 DSH 插件中选择此工作空间，开启「允许从 Web 配置」。'}}
+    <List loading={loading} dataSource={hosts} locale={{emptyText:'请在自己的 DSH 插件中选择此工作空间，在「配置 → 允许从 Web 配置」开启 Team。'}}
       renderItem={host=><List.Item><Space><strong>{deviceLabel(host)}</strong><Typography.Text code>{host.instanceId.slice(0,8)}</Typography.Text></Space>
         <Space>{!host.webAllowed && <Typography.Text type="secondary">仅插件可改</Typography.Text>}
           <Switch aria-label={deviceLabel(host)+' Team 执行'} checked={host.enabled} checkedChildren="开" unCheckedChildren="关"

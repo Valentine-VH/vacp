@@ -170,7 +170,7 @@ export function SystemAdmin({ section, api, userId, onSelfChanged }: {
       pagination={{current:page,pageSize:20,total:teams.total,showSizeChanger:false,onChange:setPage}}
       columns={[
         {title:'Team',dataIndex:'name'}, {title:'工作空间',dataIndex:'workspace'},
-        {title:'创建者',dataIndex:'creator',render:value=>value??'—'},
+        {title:'创建者',dataIndex:'creator',render:value=>value??'超管'},
         {title:'成员',render:(_,row)=>row.people+' 人 · '+row.agents+' Agent'},
         {title:'待处理 / 运行中任务总数',dataIndex:'activeTasks'},
         {title:'最近更新',dataIndex:'updatedAt',render:value=>new Date(value).toLocaleString()},

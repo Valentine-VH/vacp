@@ -1,6 +1,6 @@
 import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Header, NotFoundException, Param, Post, Put, Query, Req } from '@nestjs/common'
 import { defaultQuotaMiB, defaultTTLHours } from './team-file-cache.js'
-import { teamChanged } from './team-updates.js'
+import { deleteChatRoom, teamChanged } from './team-updates.js'
 import { pool, inTransaction } from './database.js'
 import { actor, field, uuid } from './identity.js'
 import { readFileRelaySettings, updateFileRelaySettings } from './file-relay-settings.js'
@@ -24,7 +24,7 @@ export class SystemController {
     if (!Number.isSafeInteger(page) || page<1 || page>10000000) throw new BadRequestException('无效页码')
     const {rows:[result]}=await pool.query(`
       WITH page AS (
-        SELECT r.id,r.name,w.name AS workspace,COALESCE(u.nickname,u.email) AS creator,r.updated_at AS "updatedAt",
+        SELECT r.id,r.name,w.name AS workspace,COALESCE(u.nickname,u.email,'超管') AS creator,r.updated_at AS "updatedAt",
           (SELECT count(*) FROM vacp_chat_people WHERE room_id=r.id)::int AS people,
           (SELECT count(*) FROM vacp_team_roster_v2 WHERE room_id=r.id)::int AS agents,
           (SELECT count(*) FROM vacp_mock_tasks t WHERE t.team_context IS NOT NULL AND t.team_context->>'roomId'=r.id::text
@@ -47,9 +47,7 @@ export class SystemController {
       if (!rowCount) throw new ForbiddenException()
       const room=await db.query("SELECT id FROM vacp_chat_rooms WHERE id=$1 AND kind='group' FOR UPDATE",[id])
       if (!room.rowCount) throw new NotFoundException('Team 已解散或不存在')
-      await db.query(`DELETE FROM vacp_mock_tasks WHERE (team_context IS NOT NULL AND team_context->>'roomId'=($1::uuid)::text)
-        OR id IN (SELECT task_id FROM vacp_chat_messages WHERE room_id=$1::uuid)`,[id])
-      await db.query('DELETE FROM vacp_chat_rooms WHERE id=$1',[id])
+      await deleteChatRoom(db,id)
     })
     teamChanged(id)
     return {id}

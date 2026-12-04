@@ -2,11 +2,14 @@ import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Card, Drawer, Dropdown, Form, Input, List, Modal, Popconfirm, Select, Space, Switch, Tag, Typography } from 'antd'
 import { DownOutlined, PlusOutlined, TeamOutlined, UserOutlined } from '@ant-design/icons'
 import { agentOption, IdentityOptionRow, IdentitySelect, type IdentityOption } from './components/IdentitySelect'
-import { ServerLinkContext, chatRequestId, useWorkbench, saveDraft, useThreadBack } from './mobile/transport'
+import { ServerLinkContext, chatRequestId, useWorkbench, useWorkbenchSelection, saveDraft, useThreadBack } from './mobile/transport'
 import { refreshWhenVisible, teamFeed } from './mobile/team-refresh'
-import type { TeamRoomFeed, TeamMessage as Message } from './mobile/team-room-feed'
+import type { TeamRoomFeed, TeamMessage as Message, TeamProcess } from './mobile/team-room-feed'
+import { MessageMarkdown } from './components/chat/MessageMarkdown'
 import { playPetCompletion, useNativeBack, type PetState } from '@vacp/mobile-ui'
 import { ChatHeading, ChatPanel, RecentConversations, useConversationList, useChatAttachments, type ChatFileLimits, type ChatMessage, type ChatSenderRef } from './components/chat'
+import { ConversationActionDialog,type ConversationAction } from './components/chat/ConversationList'
+import { AgentDeviceViewSwitch,type AgentDeviceView } from './AgentPluginLogins'
 import { ThoughtChain } from '@ant-design/x'
 import { deviceLabel } from './components/device-label'
 import { useConversationSearch } from './components/chat/ConversationSearch'
@@ -20,7 +23,7 @@ type Participant = { id:string; name:string; kind:'human'|'agent'; online:boolea
   sessionMembers?:boolean; nodeId?:string; hostName?:string; serviceAlias?:string; duty?:'worker'|'reviewer'; binding?:'fixed'|'task'; instructions?:string; version?:number; configVersion?:number }
 type MemberFields = {displayName:string;nodeId:string;duty:'worker'|'reviewer';binding:'fixed'|'task';instructions?:string;roles?:string[]}
 type RoomSettings = { dshTeamwork:boolean; name:string|null; createdBy:string|null; replyMode:'mention'|'leader'; leaderId:string|null }
-type Room = RoomSettings & { memberChat:boolean; id:string; kind:'group'|'direct'; updatedAt?:string; participants:Participant[];roles?:TeamRole[] }
+type Room = RoomSettings & { memberChat:boolean; canDissolve?:boolean; canRename?:boolean; personalLabel?:string|null; id:string; kind:'group'|'direct'; updatedAt?:string; participants:Participant[];roles?:TeamRole[] }
 type Api = <T>(path:string,method?:string,body?:object)=>Promise<T>
 type Group = { name:string; userIds?:string[]; agentIds?:string[] }
 type Enrollment = { id:string; name:string; token:string }
@@ -28,8 +31,13 @@ type Enrollment = { id:string; name:string; token:string }
 const taskStatus:Record<string,string> = {running:'正在处理',queued:'等待回复',offline:'等待 Agent 上线',
   expired:'等待已超时',waiting:'等待子任务',succeeded:'已完成',unknown:'执行结果待确认',failed:'执行失败'}
 
-function agentBubble(id:string,author:string,state:string|null,result:string|null,draft?:string|null):ChatMessage {
+function agentBubble(id:string,author:string,state:string|null,result:string|null,draft?:string|null,process?:TeamProcess|null):ChatMessage {
   return {id,role:'assistant',author,text:result??draft??taskStatus[state??'']??'等待回复',
+    summaryLabel:state==='running'?'执行中 · 思考与工具':'思考与工具',
+    summary:process?.length ? <ThoughtChain items={process.map((step,index)=>({
+      key:String(index),title:step.kind==='progress'?'过程更新':step.kind==='tool'?'调用工具 · '+step.text:'模型推理',
+      content:step.kind==='progress'? <MessageMarkdown text={step.text} live={false} collectLinks={false}/>:undefined,
+    }))}/> : undefined,
     status:draft?'streaming':state==='running'?'loading':state==='failed'||state==='expired'?'error':'success'}
 }
 
@@ -77,8 +85,18 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
   workspaceId:string; userId:string; userName:string; writable:boolean; canManage:boolean; canMaintain?:boolean; api:Api; feed?:TeamRoomFeed; memberChatsOnly?:boolean
 }) {
   const base = 'workspaces/' + workspaceId + '/agent-teams'
-  const roomList=base+'/rooms'+(memberChatsOnly?'?kind=member':'')
+  const selectionCache=useWorkbenchSelection(userId,workspaceId)
+  const selectionSlot=memberChatsOnly?'member-room':'team-room'
+  const [view,setView]=useState<AgentDeviceView>(()=>selectionCache.get('team-view')==='space'?'space':'mine')
+  const [archived,setArchived]=useState(false)
+  const roomList=base+'/rooms'+(memberChatsOnly?archived?'?kind=member&archived=1':'?kind=member':archived?'?archived=1':'')
+  const [listRevision,refreshList]=useState(0)
+  const listEpoch=useRef(0)
+  const [roomAction,setRoomAction]=useState<{room:Room;action:ConversationAction}>()
+  const restoreSelection=useRef(true)
   const [rooms,setRooms] = useState<Room[]>([])
+  const mine=(room:Room)=>room.kind==='direct' || room.createdBy===userId
+  const visibleRooms=memberChatsOnly || view==='space' ? rooms : rooms.filter(mine)
   const [selected,setSelected] = useState('')
   const [mobileThreadOpen,setMobileThreadOpen] = useState(false)
   const [mobileMembersOpen,setMobileMembersOpen] = useState(false)
@@ -92,6 +110,9 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
   const [target,setTarget] = useState<string>()
   const [reply,setReply] = useState<Pick<Message,'id'|'sender'|'body'>>()
   const [settings,setSettings] = useState<Room>()
+  const [dissolvingRoom,setDissolvingRoom]=useState<Room>()
+  const [dissolveError,setDissolveError]=useState('')
+  const removedRooms=useRef(new Set<string>())
   const [memberEditor,setMemberEditor]=useState<{roomId:string;part?:Participant}>()
   const [managingRoom,setManagingRoom]=useState('')
   const [inviteForm]=Form.useForm<Pick<Group,'userIds'|'agentIds'>>()
@@ -104,7 +125,8 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
   const {transport,compact,drafts}=useWorkbench()
   const roomFeed=useMemo(()=>feed ?? teamFeed(transport,api,false),[feed,transport,api,workspaceId,userId])
   const limitsCache=useMemo(()=>({expires:0}),[base,userId,api])
-  const {visible,footer:conversationFooter,rememberPosition}=useConversationList(roomList,rooms.length,!mobileThreadOpen)
+  const {visible,footer:conversationFooter,rememberPosition}=useConversationList(roomList,visibleRooms.length,!mobileThreadOpen)
+  useNativeBack('popup',Boolean(dissolvingRoom),()=>{if(!busy)setDissolvingRoom(undefined)})
   useNativeBack('overlay',Boolean(creating || settings || memberEditor || managingRoom || mobileMembersOpen),()=>{
     if(memberEditor){if(!busy)setMemberEditor(undefined)}
     else if(managingRoom){if(!busy)setManagingRoom('')}
@@ -125,6 +147,35 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
   activeRoom.current = selected
   const current = rooms.find(room=>room.id===selected)
   const canEditRoom=current?.kind==='group' && writable && (canManage || canMaintain || current.createdBy===userId)
+
+  function removeRoom(id:string,dissolved=false) {
+    if (dissolved) removedRooms.current.add(id)
+    if (selectionCache.get(selectionSlot)===id) selectionCache.remove(selectionSlot)
+    setRooms(previous=>previous.filter(room=>room.id!==id))
+    drafts?.delete(base+'/rooms/'+id)
+    if (activeRoom.current!==id) return
+    closeRoom()
+    if (!compact) setSelected('')
+  }
+
+  async function dissolveRoom() {
+    if (!dissolvingRoom || busy) return
+    setBusy(true)
+    setDissolveError('')
+    try {
+      await api(base+'/rooms/'+dissolvingRoom.id,'DELETE')
+      removeRoom(dissolvingRoom.id,true)
+      setDissolvingRoom(undefined)
+      setSettings(undefined)
+      setManagingRoom('')
+    } catch(cause) {
+      if (cause instanceof Error && 'status' in cause && Number(cause.status)===404) {
+        removeRoom(dissolvingRoom.id)
+        setDissolvingRoom(undefined)
+        setSettings(undefined)
+      } else setDissolveError(cause instanceof Error?cause.message:'无法解散会话')
+    } finally {setBusy(false)}
+  }
   const lastTask = messages.at(-1)
   const jobState = lastTask?.agentStatus
   let petState: PetState = 'idle'
@@ -147,19 +198,60 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
   },[base,api,limitsCache])
 
   function title(room:Room) {
-    return room.name ?? room.participants.find(part=>part.id!==userId)?.name ?? '私聊'
+    return room.personalLabel ?? room.name ?? room.participants.find(part=>part.id!==userId)?.name ?? '私聊'
+  }
+
+  function setRoomView(next:AgentDeviceView) {
+    setView(next)
+    selectionCache.set('team-view',next)
+    if(next==='mine' && current && !mine(current)){setSelected('');setMobileThreadOpen(false)}
+  }
+
+  function actionsFor(room:Room):ConversationAction[] {
+    const entries:ConversationAction[]=[{
+      kind:archived?'restore':'archive',
+      detail:archived?'将恢复到你的会话列表。':'将从你的会话列表移除，可在「已归档」恢复。房间和聊天记录会保留。',
+      async run(){
+        await api(base+'/rooms/'+room.id+'/archive','PUT',{archived:!archived})
+        listEpoch.current++
+        removeRoom(room.id)
+        refreshList(n=>n+1)
+      },
+    }]
+    if(room.canRename)entries.unshift({kind:'rename',async run(next){
+      const {title:saved}=await api<{title:string}>(base+'/rooms/'+room.id+'/title','PUT',{title:next})
+      listEpoch.current++
+      setRooms(previous=>previous.map(item=>item.id!==room.id ? item :
+        item.kind==='direct'?{...item,personalLabel:saved}:{...item,name:saved}))
+      refreshList(n=>n+1)
+    }})
+    return entries
   }
 
   useEffect(()=>refreshWhenVisible(async active=>{
+    const epoch=listEpoch.current
     try {
       const next=await api<Room[]>(roomList)
-      if (active()) {setRooms(next);setRefreshError('')}
+      if (active() && epoch===listEpoch.current) {
+        const visible=next.filter(room=>!removedRooms.current.has(room.id))
+        setRooms(visible);setRefreshError('')
+        if (restoreSelection.current && !archived) {
+          restoreSelection.current=false
+          const previous=selectionCache.get(selectionSlot)
+          const saved=visible.find(room=>room.id===previous)
+          if (saved) {
+            if(!memberChatsOnly && !mine(saved))setRoomView('space')
+            setSelected(saved.id)
+            setMobileThreadOpen(true)
+          } else if(previous) selectionCache.remove(selectionSlot)
+        }
+      }
       return 30_000
     } catch {
       if (active()) setRefreshError('无法刷新会话列表，正在重试')
       return 5000
     }
-  }),[roomList,api])
+  }),[roomList,api,selectionCache,selectionSlot,listRevision])
 
   const messagesRoom=useRef('')
   const [loadedRoom,setLoadedRoom]=useState('')
@@ -183,6 +275,10 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
         setMessageError('')
       },
       error(cause) {
+        if (cause instanceof Error && 'status' in cause && Number(cause.status)===404) {
+          removeRoom(selected)
+          return
+        }
         if (cause instanceof Error && 'status' in cause && [401,403,404].includes(Number(cause.status))) setMessages([])
         setMessageError(cause instanceof Error ? cause.message : '无法读取消息，正在重试')
       },
@@ -302,8 +398,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
         {...(values.name!==settings.name && {name:values.name}),
          ...(values.dshTeamwork!==settings.dshTeamwork && {dshTeamwork:values.dshTeamwork}),
          ...(values.replyMode!==settings.replyMode && {replyMode:values.replyMode}),
-         ...((values.leaderId??null)!==settings.leaderId && {leaderId:values.leaderId??null}),
-         ...(!settings.createdBy && values.createdBy && {createdBy:values.createdBy})})
+         ...((values.leaderId??null)!==settings.leaderId && {leaderId:values.leaderId??null})})
       setRooms(previous=>previous.map(room=>room.id===settings.id ? {...room,...saved} : room))
       setSettings(undefined)
     })
@@ -412,6 +507,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
         {reference?.sender??'历史消息'} · {reference?.body.slice(0,140)||'附件或引用'}
       </blockquote>,
       files:msg.files?.filter(file=>!file.taskId).map(file=>({key:file.id,name:file.expired?file.name+'（已过期）':file.name,byte:file.bytes,type:'file',
+        previewPath:!file.expired && /\.(?:png|jpe?g|gif|webp)$/i.test(file.name)?base+'/rooms/'+selected+'/files/'+file.id+'/preview':undefined,
         downloadUrl:file.expired?undefined:'/api/v1/'+base+'/rooms/'+selected+'/files/'+file.id})),
       actions:[...(writable ? [{key:'quote',label:'引用',onItemClick:()=>{
         const quote={id:msg.id,sender:msg.sender,body:msg.body}
@@ -420,16 +516,16 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
       }}] : []),...(current?.memberChat ? [{key:'delete-local',label:'从本机删除',onItemClick:()=>setPendingDelete({prefix,id:msg.id})}] : [])],
     }]
     const delivery=(task?:string)=>({path:base+'/rooms/'+selected+'/files',files:msg.files?.filter(file=>file.taskId && file.taskId===task)??[]})
-    for (const child of msg.childTasks??[]) items.push({...agentBubble(child.id,child.agentName+' · 子任务',child.status,child.result,child.draft),delivery:delivery(child.id)})
+    for (const child of msg.childTasks??[]) items.push({...agentBubble(child.id,child.agentName+' · 子任务',child.status,child.result,child.draft,child.process),delivery:delivery(child.id)})
     if (msg.agentName) {
-      const response=agentBubble(msg.id+'-reply',msg.agentName,msg.agentStatus,msg.agentReply,msg.agentDraft)
+      const response=agentBubble(msg.id+'-reply',msg.agentName,msg.agentStatus,msg.agentReply,msg.agentDraft,msg.agentProcess)
       response.delivery=delivery(msg.taskId)
       if (msg.childTasks?.length) {
-        response.summary=<ThoughtChain items={msg.childTasks.map(task=>({
+        response.summary=<>{response.summary}<ThoughtChain items={msg.childTasks.map(task=>({
           key:task.id, title:task.agentName, description:taskStatus[task.status]??task.status,
           status:task.status==='succeeded'?'success':task.status==='failed'||task.status==='expired'?'error':
             task.status==='running'?'loading':undefined,
-        }))}/>
+        }))}/></>
       }
       items.push(response)
     }
@@ -438,18 +534,20 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
   function openRoom(id:string) {
     rememberPosition()
     setError('')
+    restoreSelection.current=false
+    if(!archived)selectionCache.set(selectionSlot,id)
     setSelected(id)
     setMobileMembersOpen(false)
     setMobileThreadOpen(true)
   }
 
   const roomKind=(room:Room)=>room.kind==='group'?'群聊':'私聊'
-  const search=useConversationSearch(rooms, title, visible)
+  const search=useConversationSearch(visibleRooms, title, visible)
   const actions=writable && <Space size={4} wrap>
     {!memberChatsOnly && <Button size="small" type="primary" icon={<PlusOutlined/>} disabled={busy} onClick={()=>void open('group')}>新建群聊</Button>}
     <Button size="small" disabled={busy} onClick={()=>void open('direct')}>发起私聊</Button>
   </Space>
-  const welcome=memberChatsOnly ? {title:rooms.length?'选择成员私聊':'暂无成员私聊',description:writable?'点击「发起私聊」选择工作空间成员。':undefined} : rooms.length ? {title:'选择会话',description:'选择群聊或私聊查看消息。'}
+  const welcome=archived ? {title:visibleRooms.length?'选择已归档会话':'暂无已归档会话'} : memberChatsOnly ? {title:rooms.length?'选择成员私聊':'暂无成员私聊',description:writable?'点击「发起私聊」选择工作空间成员。':undefined} : visibleRooms.length ? {title:'选择会话',description:'选择群聊或私聊查看消息。'}
     : {title:'暂无团队会话',description:writable?'可以新建群聊或发起私聊。':undefined}
   const listNotice=(refreshError || error) && <Alert type={error?'error':'warning'} title={error||refreshError} showIcon/>
   const members=current?.kind==='group' && <div className="agent-teams-members">
@@ -498,25 +596,46 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
     ? <span>{modeLabel}{leader && ' · Leader '+leader.name+(leader.online?'':'（离线）')+(leader.canInvoke===false?'（未授权）':'')}
         {offlineAgents.length>0 && <Tag title={offlineSummary}>{offlineAgents.length} 位 Agent 离线</Tag>}</span>
     : <span>{current.participants.map(part=>participantLabel(part)+(part.id===userId?'（自己）':part.kind==='agent' && !part.online?'（离线）':'')).join('、')}</span>}
-    actions={current.kind==='group' && <>
+    actions={<>{current.kind==='group' && <>
       <Button size="small" type="text" icon={<TeamOutlined/>} className="agent-teams-members-toggle"
         aria-label={'群成员 · '+current.participants.length} onClick={()=>setMobileMembersOpen(true)}>{current.participants.length}</Button>
       {canEditRoom && <Button size="small" disabled={busy} onClick={()=>{setError('');setSettings(current)}}>房间设置</Button>}
+    </>}
+      <Dropdown trigger={['click']} menu={{items:[
+        ...actionsFor(current).map(action=>({key:action.kind,label:action.kind==='rename'?'重命名会话':action.kind==='archive'?'归档会话':'恢复会话',
+          onClick:()=>setRoomAction({room:current,action})})),
+        ...(current.canDissolve ? [{key:'dissolve',label:'解散'+roomKind(current),danger:true,onClick:()=>{setDissolveError('');setDissolvingRoom(current)}}] : []),
+      ]}}><Button type="text" size="small" aria-label="会话操作" aria-haspopup="menu" disabled={busy}>⋯</Button></Dropdown>
     </>}/>
   const threadOpen=Boolean(current && mobileThreadOpen)
   return <>
+    {roomAction && <ConversationActionDialog key={roomAction.room.id+'/'+roomAction.action.kind}
+      item={{id:roomAction.room.id,title:title(roomAction.room)}} action={roomAction.action} onClose={()=>setRoomAction(undefined)}/>}
+    {dissolvingRoom && <Modal title={'解散'+roomKind(dissolvingRoom)+'？'} open okText="确认解散"
+      okButtonProps={{danger:true,loading:busy}} cancelButtonProps={{disabled:busy}}
+      cancelText="取消" onCancel={()=>{if(!busy)setDissolvingRoom(undefined)}} onOk={dissolveRoom}>
+      <p>「{title(dissolvingRoom)}」将从所有成员的会话列表移除，平台上的聊天记录和附件会一并删除。</p>
+      {dissolveError && <Alert title={dissolveError} type="error" showIcon/>}
+    </Modal>}
     <Modal title="从本机删除这条消息？" open={Boolean(confirmDelete)} okText="删除" okButtonProps={{danger:true}}
       cancelText="取消" onCancel={()=>setPendingDelete(undefined)} onOk={()=>{
         if(confirmDelete && pendingDelete) deleteLocal(pendingDelete.id)
         setPendingDelete(undefined)
       }}>对方和你在其他设备上的聊天记录会保留。</Modal>
     <Card title={compact?<h1>{memberChatsOnly?'成员私聊':'团队会话'}</h1>:<h1 className="chat-page-title"><TeamOutlined />{memberChatsOnly?'成员私聊':'团队会话'}</h1>} className="chat-workbench agent-teams">
+      {(!compact || !threadOpen) && <Space wrap style={{marginBottom:12}}>
+        {!memberChatsOnly && <AgentDeviceViewSwitch value={view} onChange={setRoomView} mineLabel="我的" size="small" ariaLabel="Team 会话范围"/>}
+        <Button size="small" aria-pressed={archived} onClick={()=>{
+          setArchived(!archived);setSelected('');setMobileThreadOpen(false);setRooms([])
+        }}>{archived?'返回会话':'已归档'}</Button>
+      </Space>}
       {compact && !threadOpen
-        ? <RecentConversations title={memberChatsOnly?'成员私聊':'群聊与私聊'} listKey={roomList} visible={visible} items={rooms.map(room=>({id:room.id,title:title(room),
+        ? <RecentConversations key={roomList} title={archived?'已归档会话':memberChatsOnly?'成员私聊':'群聊与私聊'} listKey={roomList} visible={visible} items={visibleRooms.map(room=>({id:room.id,title:title(room),
             updatedAt:room.updatedAt,detail:[roomKind(room),room.participants.length+' 位成员',
               room.participants.some(p=>p.kind==='agent' && !p.online)?'有 Agent 离线':null].filter(Boolean).join(' · '),
             icon:room.kind==='group'?<TeamOutlined/>:<UserOutlined/>}))}
-            actions={actions} notice={listNotice} empty={welcome} disabled={busy} footer={conversationFooter} onSelect={openRoom}/>
+            actions={!archived && actions} notice={listNotice} empty={welcome} disabled={busy} footer={conversationFooter} onSelect={openRoom}
+            rowActions={id=>{const room=visibleRooms.find(item=>item.id===id);return room?actionsFor(room):[]}}/>
         : <>
           {listNotice}
           <ChatPanel messages={messagesRoom.current===draftKey?transcript:[]} conversations={{
@@ -524,7 +643,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
             items:search.matches.map(room=>({key:room.id,label:title(room),group:roomKind(room),disabled:busy,
               icon:room.kind==='group'?<TeamOutlined title="群聊"/>:<UserOutlined title="私聊"/>})),
             activeKey:selected||undefined,onActiveChange:id=>{if(!busy)openRoom(id)},
-          }} conversationActions={actions} conversationFilter={!compact && search.filter} conversationFooter={!search.searching && conversationFooter}
+          }} conversationActions={!archived && actions} conversationFilter={!compact && search.filter} conversationFooter={!search.searching && conversationFooter}
             header={header} backLabel={memberChatsOnly?'返回私聊列表':'返回 Team 会话列表'} onMobileBack={current?closeRoom:undefined}
             mobileThreadOpen={threadOpen} welcome={!current?welcome:undefined} sidePanel={!compact && members}
             empty={current && loadedRoom===draftKey && !messageError && writable
@@ -615,9 +734,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
         <Form.Item name="name" label="群聊名称" rules={[{required:true,whitespace:true,message:'请输入群聊名称'}]}>
           <Input maxLength={80} />
         </Form.Item>
-        {canManage && !settings.createdBy && <Form.Item name="createdBy" label="补录创建者" extra="此旧群缺少创建记录。选择并保存后，该成员即可管理群聊，并计入其建群额度。">
-          <IdentitySelect allowClear placeholder="选择原创建者" options={settings.participants.filter(p=>p.kind==='human').map(participantOption)}/>
-        </Form.Item>}
+        {!settings.createdBy && <Form.Item label="创建者">超管</Form.Item>}
         <Form.Item name="dshTeamwork" label="DSH 智能体团队协作" valuePropName="checked"
           extra="允许本房间的 DSH 智能体在执行新任务时调用宿主的子智能体。"><Switch/></Form.Item>
         <Form.Item name="replyMode" label="回复模式" rules={[{required:true}]}><Select options={[

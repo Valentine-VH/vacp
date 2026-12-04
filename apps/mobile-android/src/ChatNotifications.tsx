@@ -46,10 +46,10 @@ export function useChatNotifications() {
 
   const settings = available && <section className="mw-block" aria-label="通知">
     <strong>回复完成通知</strong>
-    {options.map(({ kind, label }) => <p key={kind}>
-      <label><input type="checkbox" checked={enabled[kind]} disabled={busy}
-        onChange={event => void toggle(kind, event.target.checked)} /> {label}</label>
-    </p>)}
+    {options.map(({ kind, label }) => <label className="mw-notification-row" key={kind}>
+      <span>{label}</span><input className="mw-notification-switch" type="checkbox" role="switch" checked={enabled[kind]}
+        disabled={busy} onChange={event => void toggle(kind, event.target.checked)}/>
+    </label>)}
     {error && <p role="status">{error}</p>}
   </section>
 

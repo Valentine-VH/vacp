@@ -19,6 +19,7 @@ window.__ModuleLoader__.load({
     const BASE = '/api/vector-workspace-plus'
     const POLL_MS = 2500
     const PAGE_SIZE = 20
+    const SIDEBAR_RESTART = '请完整退出并重启承载这个面板的 DSH（Desktop 或 ACP Web 宿主），再试一次。刷新页面只会更新界面。'
 
     const seconds = ms => (typeof ms === 'number' && ms > 0 ? `${(ms / 1000).toFixed(1)}s` : '—')
     const tokens = usage => (usage ? `${usage.uncachedInputTokens ?? 0} / ${usage.outputTokens ?? 0}` : '—')
@@ -209,6 +210,7 @@ window.__ModuleLoader__.load({
         body: JSON.stringify(body ?? {}),
       })
       const data = await response.json().catch(() => ({}))
+      if (path === 'sidebar' && response.status === 404) throw new Error(SIDEBAR_RESTART)
       if (!response.ok) throw new Error(data?.message ?? `HTTP ${response.status}`)
       return data
     }
@@ -325,6 +327,7 @@ window.__ModuleLoader__.load({
       const blanks = acpRows.filter(row => row.blank && !row.running && !row.live)
       const running = acpRows.filter(row => row.running).length
       const connected = (state?.acp?.connections?.length ?? 0) > 0
+      const sidebarReady = Array.isArray(state?.sidebar)
 
       const toggle = id => setSelected(previous => {
         const next = new Set(previous)
@@ -374,11 +377,11 @@ window.__ModuleLoader__.load({
             },
           },label))),
         scope==='acp' && h('div', { className: 'wp-strip' },
-          h('button', { className: 'wp-btn', disabled: busy || !add.length,
+          h('button', { className: 'wp-btn', disabled: !sidebarReady || busy || !add.length,
             title: '将选中的原会话加入左侧「ACP 会话」',
             onClick: () => act('sidebar', { sessionIds: add, pinned: true }, '已加入左侧'),
           }, '加入左侧'),
-          h('button', { className: 'wp-btn', disabled: busy || !remove.length,
+          h('button', { className: 'wp-btn', disabled: !sidebarReady || busy || !remove.length,
             onClick: () => act('sidebar', { sessionIds: remove, pinned: false }, '已从左侧移除'),
           }, '从左侧移除'),
           h('button', {
@@ -404,6 +407,7 @@ window.__ModuleLoader__.load({
             h('input', { type: 'checkbox', checked: showHidden, onChange: event => setShowHidden(event.target.checked) }),
             ' 显示已隐藏'),
           chosen.length > 0 ? h('button', { className: 'wp-btn', onClick: () => setSelected(new Set()) }, '清空选择') : null),
+        scope === 'acp' && state && !sidebarReady ? h('p', { className: 'wp-note', role: 'status' }, SIDEBAR_RESTART) : null,
         note ? h('p', { className: 'wp-note' }, note) : null,
         error ? h('p', { className: 'wp-error' }, `读取失败：${error}`) : null,
         scope==='acp' && h(TrashPanel, { state, busy, onRestore: batch => act('restore', { batch }, '已恢复') }),

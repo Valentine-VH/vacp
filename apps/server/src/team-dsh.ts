@@ -247,13 +247,15 @@ export async function claimTeamDshTask(node:string) {
   } finally { db.release() }
 }
 
-export async function finishTeamDshTask(node:string,id:string,result:string|null,error:string|null,nativeSessionId:string|null=null,lease:string|null=null,files?:unknown) {
+export type TeamProcess = {kind:'progress'|'tool'|'thinking';text:string}[]
+
+export async function finishTeamDshTask(node:string,id:string,result:string|null,error:string|null,nativeSessionId:string|null=null,lease:string|null=null,files?:unknown,process?:TeamProcess) {
   const db=await pool.connect()
   let release:(()=>void)|undefined
   try {
     await db.query('BEGIN')
     const {rows:[updated]} = await db.query<{room:string;workspace:string;message:string}>(`
-    UPDATE vacp_mock_tasks t SET status='succeeded',result=$3,runtime_error=$4,live_text=NULL,
+    UPDATE vacp_mock_tasks t SET status='succeeded',result=$3,runtime_error=$4,live_text=NULL,team_process=COALESCE($7::jsonb,t.team_process),
       team_context=CASE WHEN $5::text='session-vacp-team-' || CASE WHEN t.team_context->>'binding'='task'
           THEN t.id::text ELSE (t.team_context->>'roomId') || '-' || (t.team_context->>'targetAgentId') END
         THEN t.team_context || jsonb_build_object('nativeSessionId',$5::text) ELSE t.team_context END
@@ -263,7 +265,7 @@ export async function finishTeamDshTask(node:string,id:string,result:string|null
       AND (t.lease=$6::uuid OR ($6 IS NULL AND NOT t.team_context ? 'delegated')) AND a.expires_at>now()
       AND NOT EXISTS (SELECT 1 FROM vacp_plugin_workspace_revocations WHERE account_id=a.id AND workspace_id=n.workspace_id)
     RETURNING t.team_context->>'roomId' AS room,n.workspace_id AS workspace,t.team_context->>'messageId' AS message
-  `,[id,node,result,error,nativeSessionId,lease])
+  `,[id,node,result,error,nativeSessionId,lease,process && JSON.stringify(process)])
     if (updated && lease && !error && Array.isArray(files) && files.length) {
       try {
         const settings=await readFileRelaySettings(db)
@@ -282,15 +284,15 @@ export async function finishTeamDshTask(node:string,id:string,result:string|null
   finally {release?.();db.release()}
 }
 
-export async function updateTeamDshDraft(node:string,id:string,revision:number,text:string,lease:string|null=null) {
+export async function updateTeamDshDraft(node:string,id:string,revision:number,text:string,lease:string|null=null,process?:TeamProcess) {
   const {rows:[updated]} = await pool.query<{room:string}>(`
-    UPDATE vacp_mock_tasks t SET live_revision=$3,live_text=$4
+    UPDATE vacp_mock_tasks t SET live_revision=$3,live_text=$4,team_process=COALESCE($6::jsonb,t.team_process)
     FROM vacp_mock_nodes n JOIN vacp_plugin_accounts a ON a.id=n.dsh_account_id
     JOIN vacp_members m ON m.workspace_id=n.workspace_id AND m.user_id=a.user_id AND m.role<>'viewer'
     WHERE t.id=$1 AND t.node_id=$2 AND n.id=$2 AND t.status='running' AND t.lease_until>=now()
       AND t.live_revision<$3 AND (t.lease=$5::uuid OR ($5 IS NULL AND NOT t.team_context ? 'delegated')) AND a.expires_at>now()
       AND NOT EXISTS (SELECT 1 FROM vacp_plugin_workspace_revocations WHERE account_id=a.id AND workspace_id=n.workspace_id)
     RETURNING t.team_context->>'roomId' AS room
-  `,[id,node,revision,text,lease])
+  `,[id,node,revision,text,lease,process && JSON.stringify(process)])
   if (updated) teamChanged(updated.room)
 }

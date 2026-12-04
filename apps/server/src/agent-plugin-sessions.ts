@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, ForbiddenException, Get, Header, HttpCode, NotFoundException, Param, Post, Put, Query, Req, UnauthorizedException, BadRequestException } from '@nestjs/common'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import {agentOnline,closeConnections} from './agent-presence.js'
+import {agentChatEditable,agentOnline,closeConnections} from './agent-presence.js'
 import { field, uuid } from './identity.js'
 import { lockClientSlots, requireClientSlot } from './client-limits.js'
 import { withClientLogin } from './client-login-codes.js'
@@ -11,8 +11,62 @@ const digest = (value:string) => createHash('sha256').update(value).digest('hex'
 const token = (prefix:string) => prefix + randomBytes(32).toString('base64url')
 const codePattern = /^vacp_pair_[\w-]{43}$/
 
+type AgentTag={id:string;name:string;color:string}
+const listTags=async(workspace:string)=>(await pool.query<AgentTag>(
+  'SELECT id,name,color FROM vacp_agent_tags WHERE workspace_id=$1 ORDER BY lower(name),id',[workspace])).rows
+
+function readTag(body:unknown) {
+  const name=field(body,'name',1,32)
+  const color=field(body,'color',7,7).toLowerCase()
+  if (/[\u0000-\u001f\u007f]/u.test(name) || !/^#[0-9a-f]{6}$/.test(color)) {
+    throw new BadRequestException('请填写单行标签名称和有效的颜色')
+  }
+  return {name,color}
+}
+
 @Controller('api/v1/workspaces/:workspaceId/agent-plugin-sessions')
 export class AgentPluginSessionsController {
+  @Get('tags')
+  @Header('Cache-Control','no-store')
+  async tags(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string) {
+    await requireWorkspaceAccess(req,workspace)
+    return listTags(workspace)
+  }
+
+  @Post('tags')
+  async createTag(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Body() body:unknown) {
+    await requireWorkspaceAccess(req,workspace,true)
+    const {name,color}=readTag(body)
+    const {rows:[tag]}=await pool.query<AgentTag>(`INSERT INTO vacp_agent_tags(workspace_id,id,name,color)
+      VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING id,name,color`,[workspace,randomUUID(),name,color])
+    if (!tag) throw new BadRequestException('此工作空间已有同名标签')
+    return tag
+  }
+
+  @Put('tags/:tag')
+  async updateTag(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Param('tag') id:string,@Body() body:unknown) {
+    await requireWorkspaceAccess(req,workspace,true)
+    if(!uuid.test(id)) throw new NotFoundException()
+    const {name,color}=readTag(body)
+    try {
+      const {rows:[tag]}=await pool.query<AgentTag>(`UPDATE vacp_agent_tags SET name=$3,color=$4
+        WHERE workspace_id=$1 AND id=$2 RETURNING id,name,color`,[workspace,id,name,color])
+      if (!tag) throw new NotFoundException()
+      return tag
+    } catch(error) {
+      if ((error as {code?:string}).code==='23505') throw new BadRequestException('此工作空间已有同名标签')
+      throw error
+    }
+  }
+
+  @Delete('tags/:tag')
+  @HttpCode(204)
+  async deleteTag(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Param('tag') id:string) {
+    await requireWorkspaceAccess(req,workspace,true)
+    if(!uuid.test(id)) throw new NotFoundException()
+    const result=await pool.query('DELETE FROM vacp_agent_tags WHERE workspace_id=$1 AND id=$2',[workspace,id])
+    if (!result.rowCount) throw new NotFoundException()
+  }
   @Get()
   @Header('Cache-Control','no-store')
   async list(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Query('inventory') inventory?:string) {
@@ -52,12 +106,16 @@ export class AgentPluginSessionsController {
           SELECT 1 FROM vacp_agent_workspace_devices w
           WHERE w.workspace_id=$1 AND w.account_id=d.id AND w.instance_id=d.id AND w.closed_at IS NULL)))) AS "canManage",
         CASE WHEN NOT account THEN 'workspace' WHEN user_id=$2 OR $3 THEN 'all' ELSE 'workspace' END AS "closeScope",
+        viewer.role IN ('admin','owner','maintainer') AS "canConfigureChat",
         COALESCE(instance_data.items,'[]'::jsonb) AS instances
       FROM devices d CROSS JOIN viewer LEFT JOIN LATERAL (
         SELECT jsonb_agg(jsonb_build_object('id',i.id,'hostName',i.host_name,'serviceAlias',i.service_alias,'pluginVersion',i.plugin_version,'lastSeen',i.last_seen,
           'canManage',d.user_id=$2 OR $3 OR (viewer.role='admin' AND (w.account_id IS NOT NULL OR (d.plugin<>'dsh' AND d.used))),
-          'inventoryOnly',d.plugin='dsh' AND d.user_id<>$2 AND w.account_id IS NULL)
-          ORDER BY i.last_seen DESC,i.id) AS items
+          'inventoryOnly',d.plugin='dsh' AND d.user_id<>$2 AND w.account_id IS NULL,
+          'tags',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',t.id,'name',t.name,'color',t.color) ORDER BY lower(t.name),t.id)
+            FROM vacp_agent_instance_tags it JOIN vacp_agent_tags t ON t.workspace_id=it.workspace_id AND t.id=it.tag_id
+            WHERE it.workspace_id=$1 AND it.user_id=d.user_id AND it.instance_id=i.id),'[]'::jsonb))
+          ORDER BY i.id) AS items
         FROM vacp_plugin_account_instances i
         LEFT JOIN vacp_agent_workspace_devices w ON w.workspace_id=$1 AND w.account_id=d.id AND w.instance_id=i.id
         WHERE i.account_id=d.id AND i.closed_at IS NULL AND (w.closed_at IS NULL OR ($3 AND $4 AND d.plugin='dsh'))
@@ -71,12 +129,18 @@ export class AgentPluginSessionsController {
         AND (($3 AND $4 AND account AND plugin='dsh') OR NOT EXISTS(
           SELECT 1 FROM vacp_agent_workspace_devices w WHERE w.workspace_id=$1
           AND w.account_id=d.id AND w.instance_id=d.id AND w.closed_at IS NOT NULL))
-      ORDER BY d.last_seen DESC,d.id DESC
+      ORDER BY lower(email),d.created_at DESC,d.id
     `,[workspace,user.id,user.platformRole==='super_admin',inventory==='members'])
     for(const row of rows) {
+      const canConfigureChat=row.canConfigureChat
+      delete row.canConfigureChat
       if(row.plugin!=='dsh') continue
       row.online=row.status==='active' && agentOnline(workspace,row.id)
-      for(const i of row.instances) i.online=row.status==='active' && agentOnline(workspace,row.id,i.id)
+      row.canEditChat=canConfigureChat && row.online && agentChatEditable(workspace,row.id)
+      for(const i of row.instances) {
+        i.online=row.status==='active' && agentOnline(workspace,row.id,i.id)
+        i.canEditChat=canConfigureChat && i.online && agentChatEditable(workspace,row.id,i.id)
+      }
     }
     return rows
   }
@@ -251,6 +315,52 @@ export async function rememberInstance(accountId: string, instance: ReturnType<t
 
 @Controller('api/v1/agent-plugin-auth/account')
 export class AgentPluginAccountController {
+  private async instanceTags(req:PluginRequest,workspace:string,instance:string,body?:{tagIds?:unknown}) {
+    if (!uuid.test(workspace) || !uuid.test(instance)) throw new NotFoundException()
+    const hash=accountHash(req)
+    const input=body?.tagIds
+    if (body && (!Array.isArray(input) || input.length>12 || input.some(id=>typeof id!=='string'||!uuid.test(id)))) {
+      throw new BadRequestException('请选择有效的标签，每个实例最多 12 个')
+    }
+    const selected=Array.isArray(input) ? [...new Set(input.map(id=>id.toLowerCase()))] : undefined
+    return inTransaction(async db=>{
+      const {rows:[account]}=await db.query<{userId:string}>(`SELECT a.user_id AS "userId" FROM vacp_plugin_accounts a
+        JOIN vacp_plugin_account_instances i ON i.account_id=a.id AND i.id=$3 AND i.closed_at IS NULL
+        JOIN vacp_members m ON m.user_id=a.user_id AND m.workspace_id=$2 AND m.role<>'viewer'
+        WHERE a.token_hash=$1 AND a.plugin='dsh' AND a.closed_at IS NULL AND a.expires_at>now()
+          AND NOT EXISTS(SELECT 1 FROM vacp_plugin_workspace_revocations v WHERE v.account_id=a.id AND v.workspace_id=$2)
+          AND NOT EXISTS(SELECT 1 FROM vacp_agent_workspace_devices w WHERE w.workspace_id=$2 AND w.account_id=a.id
+            AND w.instance_id=i.id AND w.closed_at IS NOT NULL)
+        ${selected?'FOR UPDATE OF i':''}`,[hash,workspace,instance])
+      if (!account) throw new ForbiddenException('此实例无法设置当前工作空间的标签')
+      const scope=[workspace.toLowerCase(),account.userId,instance.toLowerCase()]
+      if (selected) await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['vacp-agent-tags:'+scope.join('/')])
+      const {rows:tags}=await db.query<AgentTag & {selected:boolean}>(`SELECT t.id,t.name,t.color,
+        EXISTS(SELECT 1 FROM vacp_agent_instance_tags it WHERE it.workspace_id=t.workspace_id AND it.tag_id=t.id
+          AND it.user_id=$2 AND it.instance_id=$3) AS selected
+        FROM vacp_agent_tags t WHERE t.workspace_id=$1 ORDER BY lower(t.name),t.id ${selected?'FOR KEY SHARE OF t':''}`,
+      scope)
+      if (selected) {
+        if (selected.some(id=>!tags.some(tag=>tag.id===id))) throw new BadRequestException('标签已变更，请刷新后重试')
+        await db.query('DELETE FROM vacp_agent_instance_tags WHERE workspace_id=$1 AND user_id=$2 AND instance_id=$3',scope)
+        await db.query(`INSERT INTO vacp_agent_instance_tags(workspace_id,user_id,instance_id,tag_id)
+          SELECT $1,$2,$3,tag FROM unnest($4::uuid[]) AS chosen(tag)`,[...scope,selected])
+      }
+      return {tags:tags.map(({selected:_,...tag})=>tag),tagIds:selected??tags.filter(tag=>tag.selected).map(tag=>tag.id)}
+    })
+  }
+
+  @Get('workspaces/:id/instances/:instance/tags')
+  @Header('Cache-Control','no-store')
+  getTags(@Req() req:PluginRequest,@Param('id') workspace:string,@Param('instance') instance:string) {
+    return this.instanceTags(req,workspace,instance)
+  }
+
+  @Put('workspaces/:id/instances/:instance/tags')
+  setTags(@Req() req:PluginRequest,@Param('id') workspace:string,@Param('instance') instance:string,@Body() body:{tagIds?:unknown}) {
+    return this.instanceTags(req,workspace,instance,body??{})
+  }
+
   @Put('instance')
   @HttpCode(204)
   async reportInstance(@Req() req:PluginRequest,@Body() body:unknown) {

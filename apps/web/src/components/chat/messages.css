@@ -68,3 +68,21 @@
 @media (prefers-reduced-motion: reduce) {
   .vacp-chat-markdown .xmd-tail, .vacp-message-pending .anticon { animation: none; }
 }
+.vacp-inline-image {
+  display: block;
+  max-width: 100%;
+  color: var(--ant-color-text-secondary, #53617a);
+}
+
+.vacp-inline-image .ant-image {
+  max-width: 100%;
+}
+
+.vacp-inline-image img.ant-image-img {
+  display: block;
+  width: auto;
+  max-width: min(100%, 520px);
+  max-height: min(52dvh, 420px);
+  object-fit: contain;
+  border-radius: 8px;
+}

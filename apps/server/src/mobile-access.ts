@@ -12,13 +12,14 @@ const workspace = 'workspaces/[0-9a-fA-F-]{36}/'
 const chat = '(?:' + workspace + ')?dsh-conversations/'
 const rooms = workspace + 'agent-teams/rooms'
 const routes: Record<string, RegExp> = {
-  GET: new RegExp('^(?:auth/me|workspaces|' + workspace + 'dsh-conversations/team-hosts|dsh-conversations/(?:devices|devices/' + id + '/catalogue|file-relay-settings)|' +
-    chat + id + '/' + id + '/(?:stream|model)|' + workspace + '(?:projects|agent-plugin-sessions|agent-teams/(?:directory|file-relay-settings))|' +
+  GET: new RegExp('^(?:auth/me|workspaces|' + workspace + 'dsh-conversations/team-hosts|' + chat + '(?:devices|devices/' + id + '/catalogue|file-relay-settings)|' +
+    chat + id + '/' + id + '/(?:stream|model|images/[0-9]{1,16}/[0-9]{1,2}/preview)|' + workspace + '(?:projects|agent-plugin-sessions|dsh-conversations/' + id + '/chat-settings|agent-teams/(?:directory|file-relay-settings))|' +
     rooms + '(?:/' + id + '/(?:messages|updates|files/' + id + '(?:/preview)?))?)$'),
   POST: new RegExp('^(?:workspaces|' + workspace + 'projects|' + chat + id + '/sessions|' + chat + id + '/' + id + '/messages|' + rooms + '(?:/' + id + '/(?:messages|agent-members|participants))?)$'),
-  PUT: new RegExp('^(?:' + chat + id + '/' + id + '/(?:permission|model|question|teamwork)|' + workspace + 'dsh-conversations/'+id+'/team-execution)$'),
+  PUT: new RegExp('^(?:' + chat + id + '/' + id + '/(?:permission|model|question|teamwork|title|archive)|' + workspace + 'dsh-conversations/'+id+'/(?:team-execution|chat-settings)|' +
+    rooms + '/' + id + '/(?:title|archive))$'),
   PATCH: new RegExp('^(?:' + workspace + 'projects/[0-9a-fA-F-]{36}|' + rooms + '/' + id + '/(?:settings|agent-members/[0-9a-fA-F-]{36}))$'),
-  DELETE: new RegExp('^(?:' + workspace + 'agent-plugin-sessions/[0-9a-fA-F-]{36}(?:/instances/[0-9a-fA-F-]{36})?|' + rooms + '/[0-9a-fA-F-]{36}/participants/(?:human|agent)/[0-9a-fA-F-]{36})$'),
+  DELETE: new RegExp('^(?:' + workspace + 'agent-plugin-sessions/[0-9a-fA-F-]{36}(?:/instances/[0-9a-fA-F-]{36})?|' + rooms + '/[0-9a-fA-F-]{36}(?:/participants/(?:human|agent)/[0-9a-fA-F-]{36})?)$'),
 }
 export const mobilePrefix = '/api/v1/mobile/'
 export function mobileRoute(method: string, url: string): string | undefined {
@@ -34,8 +35,9 @@ export function mobileRoute(method: string, url: string): string | undefined {
   if (query !== undefined) {
     if(method!=='GET' || relative.indexOf('?')!==relative.lastIndexOf('?')) return
     const catalogue=path.endsWith('/catalogue') && /^group=[^&?#]{1,768}$/.test(query)
-    const memberChats=path.endsWith('/agent-teams/rooms') && query==='kind=member'
-    if(!catalogue && !memberChats) return
+    const roomFilter=path.endsWith('/agent-teams/rooms') && ['kind=member','archived=1','kind=member&archived=1'].includes(query)
+    const agentInventory=path.endsWith('/agent-plugin-sessions') && query==='inventory=members'
+    if(!catalogue && !roomFilter && !agentInventory) return
   }
   return '/api/v1/' + relative.slice(4)
 }

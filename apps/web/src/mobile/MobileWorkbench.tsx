@@ -10,7 +10,6 @@ import { CertificateLoginNotice } from '../SystemCertificates'
 import { AgentTeams } from '../AgentTeams'
 import { AgentDevices } from './MobileDevices'
 import { TeamHostSettings } from '../TeamHostSettings'
-import { WorkspaceProjects } from '../WorkspaceProjects'
 import { TeamCompletionNotifications, type TeamCompletion } from './TeamCompletionNotifications'
 import { teamFeed } from './team-refresh'
 import { ServerLinkContext, type ServerLink, WorkbenchContext, watch, type Api, type Draft, type User, type WorkbenchTransport } from './transport'
@@ -73,11 +72,12 @@ function AuthorizationCodeLogin({authorization,onLogin}: {
   </Form>
 }
 
-export function MobileWorkbench({ transport, service, manage, updateSettings, serverLink, notificationSettings, notifyChatCompletion, notifyTeamCompletion }: {
+export function MobileWorkbench({ transport, service, manage, updateSettings, serverLink, notificationSettings, notifyChatCompletion, notifyTeamCompletion, passwordAutofill }: {
   transport: WorkbenchTransport; serverLink?:ServerLink; service?: string; manage?: () => void; updateSettings?: import('react').ReactNode
   notificationSettings?: import('react').ReactNode
   notifyChatCompletion?: () => void
   notifyTeamCompletion?: (kind: TeamCompletion) => void
+  passwordAutofill?: (enabled:boolean) => void
 }) {
   const {mode} = useAppearance()
   const shell = useRef<HTMLDivElement>(null)
@@ -100,6 +100,12 @@ export function MobileWorkbench({ transport, service, manage, updateSettings, se
   const [error,setError] = useState('')
   const [attempt,setAttempt] = useState(0)
   const [loginMode,setLoginMode] = useState('password')
+  const showPasswordForm=!insecureWeb && !user && (!transport.authorization || loginMode==='password')
+  useEffect(()=>{
+    if (!passwordAutofill || !showPasswordForm) return
+    passwordAutofill(true)
+    return ()=>passwordAutofill(false)
+  },[passwordAutofill,showPasswordForm])
   useEffect(()=>{
     if(insecureWeb){setBusy(false);return}
     let live=true
@@ -179,7 +185,7 @@ function Dashboard({user,transport,api,service,manage,logout,updateSettings,noti
   const [creatingSpace,setCreatingSpace]=useState(false)
   const [savingSpace,setSavingSpace]=useState(false)
   const [spaceCreationError,setSpaceCreationError]=useState('')
-  const [initialDevice,setInitialDevice]=useState<{id:string;visit:number}>()
+  const [initialDevice,setInitialDevice]=useState<{id:string;visit:number;view:'mine'|'space';workspaceId:string}>()
   const space=spaces.find(item=>item.id===spaceId)
   const canCreateSpace=user.platformRole==='super_admin' || user.platformRole==='admin'
   const baseContext=useMemo(()=>({transport,compact:true,drafts:new Map<string,Draft>(),navigation:new Map<string,string>()}),[transport,spaceId])
@@ -243,10 +249,15 @@ function Dashboard({user,transport,api,service,manage,logout,updateSettings,noti
     {!manage && user.platformRole==='super_admin' && <CertificateLoginNotice api={api}/>}
     <section key={spaceId} style={{display:'contents'}}>
       {error && <Alert type="warning" title={error} action={<Button size="small" onClick={()=>setReload(n=>n+1)}>重试</Button>}/>}
-      <CachedTab active={page==='chat'}><ChatWorkbench key={initialDevice?.visit} api={tabApi} initialDevice={initialDevice?.id} workspace={space} user={user} feed={roomFeed}/></CachedTab>
+      <CachedTab active={page==='chat'}><ChatWorkbench key={initialDevice?.visit} api={tabApi}
+        initialDevice={initialDevice?.workspaceId===spaceId ? initialDevice?.id : undefined}
+        initialDeviceView={initialDevice?.workspaceId===spaceId ? initialDevice?.view : undefined} workspace={space} user={user} feed={roomFeed}/></CachedTab>
       <CachedTab active={page==='agent-teams'}>{space ? <AgentTeams key={space.id} workspaceId={space.id} userId={user.id} userName={user.nickname??user.email}
         writable={space.role!=='viewer'} canManage={space.permissions.includes('members:manage')} canMaintain={space.permissions.includes('team:manage')} api={api} feed={roomFeed}/> : <p>{loading?'正在读取工作空间…':'加入工作空间后可使用 Team。'}</p>}</CachedTab>
-      <CachedTab active={page==='agent'}><AgentDevices api={tabApi} workspaceId={spaceId} userId={user.id} webAuthorization={!manage} open={id=>{setInitialDevice(prev=>({id,visit:(prev?.visit??0)+1}));go('chat');setReturnToAgent(true)}}/>
+      <CachedTab active={page==='agent'}><AgentDevices api={tabApi} workspaceId={spaceId} userId={user.id} webAuthorization={!manage}
+        canManageTags={!manage && !!space?.permissions.includes('members:manage')} open={(id,view)=>{
+        setInitialDevice(prev=>({id,view,workspaceId:spaceId,visit:(prev?.visit??0)+1}));go('chat');setReturnToAgent(true)
+      }}/>
         {space && space.role!=='viewer' && <TeamHostSettings key={space.id} workspaceId={space.id} workspaceName={space.name} api={api}/>}</CachedTab>
       <CachedTab active={page==='more'}><h1>更多</h1><section className="mw-block"><strong>{user.email}</strong>{service && <p>{service}</p>}
         {manage ? <Button onClick={manage}>管理服务连接</Button> : <><a href="#workspace">工作空间管理</a>
@@ -262,7 +273,6 @@ function Dashboard({user,transport,api,service,manage,logout,updateSettings,noti
             <Button type="link" onClick={()=>{setCreatingSpace(false);setSpaceCreationError('')}}>取消</Button>
           </Form> : <Button onClick={()=>setCreatingSpace(true)}>新建工作空间</Button>}
         </section>}
-        {space && user.platformRole==='super_admin' && <WorkspaceProjects key={space.id} workspaceId={space.id} api={api}/>}
         {notificationSettings}
         {updateSettings}
         {manage && <DeviceGrants api={api}/>}<Button block danger onClick={()=>void logout()}>退出登录</Button></CachedTab>

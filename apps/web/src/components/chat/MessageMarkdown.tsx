@@ -4,12 +4,12 @@ import { XMarkdown, type ComponentProps, type XMarkdownProps } from '@ant-design
 import '@ant-design/x-markdown/themes/light.css'
 import { isTextDiagram } from './text-diagram'
 import { TeamFileLink } from './TeamDeliverables'
+import { InlineImage } from './InlineImage'
 
 const CodeHighlighter = lazy(() => import('@ant-design/x/es/code-highlighter'))
 const Mermaid = lazy(() => import('@ant-design/x/es/mermaid'))
 const MathMarkdown = lazy(() => import('./MathMarkdown'))
 const diagramConfig = { securityLevel: 'strict' as const, htmlLabels: false, suppressErrorRendering: true }
-const sanitizer = { FORBID_TAGS: ['img'] }
 const streaming = { hasNextChunk: true, incompleteMarkdown: 'complete', incremental: true, tail: true } as const
 
 function MarkdownCode({ children, lang, block, streamStatus }: ComponentProps) {
@@ -27,6 +27,13 @@ function MarkdownCode({ children, lang, block, streamStatus }: ComponentProps) {
 const components = {
   pre: ({ children }: ComponentProps) => <div className="vacp-chat-pre">{children}</div>,
   code: MarkdownCode,
+  img: ({ src, alt, streamStatus }: ComponentProps) => {
+    const name=typeof alt==='string' && alt ? alt : '图片'
+    return streamStatus!=='loading' && typeof src==='string' && /^https?:\/\//i.test(src) &&
+      (location.protocol!=='https:' || /^https:/i.test(src))
+      ? <InlineImage key={src} url={src} name={name}/>
+      : <span>{name}</span>
+  },
 }
 const teamComponents={...components,a:TeamFileLink}
 
@@ -57,7 +64,7 @@ export const MessageMarkdown = memo(function MessageMarkdown({ text, live, colle
     setLinks(previous => found.size || previous.length ? Array.from(found.values()) : previous)
   }, [text, live, collectLinks])
   const props: XMarkdownProps = { content: text, className: 'x-markdown-light', components:teamFiles?teamComponents:components,
-    escapeRawHtml: true, openLinksInNewTab: true, dompurifyConfig: sanitizer, streaming: live ? streaming : false }
+    escapeRawHtml: true, openLinksInNewTab: true, streaming: live ? streaming : false }
   const markdown = <XMarkdown {...props} />
   return <>
     <div ref={body} className="vacp-chat-markdown">

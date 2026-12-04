@@ -1,5 +1,6 @@
-import { useMemo, useRef, useState } from 'react'
+import { Fragment, useMemo, useRef, useState } from 'react'
 import { Empty, Flex, Input, Segmented, Select, Tag, Typography } from 'antd'
+import { layoutTraceTime } from './dsh-trajectory-time'
 
 const lanes = [
   {id:'input',label:'输入'},
@@ -45,7 +46,7 @@ export function toTraceRows(trace:TraceEntry[],messages:TraceMessage[]) {
       start=model
       model=undefined
     }
-    if (entry.type==='step/end' || entry.type==='turn/end') model=undefined
+    if (entry.type==='step/end' || entry.type==='turn/end' || entry.type==='turn/start') model=undefined
     if (entry.turn!==undefined) turn=entry.turn
     if (entry.type==='turn/start') turnStart=entry
     if (entry.type==='turn/end' && turnStart?.turn===entry.turn) {
@@ -67,76 +68,53 @@ export function toTraceRows(trace:TraceEntry[],messages:TraceMessage[]) {
 
 type TraceRow = ReturnType<typeof toTraceRows>[number]
 
-function timeSections(rows:TraceRow[]) {
-  const sections:{turn?:number;rows:TraceRow[];start:number;end:number}[]=[]
-  for (const row of rows) {
-    const start=row.time-(row.duration??0)
-    const last=sections.at(-1)
-    if (row.turn!==undefined && last?.turn===row.turn) {
-      last.rows.push(row)
-      last.start=Math.min(last.start,start)
-      last.end=Math.max(last.end,row.time)
-    } else sections.push({turn:row.turn,rows:[row],start,end:row.time})
-  }
-  return sections
-}
-
-function TimedLanes({rows,visible,round,selected,onSelect}:{
-  rows:TraceRow[];visible:TraceRow[];round?:number;selected?:number;onSelect:(seq:number)=>void
+function TimedLanes({rows,visible,selected,onSelect}:{
+  rows:TraceRow[];visible:TraceRow[];selected?:number;onSelect:(seq:number)=>void
 }) {
-  const sections=timeSections(rows)
-  const totalTime=sections.reduce((total,section)=>total+section.end-section.start,0)
-  const scale=Math.min(0.052,4800/Math.max(totalTime,1))
+  const {width,labels,intervals}=useMemo(()=>layoutTraceTime(rows),[rows])
   const paired=new Set(visible.map(row=>row.startSeq))
-  const positions=new Map<number,number>()
-  let axisWidth=0
-  const groups=sections.filter(section=>round===undefined || section.turn===round).map(section=>{
-    const offset=axisWidth
-    const length=(section.end-section.start)*scale
-    for (const row of section.rows) positions.set(row.seq,offset+(row.time-section.start)*scale)
-    // A separator is visual spacing between rounds and is excluded from the duration bars.
-    axisWidth+=length+14
-    return {...section,offset,length}
-  })
   const ends=visible.flatMap(row=>{
-    const end=positions.get(row.seq)
-    return end===undefined || paired.has(row.seq)?[]:[{row,end,begin:end-(row.duration??0)*scale}]
+    const interval=intervals.get(row.seq)
+    if (!interval || paired.has(row.seq)) return []
+    const point=interval.start===interval.end
+    const begin=point ? interval.start-4 : interval.start
+    const width=point ? 8 : Math.max(2,interval.end-interval.start)
+    return [{row,begin,width,point}]
   })
   return <div className="dsh-trajectory-map" aria-label="处理耗时泳道">
-    <div className="dsh-time-axis" style={{width:72+axisWidth}}>
-      <div className="dsh-time-line">
+    <div className="dsh-time-axis" style={{width:`calc(var(--dsh-lane-width) + ${width}px)`}}>
         <span className="dsh-trajectory-lane dsh-trajectory-lane-head">实际耗时</span>
         <div className="dsh-time-track dsh-time-ticks">
-          {groups.map(group=>group.turn!==undefined && <span key={group.rows[0].seq}
-            style={{left:group.offset,width:group.length+12}} title={'第 '+group.turn+' 轮 · '+elapsed(group.end-group.start)}>
-            {group.turn} 轮{group.length>78 && ' · '+elapsed(group.end-group.start)}
+          {labels.map(label=><span key={label.offset} style={{left:label.offset,width:label.width}}
+            title={label.rounds.map(round=>'第 '+round.turn+' 轮 · '+elapsed(round.duration)).join(' / ')}>
+            {label.rounds.map(round=>round.turn).join('/')} 轮
           </span>)}
         </div>
-      </div>
       {lanes.map(lane=>{
         const tracks:number[]=[]
         const segments=ends.filter(({row})=>row.lane===lane.id).sort((a,b)=>a.begin-b.begin)
-          .map(({row,begin,end})=>{
+          .map(segment=>{
+            const {begin,width}=segment
             const free=tracks.findIndex(last=>last+4<=begin)
             const track=free<0?tracks.length:free
-            tracks[track]=Math.max(end,begin+8)
-            return {row,begin,track}
+            tracks[track]=begin+width
+            return {...segment,track}
           })
-        return <div className="dsh-time-line" key={lane.id}>
+        return <Fragment key={lane.id}>
           <span className="dsh-trajectory-lane"><i data-lane={lane.id}/>{lane.label}</span>
           <div className="dsh-time-track" style={{height:Math.max(tracks.length,1)*22+6}}>
-            {groups.map(group=>group.turn!==undefined && <i key={group.rows[0].seq} className="dsh-time-boundary"
-              aria-hidden style={{left:group.offset}}/>)}
-            {segments.map(({row,begin,track})=><button key={row.seq} type="button"
+            {labels.map(label=><i key={label.offset} className="dsh-time-boundary"
+              aria-hidden style={{left:label.offset}}/>)}
+            {segments.map(({row,begin,width,track,point})=><button key={row.seq} type="button"
               className="dsh-trajectory-marker dsh-time-marker" data-lane={lane.id}
-              data-failed={row.result==='error' || undefined} data-point={!row.duration || undefined}
-              style={{left:begin,width:row.duration?row.duration*scale:undefined,top:track*22+6}}
+              data-failed={row.result==='error' || undefined} data-point={point || undefined}
+              style={{left:begin,width,top:track*22+6}}
               aria-pressed={selected===row.seq}
               aria-label={row.label+(row.name?' '+row.name:'')+(row.duration!==undefined?' '+elapsed(row.duration):'')}
               title={row.label+(row.duration!==undefined?' · '+elapsed(row.duration):' · '+clock.format(row.time))}
               onClick={()=>onSelect(row.seq)}/>)}
           </div>
-        </div>
+        </Fragment>
       })}
     </div>
   </div>
@@ -177,7 +155,7 @@ export function DshTrajectory({trace,messages}:{trace:TraceEntry[];messages:Trac
       {view==='time' && <Typography.Text type="secondary" className="dsh-trajectory-scale">
         各轮共用同一比例 · 轮次之间的空闲时间已省略
       </Typography.Text>}
-      {view==='time' ? <TimedLanes rows={rows} visible={visible} round={activeRound} selected={selected} onSelect={focus}/> :
+      {view==='time' ? <TimedLanes rows={scoped} visible={visible} selected={selected} onSelect={focus}/> :
       <div className="dsh-trajectory-map" aria-label="执行泳道">
         <div className="dsh-trajectory-axis" style={{gridTemplateColumns:`72px repeat(${visible.length}, 23px)`}}>
           <span className="dsh-trajectory-lane dsh-trajectory-lane-head" style={{gridRow:1}}>事件顺序</span>

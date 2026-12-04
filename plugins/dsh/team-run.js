@@ -16,8 +16,8 @@ export function isTeamDirectory(root, path) {
   return suffix==='' || (!isAbsolute(suffix) && suffix!=='..' && !suffix.startsWith('..'+sep))
 }
 
-// Only explicitly published files in this Team directory may be relayed.
-async function readPresented(cwd,path,remaining,asOf=Infinity) {
+// Callers supply an explicitly published path and the original working directory.
+export async function readPresented(cwd,path,remaining,asOf=Infinity) {
   const requested=resolve(cwd,path)
   if (!isTeamDirectory(cwd,requested)) throw new Error()
   const actual=await realpath(requested)
@@ -60,7 +60,7 @@ async function collectPresented(cwd,paths,limits,signal,asOf) {
   return {files,skipped}
 }
 
-function imageBytes(file) {
+export function imageBytes(file) {
   const head=Buffer.from(file.data.slice(0,16),'base64')
   return head.subarray(0,8).toString('hex')==='89504e470d0a1a0a' || head.subarray(0,3).toString('hex')==='ffd8ff' ||
     /^GIF8[79]a$/.test(head.toString('ascii',0,6)) || (head.toString('ascii',0,4)==='RIFF' && head.toString('ascii',8,12)==='WEBP')
@@ -326,31 +326,52 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
     signal.throwIfAborted()
     await controller.prompt({sessionId,requestId,mode:'queue',content:[{type:'text',text},...attachments]},signal)
     let completed='', partial='', started=false
-    const combined=()=>[completed,partial].filter(Boolean).join('\n\n').slice(0,textLimit)
+    const process=[]
+    function addProcess(kind,text) {
+      if (!text || process.length>=24) return
+      const entry={kind,text:text.slice(0,1500)}
+      if (Buffer.byteLength(JSON.stringify([...process,entry]))<=24*1024) process.push(entry)
+    }
+    const combined=()=>partial || completed
+    const draft=()=>onDraft(combined(),[...process])
     while (!signal.aborted) {
       const {value,done}=await stream.next()
       if (done) break
       if (value.type==='assistant-stream' && started) {
         const part=value.frame
-        if (part.type==='start' || part.type==='discard') partial=''
+        if (part.type==='start') {
+          addProcess('progress',completed)
+          completed=''
+          partial=''
+        } else if (part.type==='discard') partial=''
         if (part.type==='chunk' && part.chunk?.type==='text-delta') partial=(partial+part.chunk.text).slice(0,textLimit)
-        onDraft(combined())
+        draft()
       }
       if (value.type!=='event') continue
       if (value.event?.type==='user/message' && value.event.data?.source?.rpcId===requestId) started=true
       if (!started && value.event?.type==='turn/end' && active.turn!==undefined && value.event.data?.turn===active.turn)
         throw new Error('Team request failed before admission')
       if (!started) continue
+      if (value.event?.type==='tool/call' && /^[\w./:-]{1,100}$/.test(value.event.data?.name??''))
+        addProcess('tool',value.event.data.name)
       if (value.event?.type==='deliverables/presented' && Array.isArray(value.event.data?.files)) {
         for (const item of value.event.data.files) {
           if (typeof item?.path==='string' && presented.size<4) presented.add(item.path)
         }
       }
       const entry=readMessage(value)
-      if (entry?.role==='assistant') {
-        completed=[completed,entry.text].filter(Boolean).join('\n\n').slice(0,textLimit)
+      if (entry?.role==='assistant' && value.event?.type==='assistant/message') {
+        if (entry.thinking) addProcess('thinking','模型推理')
+        if (entry.tools) {
+          addProcess('progress',completed)
+          addProcess('progress',entry.text)
+          completed=''
+        } else if (entry.text) {
+          addProcess('progress',completed)
+          completed=entry.text.slice(0,textLimit)
+        }
         partial=''
-        onDraft(completed)
+        draft()
       }
       if (value.event?.type==='turn/end') {
         if (value.event.data?.reason?.kind!=='completed') throw new Error('DSH turn failed')

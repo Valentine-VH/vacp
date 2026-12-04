@@ -14,6 +14,7 @@ const bridge = registerPlugin<{
   addListener(name:'connection', listener:(state:ConnectionStatus)=>void):Promise<PluginListenerHandle>
   configure(service: Connection): Promise<Context & {version:string;versionCode:number;nativeVersionCode?:number}>
   close(c: Context): Promise<void>
+  setPasswordAutofill(options:{enabled:boolean}):Promise<void>
   login(c: Context & { email: string; password: string }): Result<User>
   authorizationRequest(c: Context): Result<string>
   openAuthorization(c: Context & { challenge: string }): Result<null>
@@ -28,6 +29,10 @@ const bridge = registerPlugin<{
   checkAndroidUpdate(c: Context): Result<AndroidUpdateStatus>
   installAndroidUpdate(c: Context & AndroidRelease): Result<'permission'|'installer'|'web'>
 }>('VacpWorkbench')
+
+export function setPasswordAutofill(enabled:boolean) {
+  void bridge.setPasswordAutofill({enabled}).catch(()=>{})
+}
 
 async function unwrap<T>(result: Result<T>) {
   try { return (await result).data }

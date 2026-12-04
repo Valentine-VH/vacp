@@ -14,6 +14,7 @@ test('the device owner can resume a pending approval over SSE, while a shared vi
     if(sql.includes('FROM vacp_plugin_accounts')) return {rows:[{id:'device',userId:'owner',name:'DSH'}]}
     if(sql.includes('FROM vacp_sessions')) return {rows:[{id:args[0]===ownerHash?'owner':'member'}]}
     if(sql.includes('FROM vacp_workspaces')) return {rows:[{id:workspace,name:'Shared'}]}
+    if(sql.includes('INSERT INTO vacp_agent_workspace_devices')) return {rows:[]}
     throw Error('Unexpected query')
   })
   const api=new DshConversationsController(), agent={session:{id:'session-test'}}
@@ -33,7 +34,7 @@ test('the device owner can resume a pending approval over SSE, while a shared vi
   }}
   const link=connectDshChannel(controller,{}, {address:origin,token:'vacp_account_'+'a'.repeat(43)},workspace,
     ()=>new Map([[agent.session.id,{id:agent.session.id,title:'Test',groups:['shared']}]]),
-    ()=>true,undefined,undefined,()=>false,undefined,()=>[{id:'shared',name:'Shared',workspaceShared:true}],undefined,undefined,undefined,bridge)
+    ()=>true,undefined,undefined,()=>false,undefined,()=>[{id:'shared',name:'Shared',memberAccess:'read'}],undefined,undefined,undefined,bridge)
   links.set(workspace,link)
   const abort=new AbortController()
   t.after(()=>{abort.abort();link.close();stop();server.closeAllConnections();server.close()})

@@ -1,5 +1,5 @@
 import { backendFetch } from '../backendConnection'
-import { createContext, useContext, useEffect, useRef } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef } from 'react'
 
 export function chatRequestId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16))
@@ -48,7 +48,7 @@ export const webTransport: WorkbenchTransport = {
   },
 }
 
-export type Draft = { text?: string; files?: import('antd').UploadFile[]; attempt?: { key: string; id: string }; target?: string;
+export type Draft = { text?: string; files?: import('antd').UploadFile[]; attempt?: { key: string; id: string; mode?:'steer'|'queue' }; target?: string;
   quote?: {id:string;sender:string;body:string} }
 export type Drafts = Map<string,Draft>
 export function saveDraft(drafts: Drafts | undefined, key: string, change: Partial<Draft>) {
@@ -65,6 +65,22 @@ export const WorkbenchContext = createContext<{transport: WorkbenchTransport; co
   chatStream?: import('./chat-completion-stream').ChatCompletionStream}>(
   { transport: webTransport, compact: false })
 export const useWorkbench = () => useContext(WorkbenchContext)
+
+export function useWorkbenchSelection(userId:string,workspaceId?:string) {
+  const server=useContext(ServerLinkContext)?.origin ?? window.location.origin
+  const prefix='vacp-selection:'+JSON.stringify([server,userId,workspaceId??null])+':'
+  return useMemo(()=>({
+    get(slot:string) {
+      try {return localStorage.getItem(prefix+slot)??undefined} catch {return undefined}
+    },
+    set(slot:string,value:string) {
+      try {localStorage.setItem(prefix+slot,value)} catch { /* The current selection remains usable without storage. */ }
+    },
+    remove(slot:string) {
+      try {localStorage.removeItem(prefix+slot)} catch { /* Storage is optional. */ }
+    },
+  }),[prefix])
+}
 
 import { useNativeBack } from '@vacp/mobile-ui'
 

@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, GoneException, ForbiddenException, Get, Header, NotFoundException, Query, Param, Patch, Post, Req, Res, StreamableFile, BadRequestException, ConflictException } from '@nestjs/common'
+import { Body, Controller, Delete, GoneException, ForbiddenException, Get, Header, NotFoundException, Query, Param, Patch, Post, Put, Req, Res, StreamableFile, BadRequestException, ConflictException } from '@nestjs/common'
 import {agentOnline} from './agent-presence.js'
 import { createHash, randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
@@ -8,7 +8,7 @@ import { actor, field, uuid } from './identity.js'
 import type { WorkspaceRequest } from './workspace-access.js'
 import { promptFiles, readFileRelaySettings } from './file-relay-settings.js'
 import { cacheTeamFiles } from './team-file-cache.js'
-import { teamChanged, watchTeam } from './team-updates.js'
+import { deleteChatRoom, teamChanged, watchTeam } from './team-updates.js'
 
 type Request = WorkspaceRequest
 type Room = { dshTeamwork:boolean; id:string; kind:'group'|'direct'; name:string|null; createdBy:string|null; replyMode:'mention'|'leader'; leaderId:string|null }
@@ -66,10 +66,9 @@ async function managedGroup(db:PoolClient,workspace:string,id:string,user:string
   const access=await member(db,workspace,user,true)
   const current=await room(db,workspace,id,user,true)
   if (current.kind!=='group') throw new BadRequestException('只有群聊可以修改房间设置和成员')
-  const workspaceAdmin=['owner','admin'].includes(access.role)
-  const canMaintain=workspaceAdmin || access.role==='maintainer'
+  const canMaintain=['owner','admin','maintainer'].includes(access.role)
   if (!canMaintain && current.createdBy!==user) throw new ForbiddenException('仅群聊创建者、维护或工作空间管理员可编辑')
-  return {...current,workspaceAdmin,canMaintain}
+  return {...current,canMaintain}
 }
 
 async function eligibleParticipants(db:PoolClient,workspace:string,user:string,humans:string[],agents:string[],allowShared:boolean) {
@@ -121,21 +120,81 @@ export class AgentTeamsController {
   }
 
   @Get('rooms')
-  async list(@Req() req:Request,@Param('workspaceId') workspace:string,@Query('kind') kind?:string) {
+  async list(@Req() req:Request,@Param('workspaceId') workspace:string,@Query('kind') kind?:string,@Query('archived') archived?:string) {
     if(kind!==undefined && kind!=='member') throw new BadRequestException('会话类型无效')
+    if(archived!==undefined && archived!=='1') throw new BadRequestException('归档筛选无效')
     checkId(workspace)
     const user = await actor(req)
     const {rows} = await pool.query<Room>(`
-      SELECT ${roomFields},r.updated_at AS "updatedAt",COALESCE((SELECT jsonb_agg(jsonb_build_object('id',role.id,'name',role.name) ORDER BY role.name)
+      SELECT ${roomFields},r.updated_at AS "updatedAt",pref.label AS "personalLabel",
+        (r.kind='direct' OR (m.role<>'viewer' AND
+          (r.created_by=p.user_id OR m.role IN ('owner','admin','maintainer')))) AS "canRename",
+        (m.role IN ('owner','admin') OR (m.role<>'viewer' AND COALESCE(r.created_by=p.user_id,false))) AS "canDissolve",
+        COALESCE((SELECT jsonb_agg(jsonb_build_object('id',role.id,'name',role.name) ORDER BY role.name)
         FROM vacp_team_roles role WHERE role.room_id=r.id),'[]'::jsonb) AS roles FROM vacp_chat_rooms r
       JOIN vacp_chat_people p ON p.room_id=r.id AND p.user_id=$2
       JOIN vacp_effective_members m ON m.workspace_id=r.workspace_id AND m.user_id=p.user_id
-      WHERE r.workspace_id=$1 AND (NOT $3::boolean OR r.direct_key LIKE 'human:%') ORDER BY r.updated_at DESC,r.id
-    `,[workspace,user.id,kind==='member'])
+      LEFT JOIN vacp_chat_room_preferences pref ON pref.room_id=r.id AND pref.user_id=p.user_id
+      WHERE r.workspace_id=$1 AND (NOT $3::boolean OR r.direct_key LIKE 'human:%')
+        AND COALESCE(pref.archived,false)=$4 ORDER BY r.updated_at DESC,r.id
+    `,[workspace,user.id,kind==='member',archived==='1'])
     const {rows:roster} = await pool.query<Participant & {room_id:string;account:string|null;instanceId:string|null}>(rosterSql,[rows.map(r=>r.id),user.id])
     const participants=roster.map(({account,...person})=>({...person,online:account
       ? person.online && agentOnline(workspace,account,person.instanceId??undefined) : person.online}))
     return rows.map(r=>({...r,participants:participants.filter(row=>row.room_id===r.id)}))
+  }
+
+  @Put('rooms/:id/title')
+  async rename(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('id') id:string,@Body() body:unknown) {
+    checkId(workspace)
+    const user=await actor(req)
+    const title=field(body,'title',1,80)
+    if (/[\u0000-\u001f\u007f]/.test(title)) throw new BadRequestException('请输入单行会话名称')
+    return inTransaction(async db=>{
+      const current=await room(db,workspace,id,user.id)
+      if(current.kind==='group') {
+        await managedGroup(db,workspace,id,user.id)
+        await db.query('UPDATE vacp_chat_rooms SET name=$2 WHERE id=$1',[id,title])
+      } else {
+        await db.query(`INSERT INTO vacp_chat_room_preferences(room_id,user_id,label) VALUES($1,$2,$3)
+          ON CONFLICT(room_id,user_id) DO UPDATE SET label=excluded.label`,[id,user.id,title])
+      }
+      return {title}
+    })
+  }
+
+  @Put('rooms/:id/archive')
+  async archive(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('id') id:string,@Body() body:{archived?:unknown}) {
+    checkId(workspace)
+    const user=await actor(req)
+    if (typeof body?.archived!=='boolean') throw new BadRequestException('请选择有效的归档状态')
+    await inTransaction(async db=>{
+      await room(db,workspace,id,user.id)
+      await db.query(`INSERT INTO vacp_chat_room_preferences(room_id,user_id,archived) VALUES($1,$2,$3)
+        ON CONFLICT(room_id,user_id) DO UPDATE SET archived=excluded.archived`,[id,user.id,body.archived])
+    })
+    return {archived:body.archived}
+  }
+
+  @Delete('rooms/:id')
+  async dissolve(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('id') id:string) {
+    checkId(workspace)
+    checkId(id)
+    id=id.toLowerCase()
+    const user=await actor(req)
+    await inTransaction(async db=>{
+      const access=await member(db,workspace,user.id,true)
+      if (access.role==='owner' || access.role==='admin') {
+        const existing=await db.query('SELECT 1 FROM vacp_chat_rooms WHERE id=$1 AND workspace_id=$2 FOR UPDATE',[id,workspace])
+        if (!existing.rowCount) throw new NotFoundException('会话已解散或不存在')
+      } else {
+        const current=await room(db,workspace,id,user.id,true)
+        if (current.createdBy!==user.id) throw new ForbiddenException('仅创建者或工作空间管理员可以解散会话')
+      }
+      await deleteChatRoom(db,id)
+    })
+    teamChanged(id)
+    return {id}
   }
 
   @Post('rooms/:id/agent-members')
@@ -277,15 +336,7 @@ export class AgentTeamsController {
       const leader=input.leaderId===undefined ? current.leaderId : optionalId(input,'leaderId')
       if (mode!=='mention' && mode!=='leader') throw new BadRequestException('回复模式无效')
       if (mode==='leader' && !leader) throw new BadRequestException('请先选择 Leader')
-      let createdBy=current.createdBy
-      if (input.createdBy!==undefined) {
-        if (!current.workspaceAdmin) throw new ForbiddenException('仅工作空间管理员可补录创建者')
-        if (createdBy) throw new ConflictException('此群聊已登记创建者，请刷新房间设置')
-        createdBy=optionalId(input,'createdBy')
-        const participant=await db.query(`SELECT 1 FROM vacp_chat_people p JOIN vacp_members m ON m.user_id=p.user_id
-          WHERE p.room_id=$1 AND p.user_id=$2 AND m.workspace_id=$3 FOR SHARE`,[id,createdBy,workspace])
-        if (!participant.rowCount) throw new BadRequestException('请选择当前群聊中的工作空间成员')
-      }
+      if (input.createdBy!==undefined) throw new BadRequestException('创建者由系统记录')
       let memberLeader=false
       if (leader) {
         const eligible=await db.query(`
@@ -297,8 +348,8 @@ export class AgentTeamsController {
         memberLeader=eligible.rows[0].version>0
       }
       await db.query(`UPDATE vacp_chat_rooms SET leader_node_id=$2,leader_member_id=$3,reply_mode=$4,
-        name=$5,created_by=$6,dsh_teamwork=$7,updated_at=clock_timestamp() WHERE id=$1`,[id,memberLeader?null:leader,memberLeader?leader:null,mode,name,createdBy,dshTeamwork])
-      return {id,name,createdBy,leaderId:leader,replyMode:mode,dshTeamwork}
+        name=$5,dsh_teamwork=$6,updated_at=clock_timestamp() WHERE id=$1`,[id,memberLeader?null:leader,memberLeader?leader:null,mode,name,dshTeamwork])
+      return {id,name,createdBy:current.createdBy,leaderId:leader,replyMode:mode,dshTeamwork}
     })
   }
 
@@ -328,7 +379,7 @@ export class AgentTeamsController {
       const {rows:[created]} = await db.query<{id:string}>(`
         INSERT INTO vacp_chat_rooms(id,workspace_id,kind,name,direct_key,created_by) VALUES($1,$2,$3,$4,$5,$6)
         ON CONFLICT(workspace_id,direct_key) DO UPDATE SET direct_key=excluded.direct_key RETURNING id
-      `,[randomUUID(),workspace,kind,name,directKey,kind==='group'?user.id:null])
+      `,[randomUUID(),workspace,kind,name,directKey,user.id])
       await db.query('INSERT INTO vacp_chat_people(room_id,user_id) SELECT $1,unnest($2::uuid[]) ON CONFLICT DO NOTHING',[created.id,[user.id,...humans]])
       await db.query('INSERT INTO vacp_chat_agents(room_id,node_id) SELECT $1,unnest($2::uuid[]) ON CONFLICT DO NOTHING',[created.id,agents])
       return { id:created.id }
@@ -357,6 +408,7 @@ export class AgentTeamsController {
             WHEN t.status='queued' AND t.dispatch_until IS NOT NULL THEN 'offline' ELSE t.status END AS "agentStatus",
           COALESCE(t.result,t.runtime_error) AS "agentReply",
           CASE WHEN t.status='running' AND t.lease_until>=now() THEN t.live_text END AS "agentDraft",
+          t.team_process AS "agentProcess",
           COALESCE((SELECT jsonb_agg(jsonb_build_object('id',f.id,'name',f.name,'taskId',f.task_id,'bytes',COALESCE(f.cached_bytes,octet_length(f.content)),
             'expired',f.cached_bytes IS NOT NULL AND (c.expires_at IS NULL OR c.expires_at<=now()))
             ORDER BY f.position) FROM vacp_team_files f LEFT JOIN vacp_team_file_cache c ON c.file_id=f.id WHERE f.message_id=m.id),'[]'::jsonb) AS files,
@@ -368,7 +420,7 @@ export class AgentTeamsController {
               AND (child.lease_until IS NULL OR child.lease_until<now()) THEN 'expired'
               WHEN child.status='queued' AND (worker.last_seen IS NULL OR worker.last_seen<=now()-interval '20 seconds') THEN 'offline'
               ELSE child.status END,
-            'result',COALESCE(child.result,child.runtime_error),
+            'result',COALESCE(child.result,child.runtime_error),'process',child.team_process,
             'draft',CASE WHEN child.status='running' AND child.lease_until>=now() THEN child.live_text END) ORDER BY child.created_at)
             FROM vacp_mock_tasks child JOIN vacp_mock_nodes worker ON worker.id=child.node_id
             WHERE child.parent_task_id=t.id),'[]'::jsonb) AS "childTasks"

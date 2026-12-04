@@ -120,19 +120,22 @@ test('fixed members resume their own session, tasks share the room directory wit
       yield {type:'snapshot',records:[]}
       yield {type:'event',event:{type:'turn/start'}}
       yield {type:'event',event:{type:'user/message',data:{source:{kind:'user',rpcId:prompts.at(-1).requestId}}}}
-      yield {type:'event',event:{type:'message'}}
+      yield {type:'event',event:{type:'assistant/message',data:{text:'先检查',tools:true}}}
+      yield {type:'event',event:{type:'tool/call',data:{name:'read'}}}
+      yield {type:'event',event:{type:'assistant/message',data:{text:'完成'}}}
       yield {type:'event',event:{type:'turn/end',data:{reason:{kind:'completed'}}}}
     },
   }
-  const selections=[]
+  const selections=[],updates=[]
   const hostPermissions={setPreset:input=>{selections.push(input);return {currentValue:input.preset}}}
   function run(context,permissions=hostPermissions,settings) {
     return runTeamPrompt(controller,base,workspace,{id:randomUUID(),input:'检查',context},
-      new AbortController().signal,event=>event.event.type==='message'?{role:'assistant',text:'完成'}:undefined,
-      async()=>[],()=>{},undefined,permissions,undefined,settings)
+      new AbortController().signal,event=>event.event.type==='assistant/message'?{role:'assistant',...event.event.data}:undefined,
+      async()=>[],(text,process)=>updates.push({text,process}),undefined,permissions,undefined,settings)
   }
   const fixed={workspaceId:workspace,roomId,targetAgentId:randomUUID(),binding:'fixed',roles:[{id:randomUUID(),name:'后端'}]}
   assert.equal(await run(fixed),'完成')
+  assert.deepEqual(updates.at(-1),{text:'完成',process:[{kind:'progress',text:'先检查'},{kind:'tool',text:'read'}]})
   assert.equal(selections.at(-1).preset,'workspace-write')
   assert.equal(approval.overrideOf({id:selections.at(-1).sessionId}),'never')
   await run(fixed)

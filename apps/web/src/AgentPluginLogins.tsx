@@ -1,17 +1,19 @@
 import { usePageVisible } from './usePageVisible'
 import { useEffect, useState } from 'react'
 import {deviceLabel} from './components/device-label'
+import {AgentChatSettings,type AgentChatTarget} from './AgentChatSettings'
+import {AgentTagLabel,AgentTagManager,type AgentTag} from './AgentTags'
 import { Alert, Button, Empty, Popconfirm, Segmented, Select, Space, Spin, Table, Tag, Typography } from 'antd'
 
 type Plugin = 'dsh' | 'opencode'
 const names:Record<Plugin,string> = {dsh:'DeepSeek Harness',opencode:'OpenCode'}
 export const statuses:Record<string,string> = {active:'已登录',expired:'已过期',revoked:'已撤销'}
 export type PluginLogin = {
-  canManage:boolean; closeScope:'workspace'|'all'; online?:boolean; id:string; userId:string; email:string; plugin:Plugin; device:string; pluginVersion:string
+  canManage:boolean; canEditChat?:boolean; closeScope:'workspace'|'all'; online?:boolean; id:string; userId:string; email:string; plugin:Plugin; device:string; pluginVersion:string
   createdAt:string; lastSeen:string; expiresAt:string; status:string
-  instances?: {online?:boolean;canManage?:boolean;inventoryOnly?:boolean;id:string;hostName:string;serviceAlias?:string;pluginVersion:string;lastSeen:string}[]
+  instances?: {online?:boolean;canManage?:boolean;canEditChat?:boolean;inventoryOnly?:boolean;id:string;hostName:string;serviceAlias?:string;pluginVersion:string;lastSeen:string;tags?:AgentTag[]}[]
 }
-type DeviceRow = PluginLogin & { instanceId:string; hostName?:string; serviceAlias?:string; inventoryOnly?:boolean }
+type DeviceRow = PluginLogin & { instanceId:string; hostName?:string; serviceAlias?:string; inventoryOnly?:boolean; tags?:AgentTag[] }
 type Api = <T>(path:string,method?:string,body?:object)=>Promise<T>
 
 const date = (value:string) => new Date(value).toLocaleString('zh-CN')
@@ -20,10 +22,13 @@ export function loginDevices(sessions:PluginLogin[]):DeviceRow[] {
   return sessions.flatMap(row =>
     row.instances?.length
       ? row.instances.map(instance => ({ ...row, online:instance.online,instanceId:instance.id, hostName:instance.hostName, serviceAlias:instance.serviceAlias,
-        canManage:instance.canManage??row.canManage,inventoryOnly:instance.inventoryOnly,
-        pluginVersion:instance.pluginVersion, lastSeen:instance.lastSeen }))
+        canManage:instance.canManage??row.canManage,canEditChat:instance.canEditChat,inventoryOnly:instance.inventoryOnly,
+        pluginVersion:instance.pluginVersion, lastSeen:instance.lastSeen,tags:instance.tags }))
       : [{ ...row, instanceId:row.id }],
-  )
+  ).sort((left,right)=>left.email.localeCompare(right.email) ||
+    Number(Boolean(right.online))-Number(Boolean(left.online)) ||
+    Date.parse(right.createdAt)-Date.parse(left.createdAt) ||
+    left.id.localeCompare(right.id) || left.instanceId.localeCompare(right.instanceId))
 }
 
 export const closeDevicePath=(base:string,row:DeviceRow)=>base+'/'+row.id+'/instances/'+row.instanceId
@@ -34,15 +39,15 @@ export function closeDeviceDescription(row:DeviceRow) {
 
 export type AgentDeviceView = 'mine'|'space'
 
-export function AgentDeviceViewSwitch({value,onChange}:{
-  value:AgentDeviceView;onChange:(value:AgentDeviceView)=>void
+export function AgentDeviceViewSwitch({value,onChange,mineLabel='个人',size,ariaLabel='设备查看范围'}:{
+  value:AgentDeviceView;onChange:(value:AgentDeviceView)=>void;mineLabel?:string;size?:'small'|'middle';ariaLabel?:string
 }) {
-  return <Segmented<AgentDeviceView> aria-label="设备查看范围" value={value} onChange={onChange}
-    options={[{label:'个人',value:'mine'},{label:'空间',value:'space'}]}/>
+  return <Segmented<AgentDeviceView> aria-label={ariaLabel} value={value} onChange={onChange} size={size}
+    options={[{label:mineLabel,value:'mine'},{label:'空间',value:'space'}]}/>
 }
 
-export function AgentPluginLogins({workspaceId,userId,api}:{
-  workspaceId:string;userId:string;api:Api
+export function AgentPluginLogins({workspaceId,userId,api,canManageTags}:{
+  workspaceId:string;userId:string;api:Api;canManageTags?:boolean
 }) {
   const base='workspaces/'+workspaceId+'/agent-plugin-sessions'
   const [sessions,setSessions]=useState<PluginLogin[]>([])
@@ -50,6 +55,8 @@ export function AgentPluginLogins({workspaceId,userId,api}:{
   const [busy,setBusy]=useState(false)
   const [filter,setFilter]=useState<Plugin>()
   const [view,setView]=useState<AgentDeviceView>('space')
+  const [editing,setEditing]=useState<AgentChatTarget>()
+  const [managingTags,setManagingTags]=useState(false)
 
   async function refresh() { setSessions(await api<PluginLogin[]>(base+'?inventory=members')) }
   async function run(action:()=>Promise<void>) {
@@ -97,6 +104,14 @@ export function AgentPluginLogins({workspaceId,userId,api}:{
         <Button type="link" danger disabled={busy}>关闭记录</Button>
       </Popconfirm></Space>
   }
+  function actions(row:DeviceRow) {
+    return <Space wrap>
+      {row.canEditChat && <Button type="link" onClick={()=>setEditing({
+        id:row.id,instanceId:row.instanceId,label:deviceLabel(row,row.device),
+      })}>编辑</Button>}
+      {revoke(row)}
+    </Space>
+  }
 
   return <>
     <Space wrap style={{marginBottom:12}}>
@@ -104,6 +119,7 @@ export function AgentPluginLogins({workspaceId,userId,api}:{
       <Select<Plugin> allowClear value={filter} onChange={setFilter} placeholder="所有插件" aria-label="筛选插件"
         style={{minWidth:170}} options={[{value:'dsh',label:names.dsh},{value:'opencode',label:names.opencode}]} />
       <Button loading={busy} onClick={()=>void run(refresh)}>刷新</Button>
+      {canManageTags && <Button onClick={()=>setManagingTags(true)}>管理标签</Button>}
     </Space>
     {error && <Alert type="error" title={error} showIcon />}
     <Table<DeviceRow> className="agent-device-table" rowKey={row=>row.id+'/'+row.instanceId} size="small" loading={busy} dataSource={rows} scroll={{x:1160}}
@@ -115,9 +131,10 @@ export function AgentPluginLogins({workspaceId,userId,api}:{
         {title:'服务商 / 设备名',render:(_,row)=>deviceLabel(row,'未上报')},
         {title:'实例识别号',render:(_,row)=>instance(row)},
         {title:'状态',render:(_,row)=>status(row)},
+        {title:'标签',render:(_,row)=>row.tags?.length ? <Space wrap>{row.tags.map(tag=><AgentTagLabel key={tag.id} tag={tag}/>)}</Space> : '—'},
         {title:'登录时间',dataIndex:'createdAt',render:date},
         {title:'最近活跃',dataIndex:'lastSeen',render:date},
-        {title:'操作',render:(_,row)=>revoke(row)},
+        {title:'操作',render:(_,row)=>actions(row)},
       ]} />
     <div className="agent-device-mobile">
       <Spin spinning={busy}>
@@ -125,14 +142,17 @@ export function AgentPluginLogins({workspaceId,userId,api}:{
           <li key={row.id+'/'+row.instanceId}>
             <div className="agent-device-heading"><strong>{deviceLabel(row,row.device)}</strong>{status(row)}</div>
             <div className="agent-device-subtitle">{names[row.plugin]} · {row.device} · {row.pluginVersion}</div>
+            {Boolean(row.tags?.length) && <Space wrap>{row.tags?.map(tag=><AgentTagLabel key={tag.id} tag={tag}/>)}</Space>}
             <dl>
               <dt>账号</dt><dd>{row.email}</dd>
               <dt>实例识别号</dt><dd>{instance(row)}</dd>
               <dt>最近活跃</dt><dd>{date(row.lastSeen)}</dd>
             </dl>
-            {revoke(row)}
+            {actions(row)}
           </li>)}</ul> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={busy ? '正在加载设备' : empty} />}
       </Spin>
     </div>
+    {editing && <AgentChatSettings workspaceId={workspaceId} target={editing} api={api} onClose={()=>setEditing(undefined)}/>}
+    {managingTags && <AgentTagManager base={base} api={api} onClose={()=>setManagingTags(false)} onChange={()=>void run(refresh)}/>}
   </>
 }

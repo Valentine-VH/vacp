@@ -170,9 +170,9 @@ async function mountDesktop(ctx,runtime) {
       return run(async()=>{
         try {
           const launcher=await desktopLauncher(profile)
-          if (!launcher && enabled!==undefined) return send(res,409,{message:'当前宿主没有可用的 Windows 桌面启动入口。'})
+          if (!launcher && enabled!==undefined) return send(res,409,{message:'仅支持有可用启动入口的 Windows、macOS DSH 桌面版。'})
           return send(res,200,await desktopStartup(launcher,enabled))
-        } catch { return send(res,500,{message:'无法访问当前用户的启动快捷方式，请检查 Windows 启动目录的权限或同名快捷方式。'}) }
+        } catch { return send(res,500,{message:'无法更新开机自启，请检查当前用户的启动项权限及同名配置。'}) }
       })
     },
   }))
@@ -605,6 +605,36 @@ async function mountDesktop(ctx,runtime) {
           await restoreResources(account)
           return send(res,200,{groups:entries,binding})
         } catch { return send(res,502,{message:'无法更新本地资源，请检查 VACP 连接'}) }
+      })
+    },
+  }))
+
+  ctx.effect(() => ctx.webServer.register({
+    kind:'exact',path:path+'/agent-tags',auth:'required',
+    async handler(req,res,peer) {
+      if (!isDshOwner(ctx.connection,req,peer)) return send(res,403,{message:'需要 DSH 所有者权限。'})
+      if (!['GET','PUT'].includes(req.method)) return send(res,405,{message:'请求方式无效。'})
+      const workspace=new URL(req.url,'http://localhost').searchParams.get('workspace')
+      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(workspace??'')) {
+        return send(res,400,{message:'请选择有效的工作空间。'})
+      }
+      let body
+      if (req.method==='PUT') {
+        if (req.headers['x-vacp-account-action']!=='1') return send(res,403,{message:'请求来源无效。'})
+        try {body=await readJson(req,2048);if (!Array.isArray(body?.tagIds)) throw Error()}
+        catch {return send(res,400,{message:'标签选择无效。'})}
+      }
+      return run(async()=>{
+        try {
+          const account=await readAccount()
+          if (!account) return send(res,401,{message:'请先登录 VACP。'})
+          const client=createVacpClient(account.address)
+          return send(res,200,await client.instanceTags(account.token,workspace,instance.instanceId,body))
+        } catch(error) {
+          if ([400,401,403].includes(error?.status)) return send(res,error.status,{message:error.message})
+          if (error?.status===404) return send(res,404,{message:'此 VACP 服务尚未提供 Agent 标签。'})
+          return send(res,502,{message:'无法读取或保存 Agent 标签，请检查 VACP 连接。'})
+        }
       })
     },
   }))

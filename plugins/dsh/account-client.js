@@ -33,6 +33,9 @@ export function createVacpClient(serverAddress) {
       send('/account/login', { method: 'POST', body: { ...(code ? {code,verifier} : {email,password}), device, version, plugin: 'dsh' } }),
     listWorkspaces: accountToken => send('/account/workspaces', { token: accountToken }),
     reportInstance: (accountToken, body) => send('/account/instance', { method: 'PUT', token: accountToken, body }),
+    instanceTags: (token, workspace, instance, body) => send(
+      '/account/workspaces/'+encodeURIComponent(workspace)+'/instances/'+encodeURIComponent(instance)+'/tags',
+      {method:body===undefined?'GET':'PUT',token,body}),
     addWorkspaceModel: (accountToken, workspaceId, body) => send(
       '/account/workspaces/' + encodeURIComponent(workspaceId) + '/model-gateway/routes',
       { method: 'POST', token: accountToken, body }),

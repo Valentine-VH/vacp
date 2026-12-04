@@ -1,6 +1,7 @@
 import { LaptopOutlined, UserOutlined } from '@ant-design/icons'
 import { Select, type SelectProps } from 'antd'
 import { deviceLabel } from './device-label'
+import {AgentTagLabel,type AgentTag} from '../AgentTags'
 import './identity-select.css'
 
 export type IdentityOption = {
@@ -13,12 +14,13 @@ export type IdentityOption = {
   device?:string
   online?:boolean
   disabled?:boolean
+  tags?:AgentTag[]
 }
 
 type AgentIdentity = {
   id:string; name:string; hostName?:string|null; serviceAlias?:string|null
   instanceId?:string|null; email?:string|null; memberName?:string|null
-  client:string; online?:boolean
+  client:string; online?:boolean; tags?:AgentTag[]
 }
 
 export function agentOption(agent:AgentIdentity):IdentityOption {
@@ -26,7 +28,7 @@ export function agentOption(agent:AgentIdentity):IdentityOption {
   const name = agent.memberName || device
   const instance = agent.instanceId || undefined
   return {
-    value:agent.id,kind:'agent',name,instance,online:agent.online,
+    value:agent.id,kind:'agent',name,instance,online:agent.online,tags:agent.tags,
     label:[name,instance?.slice(0,8)].filter(Boolean).join(' · '),
     device:device!==name ? device : undefined,
     detail:[agent.email,agent.client].filter(Boolean).join(' · '),
@@ -46,13 +48,15 @@ export function IdentityOptionRow({option,prefix,suffix}:{option:IdentityOption;
         {status && <span className="identity-option-status" data-online={online}>{status}</span>}
         {suffix && <span className="identity-option-detail">{suffix}</span>}
       </span>
+      {!!option.tags?.length && <span className="identity-option-meta">{option.tags.map(tag=><AgentTagLabel key={tag.id} tag={tag}/>)}</span>}
     </span>
   </span>
 }
 
-export function IdentitySelect<Value=string>(props:SelectProps<Value,IdentityOption>) {
+export function IdentitySelect<Value=string>({searchable=true,...props}:SelectProps<Value,IdentityOption> & {searchable?:boolean}) {
   return <Select<Value,IdentityOption> classNames={{popup:{root:'identity-select-popup'}}} {...props}
-    showSearch={{filterOption:(query,option)=>[option?.name,option?.label,option?.detail,option?.device,option?.instance]
+    autoComplete="off"
+    showSearch={searchable && {filterOption:(query,option)=>[option?.name,option?.label,option?.detail,option?.device,option?.instance,...(option?.tags??[]).map(tag=>tag.name)]
       .some(text=>text?.toLowerCase().includes(query.trim().toLowerCase()))}}
     optionRender={({data})=><IdentityOptionRow option={data}/>}/>
 }

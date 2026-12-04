@@ -11,11 +11,12 @@ import { useWorkbench } from '../../mobile/transport'
 import { MessageMarkdown, MessageSources } from './MessageMarkdown'
 import { TeamDeliverables, type TeamDelivery } from './TeamDeliverables'
 import { useMessageSpeech } from './useMessageSpeech'
+import { InlineImage } from './InlineImage'
 import './chat.css'
 import './messages.css'
 
 export type ChatFeedback = NonNullable<ActionsFeedbackProps['value']>
-type ChatFile = NonNullable<FileCardListProps['items']>[number] & {downloadUrl?:string}
+type ChatFile = NonNullable<FileCardListProps['items']>[number] & {downloadUrl?:string; previewPath?:string}
 
 export type ChatMessage = {
   id: string | number
@@ -28,6 +29,8 @@ export type ChatMessage = {
   quote?: ReactNode
   avatar?: ReactNode
   summary?: ReactNode
+  summaryLabel?: string
+  progress?: ReactNode
   steps?: ThoughtChainProps['items']
   sources?: SourcesProps['items']
   files?: ChatFile[]
@@ -59,7 +62,7 @@ function accessibleAction(action: NonNullable<ActionsProps['items']>[number]) {
 function TranscriptFiles({files}:{files:ChatFile[]}) {
   const {transport}=useWorkbench()
   const [error,setError]=useState('')
-  const items:FileCardListProps['items'] = files.map(({downloadUrl,...file})=>({
+  const items:FileCardListProps['items'] = files.filter(file=>!file.previewPath || file.downloadUrl).map(({downloadUrl,previewPath:_,...file})=>({
     ...file,
     description:downloadUrl?.startsWith('/api/v1/') ? ({size})=><Flex align="center" gap={8}>
       <span>{size}</span>{transport.download ? <Button type="link" size="small" onClick={async()=>{
@@ -68,7 +71,11 @@ function TranscriptFiles({files}:{files:ChatFile[]}) {
       }}>下载</Button> : <a href={downloadUrl} download={file.name}>下载</a>}
     </Flex> : file.description,
   }))
-  return <><FileCard.List items={items} size={files.some(file=>file.downloadUrl)?'default':'small'} overflow="wrap" />{error&&<span role="alert">{error}</span>}</>
+  return <>
+    {files.filter(file=>file.previewPath).map(file=><InlineImage key={file.key} name={String(file.name??'图片')} path={file.previewPath}/>)}
+    {Boolean(items.length) && <FileCard.List items={items} size={files.some(file=>file.downloadUrl)?'default':'small'} overflow="wrap" />}
+    {error&&<span role="alert">{error}</span>}
+  </>
 }
 
 const MessageContent = memo(function MessageContent({ message }: { message: ChatMessage }) {
@@ -79,10 +86,11 @@ const MessageContent = memo(function MessageContent({ message }: { message: Chat
   return <Flex vertical gap={8}>
     {message.quote}
     {assistant && message.summary && <Think expanded={summaryExpanded} onExpand={setSummaryExpanded}
-      title={<button type="button" className="vacp-chat-disclosure" aria-expanded={summaryExpanded}>运行摘要</button>}>
+      title={<button type="button" className="vacp-chat-disclosure" aria-expanded={summaryExpanded}>{message.summaryLabel??'运行摘要'}</button>}>
       {message.summary}
     </Think>}
     {assistant && Boolean(message.steps?.length) && <ThoughtChain items={message.steps} />}
+    {assistant && message.progress}
     {message.delivery ? <TeamDeliverables delivery={message.delivery}>{body}</TeamDeliverables> :
       assistant ? body : message.text && <div className="vacp-chat-plain">{message.text}</div>}
     {message.files?.length ? <TranscriptFiles files={message.files} /> : null}
@@ -128,7 +136,7 @@ export function ChatTranscript({ mobileStats, petState, messages, assistantName 
       content: <MessageContent message={message} />,
       status: message.status === 'streaming' ? 'updating' : message.status === 'aborted' ? 'abort' : message.status ?? 'success',
       streaming: live,
-      loading: waiting && !message.summary && !message.steps?.length && !message.files?.length && !message.sources?.length,
+      loading: waiting && !message.progress && !message.summary && !message.steps?.length && !message.files?.length && !message.sources?.length,
       loadingRender: () => <div className="vacp-message-pending" role="status"><span>{author}</span><LoadingOutlined /> 正在处理</div>,
       placement: assistant || message.own===false ? 'start' : 'end',
       shape: assistant ? 'default' : 'corner',
