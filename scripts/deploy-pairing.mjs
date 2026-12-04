@@ -32,7 +32,7 @@ async function deploy() {
   const release=await publishPlugin(folder,origin,pin)
   const pairingPath=join(state,'android-pairing.json')
   await writeAtomicJson(pairingPath,{v:2,name,origin,fingerprint:mobilePin})
-  console.log(origin+'\nDSH SHA-256: '+pin+'\n'+join(folder,release.filename)+'\nPackage SHA-256: '+release.sha256+'\nAndroid pairing: '+pairingPath)
+  console.log(origin+'\nDSH '+release.version+' · 构建 '+release.build+'\nDSH SHA-256: '+pin+'\n'+join(folder,release.filename)+'\nPackage SHA-256: '+release.sha256+'\nAndroid pairing: '+pairingPath)
 }
 
 try { await deploy() } catch (error) {

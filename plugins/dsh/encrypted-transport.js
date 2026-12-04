@@ -3,6 +3,7 @@ import { createServer } from 'node:net'
 import { Duplex } from 'node:stream'
 import { connect } from 'node:tls'
 import { setTimeout as delay } from 'node:timers/promises'
+import { Agent, ProxyAgent, WebSocket as RoutedWebSocket } from 'undici'
 import manifest from './package.json' with { type: 'json' }
 
 export const presetVacpAddress = manifest.vacpDeployment?.origin ?? ''
@@ -15,19 +16,43 @@ export function restoreSavedGrant(account) {
   return account
 }
 
-export function transportConfig(address, fingerprint='') {
+export function transportConfig(address, fingerprint='', routeMode='auto') {
   const url=new URL(address)
   if (!/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(address) || url.port==='0') throw new Error('Invalid VACP address')
   const suppliedPin = fingerprint.trim() || (url.origin === presetVacpAddress ? manifest.vacpDeployment.fingerprint : '')
   const pin = suppliedPin.replace(/[:\s]/g, '').toLowerCase()
   if (!/^[a-f0-9]{64}$/.test(pin)) throw new Error('A verified SHA-256 certificate fingerprint is required')
-  return {address:url.origin,fingerprint:pin}
+  if (!['auto','proxy'].includes(routeMode)) throw new Error('Invalid VACP route mode')
+  return {address:url.origin,fingerprint:pin,routeMode}
 }
 
-export async function discoverRotatedPin(address, fingerprint) {
-  const response = await fetch(new URL('/api/v1/pairing/dsh/rotation/'+fingerprint,address), {
-    redirect:'error', signal:AbortSignal.timeout(3500),
-  })
+function configuredProxy(address) {
+  const env = process.env
+  const http = env.http_proxy || env.HTTP_PROXY
+  const all = env.all_proxy || env.ALL_PROXY
+  const proxy = address.startsWith('https:') ? env.https_proxy || env.HTTPS_PROXY || all || http : http || all
+  if (!proxy || !/^https?:\/\//i.test(proxy)) throw new Error('仅代理模式需要配置可用的 HTTP 或 HTTPS 代理。')
+  return new ProxyAgent({uri:proxy,allowH2:false})
+}
+
+export async function discoverRotatedPin(address, fingerprint, routeMode='auto') {
+  const url = new URL('/api/v1/pairing/dsh/rotation/'+fingerprint,address)
+  let dispatcher
+  try {
+    if (routeMode==='proxy') dispatcher=configuredProxy(address)
+    const get=()=>fetch(url,{dispatcher,redirect:'error',signal:AbortSignal.timeout(3500)})
+    let response
+    try { response=await get() }
+    catch(error) {
+      if (routeMode==='proxy') throw error
+      dispatcher=new Agent({allowH2:false})
+      response=await get()
+    }
+    return await verifyRotation(response,address,fingerprint)
+  } finally { await dispatcher?.destroy() }
+}
+
+async function verifyRotation(response,address,fingerprint) {
   if (!response.ok || !response.body) return
   const reader=response.body.getReader()
   const chunks=[]
@@ -61,8 +86,7 @@ export async function discoverRotatedPin(address, fingerprint) {
   return pin
 }
 
-function tlsCarrier(url) {
-  const ws=new WebSocket(url)
+function tlsCarrier(ws) {
   const transport=new Duplex({
     read() {},
     write(chunk,_,done) {
@@ -87,48 +111,113 @@ function tlsCarrier(url) {
   })
   ws.addEventListener('close',()=>transport.destroy())
   ws.addEventListener('error',()=>transport.destroy(new Error('Unable to connect to VACP secure endpoint')))
-  return {ws,transport}
+  return transport
 }
 
-export async function startEncryptedTransport({address,fingerprint}) {
+const handshakeMessages = {
+  pin:'VACP 服务端证书指纹不匹配，请核对该服务的配对配置。',
+  validity:'VACP 服务端证书尚未生效或已过期，请检查证书和系统时间。',
+  proxy:'仅代理连接失败，请检查 DSH 的代理配置及其 WebSocket 支持。',
+  network:'无法建立 VACP 加密连接，请检查服务地址和网络。',
+}
+
+function handshakeError(reason) {
+  return Object.assign(new Error(handshakeMessages[reason]),{reason})
+}
+
+function openPinnedChannel(ws,fingerprint,signal,timeout) {
+  const carrier=tlsCarrier(ws)
+  return new Promise((resolve,reject)=>{
+    let secure
+    const fail=(error)=>{
+      cleanup()
+      carrier.destroy()
+      secure?.destroy()
+      reject(error)
+    }
+    const disconnected=()=>fail(handshakeError('network'))
+    const timer=setTimeout(disconnected,timeout)
+    function cleanup() {
+      clearTimeout(timer)
+      signal.removeEventListener('abort',disconnected)
+      carrier.off('close',disconnected)
+      secure?.off('close',disconnected)
+    }
+    // A stream may report an error while a failed attempt is being torn down.
+    carrier.on('error',()=>carrier.destroy())
+    carrier.once('close',disconnected)
+    signal.addEventListener('abort',disconnected,{once:true})
+    if (signal.aborted) return disconnected()
+    ws.addEventListener('open',()=>{
+      if (carrier.destroyed) return
+      secure=connect({socket:carrier,minVersion:'TLSv1.3',rejectUnauthorized:false})
+      secure.on('error',()=>secure.destroy())
+      secure.once('close',disconnected)
+      secure.once('secureConnect',()=>{
+        const peer=secure.getPeerCertificate().raw
+        if (!peer || createHash('sha256').update(peer).digest('hex')!==fingerprint) return fail(handshakeError('pin'))
+        const cert=new X509Certificate(peer)
+        if (Date.now()<Date.parse(cert.validFrom) || Date.now()>Date.parse(cert.validTo)) return fail(handshakeError('validity'))
+        cleanup()
+        carrier.once('close',()=>secure.destroy())
+        secure.once('close',()=>carrier.destroy())
+        resolve(secure)
+      })
+    },{once:true})
+  })
+}
+
+export async function startEncryptedTransport({address,fingerprint,routeMode='auto'}) {
+  if (!['auto','proxy'].includes(routeMode)) throw new Error('Invalid VACP route mode')
   const outer=new URL('/api/v1/dsh-connector/secure',address)
   outer.protocol=outer.protocol==='https:'?'wss:':'ws:'
   const sockets=new Set()
-  const listener=createServer({pauseOnConnect:true},local=>{
+  let preferred='host',direct,proxy
+  async function connectRoute(signal) {
+    const routes=routeMode==='proxy' ? ['proxy'] : preferred==='host' ? ['host','direct'] : ['direct','host']
+    for (const route of routes) {
+      signal.throwIfAborted()
+      try {
+        let ws
+        if (route==='host') ws=new WebSocket(outer)
+        else {
+          const dispatcher=route==='direct'
+            ? (direct??=new Agent({allowH2:false})) : (proxy??=configuredProxy(address))
+          ws=new RoutedWebSocket(outer,{dispatcher})
+        }
+        const secure=await openPinnedChannel(ws,fingerprint,signal,route==='host' && routes.length>1 ? 4500 : 6500)
+        preferred=route
+        return secure
+      } catch(error) {
+        if (error.reason==='pin' || error.reason==='validity') throw error
+        if (route===routes.at(-1)) throw handshakeError(routeMode==='proxy'?'proxy':'network')
+      }
+    }
+  }
+  const listener=createServer({pauseOnConnect:true},async local=>{
     if (sockets.size>=32) { local.destroy(); return }
     sockets.add(local)
-    const {ws,transport}=tlsCarrier(outer)
-    const deadline=setTimeout(()=>local.destroy(),9000)
+    const controller=new AbortController()
+    let secure
     local.once('close',()=>{
-      clearTimeout(deadline)
       sockets.delete(local)
-      transport.destroy()
+      controller.abort()
+      secure?.destroy()
     })
-    local.on('error',()=>transport.destroy())
-    transport.on('error',()=>local.destroy())
-    transport.once('close',()=>local.destroy())
-    ws.addEventListener('open',()=>{
-      if (local.destroyed) return
-      // A self-signed certificate is allowed only after checking the pinned fingerprint.
-      // No HTTP/WebSocket payload enters TLS before that check.
-      const secure=connect({socket:transport,minVersion:'TLSv1.3',rejectUnauthorized:false})
-      secure.on('error',()=>local.destroy())
+    local.on('error',()=>local.destroy())
+    try {
+      secure=await connectRoute(controller.signal)
+      if (local.destroyed) { secure.destroy(); return }
       secure.once('close',()=>local.destroy())
-      secure.once('secureConnect',()=>{
-        const peer=secure.getPeerCertificate().raw
-        if (!peer || createHash('sha256').update(peer).digest('hex')!==fingerprint) {
-          secure.destroy()
-          return
-        }
-        const cert=new X509Certificate(peer)
-        if (Date.now()<Date.parse(cert.validFrom) || Date.now()>Date.parse(cert.validTo)) {
-          secure.destroy()
-          return
-        }
-        clearTimeout(deadline)
-        local.pipe(secure).pipe(local)
-      })
-    },{once:true})
+      // Select and authenticate the route before forwarding even the first request byte.
+      local.pipe(secure).pipe(local)
+    } catch(error) {
+      if (local.destroyed) return
+      const reason=Object.hasOwn(handshakeMessages,error.reason)?error.reason:'network'
+      const body=JSON.stringify({code:'vacp_handshake',message:handshakeMessages[reason]})
+      local.resume()
+      local.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: '+Buffer.byteLength(body)+'\r\n\r\n'+body)
+    }
   })
   await new Promise((resolve,reject)=>{
     listener.once('error',reject)
@@ -141,5 +230,7 @@ export async function startEncryptedTransport({address,fingerprint}) {
   return {address:'http://127.0.0.1:'+listener.address().port,close(){
     for (const socket of sockets) socket.destroy()
     listener.close()
+    void direct?.destroy()
+    void proxy?.destroy()
   }}
 }

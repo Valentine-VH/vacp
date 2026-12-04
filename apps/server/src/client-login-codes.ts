@@ -1,7 +1,8 @@
 import { BadRequestException, Body, Controller, Header, Post, Req, UnauthorizedException } from '@nestjs/common'
 import { createHash, randomBytes } from 'node:crypto'
 import type { PoolClient } from 'pg'
-import { pool } from './database.js'
+import { pool, inTransaction } from './database.js'
+import { requireClientSlot } from './client-limits.js'
 import { authenticateCredentials, browserSessionHash, field } from './identity.js'
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
@@ -37,27 +38,25 @@ export class ClientLoginCodesController {
 
 // Consume the code and create the client's normal session in one transaction.
 export async function withClientLogin<T>(client: string, body: unknown, issue: (db: Queryable, user: User) => Promise<T>) {
+  async function admit(db: Queryable, user: User) {
+    if (client === 'dsh' || client === 'android') await requireClientSlot(db,user.id,client)
+    return issue(db,user)
+  }
   if (!body || typeof body !== 'object' || !Object.hasOwn(body, 'code')) {
-    return issue(pool, await authenticateCredentials(body))
+    const user=await authenticateCredentials(body)
+    return inTransaction(db=>admit(db,user))
   }
   const code = field(body, 'code', 20, 30).replace(/[\s-]/g, '').toUpperCase()
   const verifier = field(body, 'verifier', 43, 43)
   if (!/^[0-9A-F]{20}$/.test(code) || !/^[\w-]{43}$/.test(verifier)) throw invalidCode()
-  const db = await pool.connect()
-  try {
-    await db.query('BEGIN')
+  return inTransaction(async db=>{
     const {rows: [user]} = await db.query<User>(`
       DELETE FROM vacp_client_login_codes c USING vacp_sessions s, vacp_users u
       WHERE c.code_hash=$1 AND c.client=$2 AND c.challenge=$3 AND c.expires_at>now()
         AND s.token=c.browser_session AND s.expires_at>now() AND u.id=s.user_id
-      RETURNING u.id,u.email,u.platform_role AS "platformRole"
+      RETURNING u.id,u.email,u.nickname,u.platform_role AS "platformRole"
     `, [hash(code), client, hash(verifier)])
     if (!user) throw invalidCode()
-    const result = await issue(db, user)
-    await db.query('COMMIT')
-    return result
-  } catch (error) {
-    await db.query('ROLLBACK')
-    throw error
-  } finally { db.release() }
+    return admit(db,user)
+  })
 }

@@ -11,7 +11,7 @@ async function workspace(req: Request, id: string, write = false) {
   const user = await actor(req)
   if (!uuid.test(id)) throw new NotFoundException()
   const { rows: [member] } = await pool.query<{ role: string }>(
-    'SELECT role FROM vacp_members WHERE workspace_id=$1 AND user_id=$2', [id,user.id],
+    'SELECT role FROM vacp_effective_members WHERE workspace_id=$1 AND user_id=$2', [id,user.id],
   )
   if (!member) throw new NotFoundException()
   if (write && !['owner','admin'].includes(member.role)) throw new ForbiddenException()
@@ -29,7 +29,7 @@ async function nodeIdentity(req: Request, db: Pick<PoolClient,'query'> = pool) {
 
 const teamAccess = `(NOT t.is_chat OR EXISTS (
   SELECT 1 FROM vacp_chat_messages cm JOIN vacp_chat_rooms r ON r.id=cm.room_id
-  JOIN vacp_members m ON m.workspace_id=r.workspace_id AND m.user_id=cm.sender_id
+  JOIN vacp_effective_members m ON m.workspace_id=r.workspace_id AND m.user_id=cm.sender_id
   JOIN vacp_chat_people p ON p.room_id=r.id AND p.user_id=cm.sender_id
   JOIN vacp_chat_agents a ON a.room_id=r.id AND a.node_id=t.node_id
   WHERE cm.task_id=COALESCE(t.parent_task_id,t.id) AND m.role<>'viewer'
@@ -152,12 +152,15 @@ export class MockTaskController {
       const {workspaceId,roomId,messageId,requestedByUserId}=parent.context
       const {rows:[child]}=await db.query(`
         INSERT INTO vacp_mock_tasks(id,node_id,input,is_chat,team_context,dispatch_until,parent_task_id,delegation_key)
-        SELECT $1,n.id,$4,true,$5,clock_timestamp()+interval '10 minutes',$6,$7
-        FROM vacp_chat_agents a JOIN vacp_mock_nodes n ON n.id=a.node_id
+        SELECT $1,n.id,$4,true,$5::jsonb || CASE WHEN a.config_version>0 THEN jsonb_build_object(
+          'memberName',COALESCE(a.display_name,n.name),'memberVersion',a.config_version,'binding','fixed','duty',a.duty,
+          'instructions',a.instructions,'roles',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',role.id,'name',role.name) ORDER BY role.name)
+            FROM vacp_team_roles role WHERE role.room_id=a.room_id AND role.id=ANY(a.role_ids)),'[]'::jsonb)) ELSE '{}'::jsonb END,
+          clock_timestamp()+interval '10 minutes',$6,$7
+        FROM vacp_chat_agents a JOIN vacp_available_team_nodes n ON n.id=a.node_id
         JOIN vacp_chat_rooms r ON r.id=a.room_id AND r.workspace_id=n.workspace_id
-        WHERE a.room_id=$2 AND n.id=$3 AND (n.dsh_account_id IS NULL OR EXISTS (
-          SELECT 1 FROM vacp_plugin_accounts account WHERE account.id=n.dsh_account_id AND account.user_id=$8
-        )) RETURNING id
+        WHERE a.room_id=$2 AND n.id=$3 AND (n.dsh_account_id IS NULL OR n.owner_id=$8 OR (r.kind='group' AND n.dsh_team_shared))
+        RETURNING id
       `,[randomUUID(),roomId,target,input,{
         workspaceId,roomId,messageId,requestedByUserId,parentTaskId:id,delegatedByAgentId:nodeId,targetAgentId:target.toLowerCase(),
         sender:{kind:'agent',id:nodeId,displayName:parent.name},canDelegate:false,

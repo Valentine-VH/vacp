@@ -3,10 +3,6 @@
   max-width: 360px;
 }
 
-.dsh-conversation-status {
-  padding-inline: 2px;
-}
-
 .dsh-model-menu-trigger {
   max-width: min(290px, 75vw);
 }
@@ -240,7 +236,6 @@
     height: max(340px, calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 18px));
   }
   .dsh-model-menu-trigger { max-width: min(180px, 48vw); }
-  .dsh-conversation-status .ant-tag { margin-inline-end: 0; }
 }
 
 .dsh-user-question { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--ant-color-border, #ccd2dc); border-radius: 12px; max-height: 45dvh; overflow: auto; overflow-wrap: anywhere; }

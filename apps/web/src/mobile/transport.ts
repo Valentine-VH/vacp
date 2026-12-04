@@ -10,7 +10,7 @@ export function chatRequestId() {
 }
 
 export type Api = <T>(path: string, method?: string, body?: object) => Promise<T>
-export type User = { id: string; email: string; platformRole: string }
+export type User = { id: string; email: string; nickname?:string|null; platformRole: string }
 export type Subscribe = (path: string, data: (text: string) => void, disconnected: () => void) => () => void
 export type WorkbenchTransport = {
   api: Api
@@ -61,7 +61,8 @@ export function saveDraft(drafts: Drafts | undefined, key: string, change: Parti
 
 export type ServerLink = {name:string;origin:string;security:string;state:string;verifiedAt?:number}
 export const ServerLinkContext=createContext<ServerLink|undefined>(undefined)
-export const WorkbenchContext = createContext<{transport: WorkbenchTransport; compact: boolean; drafts?: Drafts; navigation?: Map<string,string>}>(
+export const WorkbenchContext = createContext<{transport: WorkbenchTransport; compact: boolean; drafts?: Drafts; navigation?: Map<string,string>;
+  chatStream?: import('./chat-completion-stream').ChatCompletionStream}>(
   { transport: webTransport, compact: false })
 export const useWorkbench = () => useContext(WorkbenchContext)
 
@@ -85,7 +86,7 @@ export function useThreadBack(open:boolean, key:string, back:()=>void) {
 }
 
 // Each subscription starts with an authoritative snapshot. Resuming a stream never sends a prompt.
-export function watch(transport: WorkbenchTransport, path: string, data: (text: string) => void, lost: (attempt:number)=>void = () => {}) {
+export function watch(transport: WorkbenchTransport, path: string, data: (text: string) => void, lost: (attempt:number)=>void = () => {}, keepInBackground = false) {
   let stopped = false
   let epoch = 0
   let failures = 0
@@ -95,7 +96,7 @@ export function watch(transport: WorkbenchTransport, path: string, data: (text: 
     clearTimeout(timer)
     const current = ++epoch
     close()
-    if (stopped || document.visibilityState === 'hidden' || navigator.onLine===false) return
+    if (stopped || (!keepInBackground && document.visibilityState === 'hidden') || navigator.onLine===false) return
     close = transport.subscribe(path, text => {
       if (stopped || current!==epoch) return
       failures=0
@@ -112,7 +113,7 @@ export function watch(transport: WorkbenchTransport, path: string, data: (text: 
   const resume = () => { if(failures>3)return; lost(0); connect() }
   const restart = () => { failures=0;resume() }
   connect()
-  document.addEventListener('visibilitychange', resume)
+  if (!keepInBackground) document.addEventListener('visibilitychange', resume)
   window.addEventListener('vacp-reconnected',restart)
   window.addEventListener('online', resume)
   window.addEventListener('offline', resume)

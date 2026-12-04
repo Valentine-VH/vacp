@@ -52,6 +52,8 @@ importers:
         specifier: ^7
         version: 7.3.8(@types/node@24.19.2)(terser@5.51.2)(tsx@4.23.15)
 
+  apps/plugin/vacp-workspace-plus: {}
+
   apps/server:
     dependencies:
       '@nestjs/common':
@@ -76,7 +78,7 @@ importers:
         specifier: ^7
         version: 7.8.2
       undici:
-        specifier: ^7.30.2
+        specifier: 7.30.2
         version: 7.30.2
       ws:
         specifier: ^8.23.0
@@ -168,7 +170,11 @@ importers:
         specifier: ^7
         version: 7.3.8(@types/node@24.19.2)(terser@5.51.2)(tsx@4.23.15)
 
-  plugins/dsh: {}
+  plugins/dsh:
+    dependencies:
+      undici:
+        specifier: 7.30.2
+        version: 7.30.2
 
   plugins/opencode: {}
 

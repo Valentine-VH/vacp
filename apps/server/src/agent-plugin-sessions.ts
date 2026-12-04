@@ -1,8 +1,10 @@
-import { Body, Controller, Delete, ForbiddenException, Get, Header, HttpCode, NotFoundException, Param, Post, Put, Req, UnauthorizedException, BadRequestException } from '@nestjs/common'
+import { Body, Controller, Delete, ForbiddenException, Get, Header, HttpCode, NotFoundException, Param, Post, Put, Query, Req, UnauthorizedException, BadRequestException } from '@nestjs/common'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import {agentOnline,closeConnections} from './agent-presence.js'
 import { field, uuid } from './identity.js'
+import { lockClientSlots, requireClientSlot } from './client-limits.js'
 import { withClientLogin } from './client-login-codes.js'
-import { pool } from './database.js'
+import { pool, inTransaction } from './database.js'
 import { requireWorkspaceAccess, type WorkspaceRequest } from './workspace-access.js'
 
 const digest = (value:string) => createHash('sha256').update(value).digest('hex')
@@ -13,18 +15,20 @@ const codePattern = /^vacp_pair_[\w-]{43}$/
 export class AgentPluginSessionsController {
   @Get()
   @Header('Cache-Control','no-store')
-  async list(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string) {
+  async list(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Query('inventory') inventory?:string) {
     const user = await requireWorkspaceAccess(req,workspace)
     const {rows} = await pool.query(`
       WITH viewer AS (
-        SELECT role FROM vacp_members WHERE workspace_id=$1 AND user_id=$2
+        SELECT CASE WHEN $3 OR vacp_can_manage_workspace($1,$2) THEN 'admin' ELSE (
+          SELECT role FROM vacp_members WHERE workspace_id=$1 AND user_id=$2
+        ) END AS role
       ), devices AS (
         SELECT a.id,a.user_id,u.email,a.plugin,a.device,a.plugin_version,a.created_at,
-          GREATEST(a.last_seen,latest.last_seen) AS last_seen,a.expires_at,
+          GREATEST(a.last_seen,latest.last_seen) AS last_seen,a.expires_at,true AS account,latest.last_seen IS NOT NULL AS used,
           CASE WHEN blocked.account_id IS NOT NULL OR latest.revoked_at IS NOT NULL THEN 'revoked'
             WHEN a.expires_at<=now() THEN 'expired' ELSE 'active' END AS status
-        FROM viewer CROSS JOIN vacp_members m
-        JOIN vacp_plugin_accounts a ON a.user_id=m.user_id
+        FROM vacp_plugin_accounts a
+        LEFT JOIN vacp_members m ON m.user_id=a.user_id AND m.workspace_id=$1
         JOIN vacp_users u ON u.id=a.user_id
         LEFT JOIN vacp_plugin_workspace_revocations blocked ON blocked.workspace_id=$1 AND blocked.account_id=a.id
         LEFT JOIN LATERAL (
@@ -32,30 +36,107 @@ export class AgentPluginSessionsController {
           WHERE s.account_id=a.id AND s.workspace_id=$1
           ORDER BY s.created_at DESC,s.id DESC LIMIT 1
         ) latest ON true
-        WHERE m.workspace_id=$1 AND m.role<>'viewer' AND (m.user_id=$2 OR viewer.role IN ('owner','admin'))
+        WHERE a.closed_at IS NULL AND (m.role<>'viewer' OR ($3 AND $4 AND a.plugin='dsh'))
         UNION ALL
-        SELECT s.id,s.user_id,u.email,s.plugin,s.device,s.plugin_version,s.created_at,s.last_seen,s.expires_at,
+        SELECT s.id,s.user_id,u.email,s.plugin,s.device,s.plugin_version,s.created_at,s.last_seen,s.expires_at,false,true,
           CASE WHEN s.revoked_at IS NOT NULL OR m.user_id IS NULL THEN 'revoked'
             WHEN s.expires_at<=now() THEN 'expired' ELSE 'active' END
-        FROM viewer CROSS JOIN vacp_plugin_sessions s
+        FROM vacp_plugin_sessions s
         JOIN vacp_users u ON u.id=s.user_id
         LEFT JOIN vacp_members m ON m.workspace_id=s.workspace_id AND m.user_id=s.user_id
-        WHERE s.workspace_id=$1 AND s.account_id IS NULL AND (s.user_id=$2 OR viewer.role IN ('owner','admin'))
+        WHERE s.workspace_id=$1 AND s.account_id IS NULL AND s.hidden_at IS NULL
       )
       SELECT id,user_id AS "userId",email,plugin,device,plugin_version AS "pluginVersion",
         created_at AS "createdAt",d.last_seen AS "lastSeen",expires_at AS "expiresAt",status,
+        (user_id=$2 OR $3 OR (viewer.role='admin' AND (used OR EXISTS(
+          SELECT 1 FROM vacp_agent_workspace_devices w
+          WHERE w.workspace_id=$1 AND w.account_id=d.id AND w.instance_id=d.id AND w.closed_at IS NULL)))) AS "canManage",
+        CASE WHEN NOT account THEN 'workspace' WHEN user_id=$2 OR $3 THEN 'all' ELSE 'workspace' END AS "closeScope",
         COALESCE(instance_data.items,'[]'::jsonb) AS instances
-      FROM devices d LEFT JOIN LATERAL (
-        SELECT jsonb_agg(jsonb_build_object('id',i.id,'hostName',i.host_name,'pluginVersion',i.plugin_version,'lastSeen',i.last_seen)
+      FROM devices d CROSS JOIN viewer LEFT JOIN LATERAL (
+        SELECT jsonb_agg(jsonb_build_object('id',i.id,'hostName',i.host_name,'serviceAlias',i.service_alias,'pluginVersion',i.plugin_version,'lastSeen',i.last_seen,
+          'canManage',d.user_id=$2 OR $3 OR (viewer.role='admin' AND (w.account_id IS NOT NULL OR (d.plugin<>'dsh' AND d.used))),
+          'inventoryOnly',d.plugin='dsh' AND d.user_id<>$2 AND w.account_id IS NULL)
           ORDER BY i.last_seen DESC,i.id) AS items
-        FROM (
-          SELECT *,row_number() OVER (ORDER BY last_seen DESC,id) AS position
-          FROM vacp_plugin_account_instances WHERE account_id=d.id
-          ORDER BY last_seen DESC,id LIMIT 20
-        ) i WHERE i.position=1 OR i.last_seen>now()-interval '3 minutes'
-      ) instance_data ON true ORDER BY d.last_seen DESC,d.id DESC
-    `,[workspace,user.id])
+        FROM vacp_plugin_account_instances i
+        LEFT JOIN vacp_agent_workspace_devices w ON w.workspace_id=$1 AND w.account_id=d.id AND w.instance_id=i.id
+        WHERE i.account_id=d.id AND i.closed_at IS NULL AND (w.closed_at IS NULL OR ($3 AND $4 AND d.plugin='dsh'))
+          AND (d.user_id=$2 OR w.account_id IS NOT NULL OR (d.plugin<>'dsh' AND d.used)
+            OR ($4 AND viewer.role='admin' AND d.plugin='dsh'))
+      ) instance_data ON true
+      WHERE (instance_data.items IS NOT NULL OR (NOT EXISTS(
+          SELECT 1 FROM vacp_plugin_account_instances i WHERE i.account_id=d.id)
+          AND (d.user_id=$2 OR d.used OR ($4 AND viewer.role='admin' AND d.plugin='dsh') OR EXISTS(SELECT 1 FROM vacp_agent_workspace_devices w
+            WHERE w.workspace_id=$1 AND w.account_id=d.id AND w.instance_id=d.id))))
+        AND (($3 AND $4 AND account AND plugin='dsh') OR NOT EXISTS(
+          SELECT 1 FROM vacp_agent_workspace_devices w WHERE w.workspace_id=$1
+          AND w.account_id=d.id AND w.instance_id=d.id AND w.closed_at IS NOT NULL))
+      ORDER BY d.last_seen DESC,d.id DESC
+    `,[workspace,user.id,user.platformRole==='super_admin',inventory==='members'])
+    for(const row of rows) {
+      if(row.plugin!=='dsh') continue
+      row.online=row.status==='active' && agentOnline(workspace,row.id)
+      for(const i of row.instances) i.online=row.status==='active' && agentOnline(workspace,row.id,i.id)
+    }
     return rows
+  }
+
+  @Delete(':id/instances/:instance')
+  @HttpCode(204)
+  async closeDevice(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Param('id') id:string,@Param('instance') instance:string) {
+    const user=await requireWorkspaceAccess(req,workspace)
+    if(!uuid.test(id) || !uuid.test(instance)) throw new NotFoundException()
+    id=id.toLowerCase()
+    instance=instance.toLowerCase()
+    workspace=workspace.toLowerCase()
+    const result=await inTransaction(async db=>{
+      const {rows:[account]}=await db.query(`SELECT a.user_id, vacp_can_manage_workspace($2,$3) AS manager
+        FROM vacp_plugin_accounts a
+        WHERE a.id=$1 AND (($4 AND a.plugin='dsh') OR EXISTS(
+          SELECT 1 FROM vacp_members m WHERE m.user_id=a.user_id AND m.workspace_id=$2 AND m.role<>'viewer'
+        )) FOR UPDATE OF a`,[id,workspace,user.id,user.platformRole==='super_admin'])
+      if(!account) {
+        if(instance!==id) throw new NotFoundException()
+        const updated=await db.query(`UPDATE vacp_plugin_sessions SET hidden_at=now(),revoked_at=COALESCE(revoked_at,now())
+          WHERE id=$1 AND account_id IS NULL AND workspace_id=$2 AND (user_id=$3 OR vacp_can_manage_workspace($2,$3))`,[id,workspace,user.id])
+        if(!updated.rowCount) throw new NotFoundException()
+        return {workspace,instance}
+      }
+      const global=account.user_id===user.id || user.platformRole==='super_admin'
+      if(!global && !account.manager) throw new ForbiddenException('仅设备所有者或管理员可以关闭 Agent')
+      if(instance===id) {
+        if((await db.query('SELECT 1 FROM vacp_plugin_account_instances WHERE account_id=$1 LIMIT 1',[id])).rowCount)
+          throw new NotFoundException('请选择具体设备实例')
+      } else if(!(await db.query('SELECT 1 FROM vacp_plugin_account_instances WHERE account_id=$1 AND id=$2',[id,instance])).rowCount)
+        throw new NotFoundException()
+      let allInstances=instance===id
+      if(!global) {
+        const joined=await db.query(`SELECT 1 FROM vacp_agent_workspace_devices WHERE workspace_id=$1 AND account_id=$2 AND instance_id=$3
+          UNION ALL SELECT 1 FROM vacp_plugin_sessions WHERE workspace_id=$1 AND account_id=$2 AND ($2=$3 OR plugin<>'dsh')`,[workspace,id,instance])
+        if(!joined.rowCount) throw new NotFoundException()
+        await db.query(`INSERT INTO vacp_agent_workspace_devices(workspace_id,account_id,instance_id,closed_at)
+          VALUES($1,$2,$3,now()) ON CONFLICT(workspace_id,account_id,instance_id) DO UPDATE SET closed_at=now()`,[workspace,id,instance])
+        if(instance===id) {
+          await db.query('INSERT INTO vacp_plugin_workspace_revocations(account_id,workspace_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[id,workspace])
+          await db.query('UPDATE vacp_plugin_sessions SET revoked_at=now() WHERE account_id=$1 AND workspace_id=$2 AND revoked_at IS NULL',[id,workspace])
+        }
+      } else {
+        await db.query('UPDATE vacp_plugin_account_instances SET closed_at=COALESCE(closed_at,now()) WHERE account_id=$1 AND id=$2',[id,instance])
+        const last=await db.query(`UPDATE vacp_plugin_accounts SET closed_at=now(),expires_at=LEAST(expires_at,now())
+          WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM vacp_plugin_account_instances WHERE account_id=$1 AND closed_at IS NULL)`,[id])
+        if(last.rowCount) {
+          allInstances=true
+          await db.query('UPDATE vacp_plugin_sessions SET revoked_at=now() WHERE account_id=$1 AND revoked_at IS NULL',[id])
+        }
+      }
+      const scope=global?undefined:workspace
+      const {rows:nodes}=await db.query(`UPDATE vacp_mock_nodes SET last_seen=NULL,dsh_team_shared=false
+        WHERE dsh_account_id=$1 AND dsh_instance_id=$2 AND ($3::uuid IS NULL OR workspace_id=$3) RETURNING id`,[id,instance,scope??null])
+      await db.query(`UPDATE vacp_mock_tasks SET status='succeeded',runtime_error='Agent 记录已关闭',live_text=NULL
+        WHERE node_id=ANY($1::uuid[]) AND status='queued'`,[nodes.map(n=>n.id)])
+      return {workspace:scope,instance:allInstances?undefined:instance}
+    })
+    closeConnections(id,result.workspace,result.instance)
   }
 
   @Post('pairings')
@@ -86,10 +167,9 @@ export class AgentPluginSessionsController {
       const {rows:[account]} = await db.query(`
         SELECT a.id FROM vacp_plugin_accounts a
         JOIN vacp_members owner ON owner.user_id=a.user_id AND owner.workspace_id=$2 AND owner.role<>'viewer'
-        JOIN vacp_members actor ON actor.workspace_id=$2 AND actor.user_id=$3
         WHERE (a.id=$1 OR EXISTS (
           SELECT 1 FROM vacp_plugin_sessions s WHERE s.id=$1 AND s.workspace_id=$2 AND s.account_id=a.id
-        )) AND (a.user_id=$3 OR actor.role IN ('owner','admin'))
+        )) AND (a.user_id=$3 OR vacp_can_manage_workspace($2,$3))
         FOR UPDATE OF a
       `,[id,workspace,user.id])
       if (account) await db.query(`
@@ -97,12 +177,14 @@ export class AgentPluginSessionsController {
       `,[account.id,workspace])
       const updated = await db.query(`
         UPDATE vacp_plugin_sessions s SET revoked_at=COALESCE(s.revoked_at,now())
-        FROM vacp_members m WHERE s.workspace_id=$2 AND m.workspace_id=s.workspace_id AND m.user_id=$3
-          AND (s.user_id=$3 OR m.role IN ('owner','admin'))
+        WHERE s.workspace_id=$2 AND (vacp_can_manage_workspace($2,$3) OR (
+          s.user_id=$3 AND EXISTS (SELECT 1 FROM vacp_members WHERE workspace_id=$2 AND user_id=$3)
+        ))
           AND (s.account_id=$4 OR (s.id=$1 AND s.account_id IS NULL))
       `,[id,workspace,user.id,account?.id ?? null])
       if (!account && !updated.rowCount) throw new NotFoundException()
       await db.query('COMMIT')
+      if(account) closeConnections(account.id,workspace)
     } catch(error) {
       await db.query('ROLLBACK')
       throw error
@@ -140,17 +222,31 @@ export function readInstance(body: unknown) {
   if (!uuid.test(id) || /[\u0000-\u001f\u007f]/u.test(hostName + pluginVersion)) {
     throw new BadRequestException('客户端实例信息无效')
   }
-  return {id,hostName,pluginVersion}
+  const alias = body && typeof body === 'object' && 'serviceAlias' in body ? body.serviceAlias : undefined
+  if (alias !== undefined && (typeof alias !== 'string' || alias.trim().length > 48 || /[\u0000-\u001f\u007f]/u.test(alias))) {
+    throw new BadRequestException('服务商别名须为 48 个字符以内的单行文字')
+  }
+  return {id:id.toLowerCase(),hostName,pluginVersion,serviceAlias:alias?.trim()}
 }
 
 export async function rememberInstance(accountId: string, instance: ReturnType<typeof readInstance>) {
-  const changed = await pool.query(`
-    INSERT INTO vacp_plugin_account_instances(account_id,id,host_name,plugin_version)
-    SELECT id,$2,$3,$4 FROM vacp_plugin_accounts WHERE id=$1 AND expires_at>now() FOR SHARE
-    ON CONFLICT(account_id,id) DO UPDATE SET host_name=EXCLUDED.host_name,
-      plugin_version=EXCLUDED.plugin_version,last_seen=now()
-  `,[accountId,instance.id,instance.hostName,instance.pluginVersion])
-  if (!changed.rowCount) throw new UnauthorizedException()
+  const args=[accountId,instance.id,instance.hostName,instance.pluginVersion,instance.serviceAlias ?? null]
+  const update=`UPDATE vacp_plugin_account_instances i SET host_name=$3,plugin_version=$4,last_seen=now(),
+    service_alias=CASE WHEN $5::text IS NULL THEN i.service_alias ELSE NULLIF($5,'') END
+    FROM vacp_plugin_accounts a WHERE a.id=$1 AND a.expires_at>now() AND i.account_id=a.id AND i.id=$2 AND i.closed_at IS NULL`
+  if ((await pool.query(update,args)).rowCount) return
+  await inTransaction(async db=>{
+    const {rows:[account]}=await db.query('SELECT user_id,plugin FROM vacp_plugin_accounts WHERE id=$1 AND expires_at>now() FOR SHARE',[accountId])
+    if (!account) throw new UnauthorizedException()
+    await lockClientSlots(db,account.user_id,account.plugin)
+    if ((await db.query(update,args)).rowCount) return
+    if ((await db.query('SELECT 1 FROM vacp_plugin_account_instances WHERE account_id=$1 AND id=$2 AND closed_at IS NOT NULL',[accountId,instance.id])).rowCount)
+      throw new UnauthorizedException('此 Agent 实例已关闭，请重新登录')
+    // The login reserves the first instance. A cloned installation uses an additional slot.
+    if (account.plugin==='dsh' && (await db.query('SELECT 1 FROM vacp_plugin_account_instances WHERE account_id=$1 AND closed_at IS NULL LIMIT 1',[accountId])).rowCount)
+      await requireClientSlot(db,account.user_id,'dsh')
+    await db.query("INSERT INTO vacp_plugin_account_instances(account_id,id,host_name,plugin_version,service_alias) VALUES($1,$2,$3,$4,NULLIF($5,''))",args)
+  })
 }
 
 @Controller('api/v1/agent-plugin-auth/account')
@@ -194,6 +290,14 @@ export class AgentPluginAccountController {
     if (!account) throw new UnauthorizedException()
     const {rows}=await pool.query(`
       SELECT w.id,w.name,m.role,
+        COALESCE((SELECT jsonb_agg(to_jsonb(room) ORDER BY room.name,room.id,room."instanceId") FROM (
+          SELECT r.id,r.name,n.dsh_instance_id AS "instanceId",
+            CASE WHEN count(*)=1 AND bool_and(a.binding='fixed') THEN min(a.member_id::text) END AS "soleFixedMember"
+          FROM vacp_mock_nodes n JOIN vacp_team_roster_v2 a ON a.node_id=n.id
+          JOIN vacp_chat_rooms r ON r.id=a.room_id AND r.workspace_id=n.workspace_id
+          WHERE n.workspace_id=w.id AND n.dsh_account_id=$2 AND r.kind='group'
+          GROUP BY r.id,r.name,n.dsh_instance_id
+        ) room),'[]'::jsonb) AS "teamRooms",
         ARRAY(SELECT r.alias FROM vacp_gateway_routes r WHERE r.workspace_id=w.id AND r.enabled ORDER BY r.alias) AS models,
         COALESCE((SELECT jsonb_object_agg(r.alias,jsonb_build_object(
           'contextWindow',r.context_window,'maxOutputTokens',r.max_output_tokens,
@@ -315,22 +419,27 @@ export class AgentPluginAuthController {
     const device = field(body,'device',1,80)
     const version = field(body,'version',1,40)
     const accessToken = token('vacp_plugin_')
-    const {rows:[session]} = await pool.query(`
-      WITH eligible AS (
-        SELECT p.code_hash FROM vacp_plugin_pairings p JOIN vacp_members m
-          ON m.workspace_id=p.workspace_id AND m.user_id=p.user_id
-        WHERE p.code_hash=$1 AND p.expires_at>now() AND m.role<>'viewer' FOR SHARE OF m
-      ), redeemed AS (
-        DELETE FROM vacp_plugin_pairings p USING eligible
-        WHERE p.code_hash=eligible.code_hash AND p.expires_at>now()
-        RETURNING p.workspace_id,p.user_id,p.plugin
-      )
-      INSERT INTO vacp_plugin_sessions(id,workspace_id,user_id,plugin,device,plugin_version,token_hash)
-      SELECT $2,workspace_id,user_id,plugin,$3,$4,$5 FROM redeemed
-      RETURNING id,workspace_id AS "workspaceId",user_id AS "userId",plugin,expires_at AS "expiresAt"
-    `,[digest(code),randomUUID(),device,version,digest(accessToken)])
-    if (!session) throw new UnauthorizedException('连接码无效或已过期')
-    return { ...session,accessToken }
+    return inTransaction(async db=>{
+      const {rows:[pair]}=await db.query('SELECT user_id,plugin FROM vacp_plugin_pairings WHERE code_hash=$1 AND expires_at>now() FOR UPDATE',[digest(code)])
+      if (!pair) throw new UnauthorizedException('连接码无效或已过期')
+      if (pair.plugin==='dsh') await requireClientSlot(db,pair.user_id,'dsh')
+      const {rows:[session]} = await db.query(`
+        WITH eligible AS (
+          SELECT p.code_hash FROM vacp_plugin_pairings p JOIN vacp_members m
+            ON m.workspace_id=p.workspace_id AND m.user_id=p.user_id
+          WHERE p.code_hash=$1 AND p.expires_at>now() AND m.role<>'viewer' FOR SHARE OF m
+        ), redeemed AS (
+          DELETE FROM vacp_plugin_pairings p USING eligible
+          WHERE p.code_hash=eligible.code_hash AND p.expires_at>now()
+          RETURNING p.workspace_id,p.user_id,p.plugin
+        )
+        INSERT INTO vacp_plugin_sessions(id,workspace_id,user_id,plugin,device,plugin_version,token_hash)
+        SELECT $2,workspace_id,user_id,plugin,$3,$4,$5 FROM redeemed
+        RETURNING id,workspace_id AS "workspaceId",user_id AS "userId",plugin,expires_at AS "expiresAt"
+      `,[digest(code),randomUUID(),device,version,digest(accessToken)])
+      if (!session) throw new UnauthorizedException('连接码无效或已过期')
+      return { ...session,accessToken }
+    })
   }
 
   @Get('session')

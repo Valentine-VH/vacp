@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx watch --env-file-if-exists=../../.env src/main.ts",
-    "build": "tsc",
+    "dev": "node ../../scripts/pack-workspace-plus.mjs && tsx watch --env-file-if-exists=../../.env src/main.ts",
+    "build": "tsc && node ../../scripts/pack-workspace-plus.mjs",
     "typecheck": "tsc --noEmit",
     "start": "node --env-file-if-exists=../../.env dist/main.js"
   },
@@ -17,7 +17,7 @@
     "pg": "^8",
     "reflect-metadata": "^0.2",
     "rxjs": "^7",
-    "undici": "^7.30.2",
+    "undici": "7.30.2",
     "ws": "^8.23.0",
     "yauzl": "^3.4.0"
   },

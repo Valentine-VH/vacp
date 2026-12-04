@@ -1,15 +1,17 @@
+import { usePageVisible } from './usePageVisible'
 import { useEffect, useState } from 'react'
-import { Alert, Button, Empty, Popconfirm, Select, Space, Spin, Table, Tag, Typography } from 'antd'
+import {deviceLabel} from './components/device-label'
+import { Alert, Button, Empty, Popconfirm, Segmented, Select, Space, Spin, Table, Tag, Typography } from 'antd'
 
 type Plugin = 'dsh' | 'opencode'
 const names:Record<Plugin,string> = {dsh:'DeepSeek Harness',opencode:'OpenCode'}
 export const statuses:Record<string,string> = {active:'已登录',expired:'已过期',revoked:'已撤销'}
 export type PluginLogin = {
-  id:string; userId:string; email:string; plugin:Plugin; device:string; pluginVersion:string
+  canManage:boolean; closeScope:'workspace'|'all'; online?:boolean; id:string; userId:string; email:string; plugin:Plugin; device:string; pluginVersion:string
   createdAt:string; lastSeen:string; expiresAt:string; status:string
-  instances?: {id:string;hostName:string;pluginVersion:string;lastSeen:string}[]
+  instances?: {online?:boolean;canManage?:boolean;inventoryOnly?:boolean;id:string;hostName:string;serviceAlias?:string;pluginVersion:string;lastSeen:string}[]
 }
-type DeviceRow = PluginLogin & { instanceId:string; hostName?:string }
+type DeviceRow = PluginLogin & { instanceId:string; hostName?:string; serviceAlias?:string; inventoryOnly?:boolean }
 type Api = <T>(path:string,method?:string,body?:object)=>Promise<T>
 
 const date = (value:string) => new Date(value).toLocaleString('zh-CN')
@@ -17,22 +19,39 @@ const date = (value:string) => new Date(value).toLocaleString('zh-CN')
 export function loginDevices(sessions:PluginLogin[]):DeviceRow[] {
   return sessions.flatMap(row =>
     row.instances?.length
-      ? row.instances.map(instance => ({ ...row, instanceId:instance.id, hostName:instance.hostName,
+      ? row.instances.map(instance => ({ ...row, online:instance.online,instanceId:instance.id, hostName:instance.hostName, serviceAlias:instance.serviceAlias,
+        canManage:instance.canManage??row.canManage,inventoryOnly:instance.inventoryOnly,
         pluginVersion:instance.pluginVersion, lastSeen:instance.lastSeen }))
       : [{ ...row, instanceId:row.id }],
   )
 }
 
-export function AgentPluginLogins({workspaceId,api}:{
-  workspaceId:string;api:Api
+export const closeDevicePath=(base:string,row:DeviceRow)=>base+'/'+row.id+'/instances/'+row.instanceId
+export function closeDeviceDescription(row:DeviceRow) {
+  const scope=row.closeScope==='all'?'所有工作空间':'当前工作空间'
+  return '将断开「'+deviceLabel(row,row.device)+'」在'+scope+'的连接，并移除该实例记录。重新登录可再次接入。'
+}
+
+export type AgentDeviceView = 'mine'|'space'
+
+export function AgentDeviceViewSwitch({value,onChange}:{
+  value:AgentDeviceView;onChange:(value:AgentDeviceView)=>void
+}) {
+  return <Segmented<AgentDeviceView> aria-label="设备查看范围" value={value} onChange={onChange}
+    options={[{label:'个人',value:'mine'},{label:'空间',value:'space'}]}/>
+}
+
+export function AgentPluginLogins({workspaceId,userId,api}:{
+  workspaceId:string;userId:string;api:Api
 }) {
   const base='workspaces/'+workspaceId+'/agent-plugin-sessions'
   const [sessions,setSessions]=useState<PluginLogin[]>([])
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
   const [filter,setFilter]=useState<Plugin>()
+  const [view,setView]=useState<AgentDeviceView>('space')
 
-  async function refresh() { setSessions(await api<PluginLogin[]>(base)) }
+  async function refresh() { setSessions(await api<PluginLogin[]>(base+'?inventory=members')) }
   async function run(action:()=>Promise<void>) {
     setError('')
     setBusy(true)
@@ -41,9 +60,20 @@ export function AgentPluginLogins({workspaceId,api}:{
     finally{setBusy(false)}
   }
 
-  useEffect(()=>{void run(refresh)},[base,api])
-  const rows = loginDevices(sessions.filter(row=>!filter || row.plugin===filter))
-  const empty = '当前工作空间暂无可见的插件登录设备。'
+  const visible=usePageVisible()
+  useEffect(()=>{
+    if(!visible)return
+    let active=true,timer:ReturnType<typeof setTimeout>
+    async function poll(){
+      try{const next=await api<PluginLogin[]>(base+'?inventory=members');if(active){setSessions(next);setError('')}}
+      catch(e){if(active)setError(e instanceof Error?e.message:'设备状态刷新失败')}
+      finally{if(active)timer=setTimeout(poll,15000)}
+    }
+    void poll()
+    return ()=>{active=false;clearTimeout(timer)}
+  },[base,api,visible])
+  const rows = loginDevices(sessions.filter(row=>(view==='space' || row.userId===userId) && (!filter || row.plugin===filter)))
+  const empty = view==='mine'?'暂无自己的插件登录设备。':'暂无可见的插件登录设备。'
 
   function instance(row:DeviceRow) {
     return <Typography.Text code title={row.instanceId}
@@ -51,19 +81,26 @@ export function AgentPluginLogins({workspaceId,api}:{
   }
 
   function status(row:DeviceRow) {
-    return <Tag color={row.status==='active'?'green':undefined}>{statuses[row.status]}</Tag>
+    if(row.inventoryOnly && row.status==='active')return <Tag>未接入此空间</Tag>
+    if(row.status==='active' && row.plugin==='dsh')return <Tag color={row.online?'green':undefined}>{row.online?'在线':'离线'}</Tag>
+    return <Tag>{statuses[row.status]}</Tag>
   }
 
   function revoke(row:DeviceRow) {
-    return row.status==='active' && <Popconfirm title="撤销此登录对当前工作空间的访问？"
+    return row.canManage && <Space wrap>{row.status==='active' && !row.inventoryOnly && <Popconfirm title="撤销此登录对当前工作空间的访问？"
       description="同一登录下的客户端实例会一起失去访问权限。" onConfirm={()=>run(async()=>{
         await api(base+'/'+row.id,'DELETE')
         await refresh()
-      })}><Button type="link" danger disabled={busy}>撤销访问</Button></Popconfirm>
+      })}><Button type="link" danger disabled={busy}>撤销访问</Button></Popconfirm>}
+      <Popconfirm title="关闭 Agent 记录？" description={closeDeviceDescription(row)} okText="关闭记录" cancelText="取消"
+        onConfirm={()=>run(async()=>{await api(closeDevicePath(base,row),'DELETE');await refresh()})}>
+        <Button type="link" danger disabled={busy}>关闭记录</Button>
+      </Popconfirm></Space>
   }
 
   return <>
     <Space wrap style={{marginBottom:12}}>
+      <AgentDeviceViewSwitch value={view} onChange={setView}/>
       <Select<Plugin> allowClear value={filter} onChange={setFilter} placeholder="所有插件" aria-label="筛选插件"
         style={{minWidth:170}} options={[{value:'dsh',label:names.dsh},{value:'opencode',label:names.opencode}]} />
       <Button loading={busy} onClick={()=>void run(refresh)}>刷新</Button>
@@ -75,7 +112,7 @@ export function AgentPluginLogins({workspaceId,api}:{
         {title:'用户',dataIndex:'email'},
         {title:'插件',dataIndex:'plugin',render:(value:Plugin)=><Tag color={value==='dsh'?'blue':'purple'}>{names[value]}</Tag>},
         {title:'客户端 / 版本',render:(_,row)=>row.device+' · '+row.pluginVersion},
-        {title:'设备名',dataIndex:'hostName',render:(value?:string)=>value || '未上报'},
+        {title:'服务商 / 设备名',render:(_,row)=>deviceLabel(row,'未上报')},
         {title:'实例识别号',render:(_,row)=>instance(row)},
         {title:'状态',render:(_,row)=>status(row)},
         {title:'登录时间',dataIndex:'createdAt',render:date},
@@ -86,7 +123,7 @@ export function AgentPluginLogins({workspaceId,api}:{
       <Spin spinning={busy}>
         {rows.length ? <ul className="agent-device-list">{rows.map(row=>
           <li key={row.id+'/'+row.instanceId}>
-            <div className="agent-device-heading"><strong>{row.hostName || row.device}</strong>{status(row)}</div>
+            <div className="agent-device-heading"><strong>{deviceLabel(row,row.device)}</strong>{status(row)}</div>
             <div className="agent-device-subtitle">{names[row.plugin]} · {row.device} · {row.pluginVersion}</div>
             <dl>
               <dt>账号</dt><dd>{row.email}</dd>

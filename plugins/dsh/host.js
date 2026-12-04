@@ -7,12 +7,13 @@ import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { createWorkspaceModels } from './models.js'
 import { mountRemoteConversations } from './remote-conversations.js'
-import { createPluginUpdate } from './plugin-update.js'
+import { createPluginUpdate, installWorkspacePlus, workspacePlusInstallation } from './plugin-update.js'
 import {resourceCommand} from './resource-command.js'
 import {effectiveResources,groupForSession,readBinding,sessionResources,writeBinding} from './resource-bindings.js'
 import { createWorkspaceResources, workspaceIdPattern } from './workspace-resources.js'
 import { discoverRotatedPin, presetVacpAddress, restoreSavedGrant, startEncryptedTransport, transportConfig } from './encrypted-transport.js'
 import { isDshOwner } from './owner.js'
+import { desktopLauncher,desktopStartup } from './desktop-startup.js'
 import manifest from './package.json' with { type: 'json' }
 
 export const name = 'vacp-account'
@@ -20,7 +21,8 @@ export const inject = ['credentials']
 
 const credential = 'vacp-account/default'
 const path = '/api/vacp-plugin/account'
-const loggedOutView = { account:null, workspaces:[], presetAddress:presetVacpAddress }
+const loggedOutView = { account:null, workspaces:[], presetAddress:presetVacpAddress,
+  pluginVersion:manifest.version,pluginBuild:manifest.vacpBuild }
 async function profileInstance(dir) {
   const path = join(dir,'vacp-instance-id')
   await writeFile(path,randomUUID(),{flag:'wx',mode:0o600}).catch(error=>{
@@ -53,7 +55,8 @@ async function readLogin(req) {
   const { address, email, password, code, verifier, fingerprint='' } = value ?? {}
   if (typeof address !== 'string' || !address.trim() || address.length > 1000 ||
       typeof fingerprint !== 'string' || fingerprint.length>110) throw new Error('invalid input')
-  const service = transportConfig(address.trim(),fingerprint)
+  const service = transportConfig(address.trim(),fingerprint,value.routeMode)
+  if (value.name!==undefined) service.name=serviceAlias(value.name)
   if (code !== undefined) {
     if (typeof code!=='string' || code.length>30 || !/^[a-f\d]{20}$/i.test(code.replace(/[\s-]/g,'')) ||
         typeof verifier!=='string' || !/^[\w-]{43}$/.test(verifier)) throw new Error('invalid code')
@@ -62,6 +65,11 @@ async function readLogin(req) {
   if (typeof email !== 'string' || !email.trim() || email.length > 254 ||
       typeof password !== 'string' || !password || password.length > 128) throw new Error('invalid input')
   return { ...service, email:email.trim(), password }
+}
+
+function serviceAlias(value) {
+  if (typeof value!=='string' || value.trim().length>48 || /[\u0000-\u001f\u007f]/u.test(value)) throw new Error('invalid alias')
+  return value.trim()
 }
 
 const commandHelp = [
@@ -139,20 +147,44 @@ async function mountDesktop(ctx,runtime) {
   }
   let remote
   let tunnel
+  const tunnelKey=config=>[config.address,config.fingerprint,config.routeMode??'auto'].join('#')
   function releaseTunnel() {
     const previous=tunnel
     tunnel=undefined
     void previous?.pending.then(bridge=>bridge.close()).catch(()=>{})
   }
+  ctx.effect(()=>ctx.webServer.register({
+    kind:'exact',path:'/api/vacp-plugin/desktop-startup',auth:'required',
+    async handler(req,res,peer) {
+      if (!isDshOwner(ctx.connection,req,peer)) return send(res,403,{message:'需要 DSH 所有者权限。'})
+      if (!['GET','POST'].includes(req.method)) return send(res,405,{message:'请求方式无效。'})
+      let enabled
+      if (req.method==='POST') {
+        if (req.headers['x-vacp-account-action']!=='1') return send(res,403,{message:'请求来源无效。'})
+        try {
+          const body=await readJson(req,128)
+          if (typeof body?.enabled!=='boolean' || Object.keys(body).length!==1) throw Error()
+          enabled=body.enabled
+        } catch { return send(res,400,{message:'启动设置无效。'}) }
+      }
+      return run(async()=>{
+        try {
+          const launcher=await desktopLauncher(profile)
+          if (!launcher && enabled!==undefined) return send(res,409,{message:'当前宿主没有可用的 Windows 桌面启动入口。'})
+          return send(res,200,await desktopStartup(launcher,enabled))
+        } catch { return send(res,500,{message:'无法访问当前用户的启动快捷方式，请检查 Windows 启动目录的权限或同名快捷方式。'}) }
+      })
+    },
+  }))
   async function connectionAddress(account) {
     // Existing HTTPS and loopback sessions used the client's original transport.
     // New logins always carry the effective, origin-specific pin from readLogin.
-    if (!account.fingerprint) {
+    if (!account.fingerprint && account.routeMode!=='proxy') {
       createVacpClient(account.address)
       return account.address
     }
-    const config=transportConfig(account.address,account.fingerprint)
-    const key=config.address+'#'+config.fingerprint
+    const config=transportConfig(account.address,account.fingerprint,account.routeMode)
+    const key=tunnelKey(config)
     if (tunnel?.key!==key) {
       releaseTunnel()
       const entry={key,pending:startEncryptedTransport(config)}
@@ -177,15 +209,17 @@ async function mountDesktop(ctx,runtime) {
       const previous=await serviceStore()
       savedServices=previous.savedServices
       if (!active && previous.active) {
-        const {address,fingerprint,name}=previous.active
-        savedServices=[...savedServices,{address,fingerprint,name}]
+        const {address,fingerprint,name,routeMode}=previous.active
+        savedServices=[...savedServices,{address,fingerprint,name,routeMode}]
       }
     }
     const saved = savedServices
       .filter(service => service.address !== active?.address)
     if (!active && !saved.length) return ctx.credentials.deleteRecord(credential)
+    // DSH validates grant records before serializing them. Optional profile fields must be omitted.
+    const definedFields=service=>Object.fromEntries(Object.entries(service??{}).filter(([,value])=>value!==undefined))
     await ctx.credentials.modifyRecord(credential, async () => ({
-      kind:'grant', payload:{...active, ...(saved.length ? {savedServices:saved} : {})},
+      kind:'grant', payload:{...definedFields(active), ...(saved.length ? {savedServices:saved.map(definedFields)} : {})},
     }))
   }
   async function readAccount() {
@@ -221,9 +255,9 @@ async function mountDesktop(ctx,runtime) {
   async function recoverPairing(grant) {
     if (!grant.fingerprint || Date.now()-rotationCheckedAt<30_000) return
     rotationCheckedAt=Date.now()
-    const fingerprint=await discoverRotatedPin(grant.address,grant.fingerprint)
+    const fingerprint=await discoverRotatedPin(grant.address,grant.fingerprint,grant.routeMode)
     if (!fingerprint) return
-    const candidate=await startEncryptedTransport(transportConfig(grant.address,fingerprint))
+    const candidate=await startEncryptedTransport(transportConfig(grant.address,fingerprint,grant.routeMode))
     let adopted=false
     try {
       const ready=await fetch(candidate.address+'/health/live',{signal:AbortSignal.timeout(5000)})
@@ -233,7 +267,7 @@ async function mountDesktop(ctx,runtime) {
       const workspaces=await createVacpClient(runtime.address).listWorkspaces(updated.token)
       await writeGrant(updated)
       releaseTunnel()
-      tunnel={key:updated.address+'#'+fingerprint,pending:Promise.resolve(candidate)}
+      tunnel={key:tunnelKey(updated),pending:Promise.resolve(candidate)}
       adopted=true
       await sync(runtime,workspaces)
       return {runtime,workspaces}
@@ -247,6 +281,8 @@ async function mountDesktop(ctx,runtime) {
       const account=await forConnection(grant)
       report(account)
       await restoreResources(account)
+      await remote?.maintainRooms(account).catch(error=>ctx.logger.warn('VACP Team 工作区同步延后：%s',error.message))
+      await pluginUpdate.maintain(account).catch(error=>ctx.logger.warn('VACP 插件自动更新延后：%s',error.message))
     }
   }
   async function sync(account, workspaces) {
@@ -255,6 +291,17 @@ async function mountDesktop(ctx,runtime) {
     await restoreResources(account)
     report(account)
     await remote?.sync(account, workspaces)
+  }
+
+  async function signedInView(account, workspaces) {
+    const pending=[]
+    try { providers.sync(account,workspaces) } catch { pending.push('模型') }
+    try { await restoreResources(account) } catch { pending.push('Skill / MCP') }
+    report(account)
+    try { await remote?.sync(account,workspaces) } catch { pending.push('Chat / Team') }
+    const view=accountView(account,workspaces,Boolean(remote))
+    if (pending.length) view.message='已登录。'+pending.join('、')+' 同步失败，点击「刷新连接信息」可重试。'
+    return view
   }
 
   async function prepareSessionModel(controller, source, workspace, sessionId, alias, signal) {
@@ -294,7 +341,7 @@ async function mountDesktop(ctx,runtime) {
   function report(account) {
     if (!account || disposed || reporting) return
     reporting = true
-    void createVacpClient(account.address).reportInstance(account.token, instance)
+    void createVacpClient(account.address).reportInstance(account.token, {...instance,serviceAlias:account.name || ''})
       .catch(error => {
         if (error?.status || !account.fingerprint) return
         return run(async()=>{
@@ -393,6 +440,37 @@ async function mountDesktop(ctx,runtime) {
   }))
 
   ctx.effect(() => ctx.webServer.register({
+    kind:'exact', path:'/api/vacp-plugin/release-preview', auth:'required',
+    async handler(req,res,peer) {
+      if (!isDshOwner(ctx.connection,req,peer) || req.headers['x-vacp-account-action']!=='1')
+        return send(res,403,{message:'请在 DSH 所有者会话中检查更新。'})
+      if (req.method!=='POST') return send(res,405,{message:'请求方式无效。'})
+      let config
+      try {
+        const input=await readJson(req,2048)
+        config=transportConfig(input.address,input.fingerprint,input.routeMode)
+      } catch { return send(res,400,{message:'请先核对服务地址和证书指纹。'}) }
+      let bridge
+      try {
+        bridge=await startEncryptedTransport(config)
+        const response=await fetch(bridge.address+'/api/v1/pairing/dsh/releases/'+manifest.version,{
+          signal:AbortSignal.timeout(12000),redirect:'error',
+        })
+        if (response.status===404) return send(res,404,{message:'服务端尚未支持免登录检测，可在网页版查看发布包。'})
+        if (!response.ok) {
+          const details=await response.json().catch(()=>null)
+          if (details?.code==='vacp_handshake') return send(res,502,{message:details.message})
+          throw new Error()
+        }
+        const {release}=await response.json()
+        if (release!==null && (release?.version!==manifest.version || !Number.isSafeInteger(release.build) || release.build<1)) throw new Error()
+        return send(res,200,{release})
+      } catch { return send(res,502,{message:'更新检查失败，请核对服务地址、证书指纹和网络后重试。'}) }
+      finally { bridge?.close() }
+    },
+  }))
+
+  ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: '/api/vacp-plugin/update', auth: 'required',
     async handler(req, res, peer) {
       if (!isDshOwner(ctx.connection, req, peer)) return send(res, 403, { message: '请在 DSH 所有者会话中更新 VACP 插件。' })
@@ -412,6 +490,7 @@ async function mountDesktop(ctx,runtime) {
           const account = await readAccount()
           if (!account) return send(res, 401, { message: '请先登录 VACP。' })
           const result = req.method === 'GET' ? await pluginUpdate.check(account, workspace,new URL(req.url,'http://localhost').searchParams.has('fresh'))
+            : typeof selection?.automatic==='boolean' ? await pluginUpdate.setAutomatic(account,selection.automatic)
             : await pluginUpdate.install(account, workspace, selection)
           return send(res, 200, result)
         } catch (error) {
@@ -430,7 +509,7 @@ async function mountDesktop(ctx,runtime) {
     kind: 'exact', path: '/api/vacp-plugin/repository', auth: 'required',
     async handler(req, res, peer) {
       if (!isDshOwner(ctx.connection, req, peer)) return send(res, 403, { message: '请在 DSH 所有者会话中访问插件仓库。' })
-      if (req.method !== 'GET') return send(res, 405, { message: '请求方式无效。' })
+      if (!['GET','POST'].includes(req.method)) return send(res, 405, { message: '请求方式无效。' })
       const query = new URL(req.url, 'http://localhost').searchParams
       const workspace = query.get('workspace')
       const id = query.get('id')
@@ -442,15 +521,36 @@ async function mountDesktop(ctx,runtime) {
           (github !== null && (id !== null || version !== null || !/^[1-9]\d{0,15}$/.test(github) ||
             !['dsh', 'opencode'].includes(host) || !/^[a-f0-9]{64}$/.test(sha256 ?? ''))) ||
           ((id !== null || version !== null) &&
-            (!['dsh', 'opencode'].includes(id) || !/^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/.test(version ?? '')))) {
+            (!['dsh', 'opencode','workspace-plus'].includes(id) || !/^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/.test(version ?? '')))) {
         return send(res, 400, { message: '请选择有效的工作空间和插件版本。' })
       }
       try {
+        if (req.method==='POST') {
+          if (req.headers['x-vacp-account-action']!=='1') return send(res,403,{message:'请求来源无效。'})
+          if (id!=='workspace-plus' || !/^[a-f0-9]{64}$/.test(sha256??'')) return send(res,400,{message:'请选择内置插件版本。'})
+          return await run(async()=>{
+            const account=await readAccount()
+            if (!account) return send(res,401,{message:'请先登录 VACP。'})
+            const result=await installWorkspacePlus(ctx,createVacpClient(account.address),account.token,workspace,
+              {version,sha256,reinstall:query.get('reinstall')==='1'})
+            return send(res,200,result)
+          })
+        }
         const account = await readAccount()
         if (!account) return send(res, 401, { message: '请先登录 VACP。' })
         const {address, token} = account
         const client = createVacpClient(address)
-        if (!id && !github) return send(res, 200, await client.listPluginSources(token, workspace))
+        if (!id && !github) {
+          const items=await client.listPluginSources(token,workspace)
+          const manager=ctx.get('pluginManager')
+          const bundles=await manager?.listBundles?.() ?? []
+          return send(res,200,await Promise.all(items.map(async item=>{
+            if (item.kind!=='builtin' || item.id!=='workspace-plus') return item
+            const bundle=bundles.find(bundle=>bundle.name===item.packageName && bundle.installed)
+            const state=await workspacePlusInstallation(ctx,bundle,item.release)
+            return {...item,...state,updateAvailable:state.action==='update',canInstall:!!manager?.installBundle}
+          })))
+        }
         const upstream = github ? await client.fetchGitHubPlugin(token,workspace,github,host,sha256)
           : await client.fetchPlugin(token,workspace,id,version)
         const type = upstream.headers.get('content-type')
@@ -467,7 +567,9 @@ async function mountDesktop(ctx,runtime) {
         await pipeline(Readable.fromWeb(upstream.body),res)
       } catch (error) {
         if (res.headersSent || res.destroyed) { res.destroy(); return }
+        if (error?.status===409) return send(res,409,{message:error.message})
         const status = [401, 404].includes(error?.status) ? error.status : 502
+        if (req.method==='POST' && status===502) return send(res,502,{message:'安装失败，请刷新仓库，或下载安装包后在 DSH「插件」中安装。'})
         return send(res, status, { message: status === 401 ? 'VACP 登录已过期，请重新登录。' : '无法读取该插件或仓库。' })
       }
     },
@@ -539,14 +641,32 @@ async function mountDesktop(ctx,runtime) {
         const {active,savedServices}=await serviceStore()
         const entries=active ? [active,...savedServices] : savedServices
         const list=()=>entries.map(service=>({
-          name:service.name || new URL(service.address).hostname,
+          name:service.name || new URL(service.address).host,alias:service.name || '',
           address:service.address,email:service.email || '',fingerprint:restoreSavedGrant(service).fingerprint || '',
+          routeMode:service.routeMode??'auto',
           current:service.address===active?.address,authenticated:Boolean(service.token),
         }))
         if (req.method === 'GET') return send(res,200,{services:list()})
         let body
         try { body=await readJson(req,4096) } catch { return send(res,400,{message:'服务配置无效。'}) }
         if (!body || typeof body!=='object') return send(res,400,{message:'服务配置无效。'})
+        if (body.action==='rename') {
+          if (!active || active.address!==body.original) return send(res,409,{message:'当前服务已切换，请刷新。'})
+          let name
+          try { name=serviceAlias(body.name) } catch { return send(res,400,{message:'服务商别名最多 48 个字符，请使用单行文字。'}) }
+          const routeMode=body.routeMode??active.routeMode??'auto'
+          if (!['auto','proxy'].includes(routeMode)) return send(res,400,{message:'连接方式无效。'})
+          if (routeMode==='proxy' && !active.fingerprint) return send(res,400,{message:'请先配置该服务的证书指纹。'})
+          const updated={...active,name,routeMode}
+          await writeGrant(updated,savedServices)
+          providers.rename(name)
+          if (routeMode!==(active.routeMode??'auto')) {
+            releaseTunnel()
+            await sync(undefined)
+          }
+          if (active.token && !active.logoutPending) void forConnection(updated).then(report).catch(()=>{})
+          return send(res,200,{ok:true})
+        }
         if (body.action==='save' || body.action==='remove') {
           const original=entries.find(service=>service.address===body.original)
           if (body.original!=null && !original) return send(res,404,{message:'服务配置已变更，请刷新。'})
@@ -555,11 +675,12 @@ async function mountDesktop(ctx,runtime) {
           if (body.action==='remove') {
             if (!original) return send(res,404,{message:'找不到服务配置。'})
           } else {
-            const name=typeof body.name==='string' && body.name.trim()
-            if (!name || name.length>48 || typeof body.address!=='string' || body.address.length>512)
-              return send(res,400,{message:'请填写服务名称和有效地址。'})
+            let name
+            try { name=serviceAlias(body.name??'') } catch { return send(res,400,{message:'服务商别名最多 48 个字符，请使用单行文字。'}) }
+            if (typeof body.address!=='string' || body.address.length>512)
+              return send(res,400,{message:'请填写有效的服务地址。'})
             let config
-            try { config=transportConfig(body.address.trim(),body.fingerprint) }
+            try { config=transportConfig(body.address.trim(),body.fingerprint,body.routeMode??original?.routeMode) }
             catch { return send(res,400,{message:'请核对服务地址，并填写 DSH 加密入口的 SHA-256 证书指纹。'}) }
             if (entries.some(service=>service!==original && service.address===config.address))
               return send(res,409,{message:'此服务地址已保存，请编辑已有配置。'})
@@ -609,7 +730,7 @@ async function mountDesktop(ctx,runtime) {
           try {
             const {fingerprint}=await readJson(req,1024)
             if (typeof fingerprint!=='string' || !fingerprint.trim()) throw new Error('Invalid fingerprint')
-            config=transportConfig(account.address,fingerprint)
+            config=transportConfig(account.address,fingerprint,account.routeMode)
             if (!config.fingerprint) throw new Error('Missing fingerprint')
           } catch { return send(res,400,{message:'请填写有效的证书 SHA-256 指纹。'}) }
           const candidate=await startEncryptedTransport(config)
@@ -619,7 +740,7 @@ async function mountDesktop(ctx,runtime) {
             const workspaces=await createVacpClient(runtime.address).listWorkspaces(updated.token)
             await writeGrant(updated)
             releaseTunnel()
-            tunnel={key:config.address+'#'+config.fingerprint,pending:Promise.resolve(candidate)}
+            tunnel={key:tunnelKey(config),pending:Promise.resolve(candidate)}
             await sync(runtime,workspaces)
             return send(res,200,accountView(runtime,workspaces,Boolean(remote)))
           } finally {
@@ -641,11 +762,10 @@ async function mountDesktop(ctx,runtime) {
               if (!recovered) throw error
               return send(res,200,accountView(recovered.runtime,recovered.workspaces,Boolean(remote)))
             }
-            await sync(runtime, workspaces)
-            return send(res, 200, accountView(runtime, workspaces, Boolean(remote)))
+            return send(res, 200, await signedInView(runtime,workspaces))
           } catch (error) {
             if (error?.status !== 401) return send(res,200,{
-              ...accountView(account,[],Boolean(remote),false), message:'无法连接 VACP。若服务端已换证书，请更新已核对的指纹。',
+              ...accountView(account,[],Boolean(remote),false), message:error.code==='vacp_handshake'?error.message:'无法连接 VACP。若服务端已换证书，请更新已核对的指纹。',
             })
             await sync(undefined)
             await writeGrant(null)
@@ -676,20 +796,23 @@ async function mountDesktop(ctx,runtime) {
         }
         const client = createVacpClient(await connectionAddress(input))
         const login = await client.login({ ...input, device: 'DSH Desktop', version: manifest.version })
-        const profile=(await serviceStore()).savedServices.find(service=>service.address===input.address)
-        const entry = { name:profile?.name, address: input.address, fingerprint:input.fingerprint, email: login.user.email, token: login.accountToken }
+        let stage='读取工作空间'
+        let workspaces, entry
         try {
-          const workspaces = await client.listWorkspaces(entry.token)
+          workspaces = await client.listWorkspaces(login.accountToken)
+          stage='保存到 DSH 凭据库'
+          const profile=(await serviceStore()).savedServices.find(service=>service.address===input.address)
+          entry = { name:input.name??profile?.name, address:input.address, fingerprint:input.fingerprint, routeMode:input.routeMode, email:login.user.email, token:login.accountToken }
           await writeGrant(entry)
-          const runtime=await forConnection(entry)
-          await sync(runtime, workspaces)
-          return send(res, 200, accountView(runtime, workspaces, Boolean(remote)))
         } catch (error) {
-          await sync(undefined)
-          await client.logout(entry.token).catch(() => {})
-          throw error
+          await client.logout(login.accountToken).catch(() => {})
+          return send(res,502,{message:'VACP 已验证账号，但'+stage+'失败'+(error?.status?'（HTTP '+error.status+'）':'')+'。'})
         }
+        return send(res,200,await signedInView(await forConnection(entry),workspaces))
       } catch (error) {
+        if (error.code==='vacp_handshake') return send(res,502,{message:error.message})
+        if (loginInput && [400,403,409,429].includes(error?.status)) return send(res,error.status,{message:error.message})
+        if (loginInput && error?.status>=500) return send(res,502,{message:'VACP 登录服务返回 HTTP '+error.status+'，请检查服务端日志。'})
         const message = error?.status === 401 ? (loginInput?.code ? '授权码无效、已使用或已过期，请重新打开授权页。' : '邮箱或密码不正确。') : '无法连接 VACP，请检查服务地址、证书指纹和服务端加密入口。'
         return send(res, error?.status === 401 ? 401 : 502, { message })
       }

@@ -5,22 +5,24 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer } from 'ws'
 import { accountHash, readInstance, rememberInstance } from './agent-plugin-sessions.js'
+import {devices,deviceKey} from './agent-presence.js'
 import { pool } from './database.js'
 import { actor, uuid } from './identity.js'
 import type { WorkspaceRequest } from './workspace-access.js'
 import { readFileRelaySettings, promptFiles, reserveFileRelay, validFilename } from './file-relay-settings.js'
-import { bindTeamDevice,claimTeamDshTask,finishTeamDshTask,updateTeamDshDraft } from './team-dsh.js'
+import { bindTeamDevice,disableTeamDevice,claimTeamDshTask,delegateTeamDshTask,finishTeamDshTask,missingTeamImages,restoreTeamImages,updateTeamDshDraft } from './team-dsh.js'
 
-type Scope = { id: string; userId: string; name: string }
+type Scope = { id: string; userId: string; name: string; email: string; serviceAlias?: string|null }
 type SharedSession = { id: string; title: string; updatedAt: number; groups: string[] }
 type LocalGroup = { id: string; name: string; canCreate?: boolean; workspaceShared?: boolean; membersCanChangePermissions?: boolean }
 type Delivery = 'pending' | 'accepted' | 'rejected' | 'unknown'
+type TeamSettings = {enabled:boolean;webAllowed:boolean}
 type FileCard = { name: string; bytes: number }
-type Message = { seq: number; role: 'user' | 'assistant'; text: string; files?: FileCard[] }
+type Message = { seq: number; role: 'user' | 'assistant'; text: string; files?: FileCard[]; wireId?:string }
 type ModelSelection = { provider:string; model:string; reasoningEffort?:string }
 type Choice = {id:string;name:string}
 type PermissionSettings = { current:string; options:Choice[] }
-type ModelCatalogue = { current:ModelSelection|null; fallback:ModelSelection|null;
+type ModelCatalogue = { teamwork?:boolean; current:ModelSelection|null; fallback:ModelSelection|null;
   groups:{id:string;name:string;models:(Choice & {reasoning?:{efforts:Choice[];defaultEffort?:string}})[]}[];
   permissions?:PermissionSettings }
 const traceTypes=['turn/start','turn/end','step/start','step/end','request/header','tool/call',
@@ -40,7 +42,10 @@ type Frame = { type: 'snapshot'; messages: Message[]; draft: string; running?: b
   | { type: 'telemetry'; stats:SessionStats; trace?:TraceEntry[] }
   | { type: 'state'; result: string }
 type Watch = { session: string; userId: string; answerableQuestion?:string; emit: (frame: Frame) => void; end: () => void }
-type Device = Scope & {
+export type Device = Scope & {
+  teamSettings?:TeamSettings; teamSync?:Promise<void>; teamCapabilities?:{files:boolean;members:boolean;delegation:boolean;nativeTeamwork:boolean}
+  teamChange?:{id:string;finish:(settings?:TeamSettings)=>void}
+  recoverImages?:boolean; imageRequest?:{id:string;finish:(files?:unknown[])=>void}
   routeId: string; instanceId?: string; hostName?: string; pluginVersion?: string; lastSeen: number; teamNode?:string
   workspace: string; ws: WebSocket; ready: boolean; files: boolean; canCreate: boolean; sessions: Map<string, SharedSession>
   modelRouting: boolean
@@ -55,8 +60,6 @@ type Device = Scope & {
   creation?: { id: string; finish: (result?: SharedSession | false) => void }
 }
 
-const devices = new Map<string, Device>()
-const deviceKey = (workspace: string, account: string) => workspace + '/' + account
 const sessionId = (id: unknown): id is string => typeof id === 'string' && /^[a-z0-9_-]{1,160}$/i.test(id)
 const wireLimit = 512 * 1024
 const defaultScope = 'default'
@@ -79,11 +82,16 @@ function canChangePermissions(device: Device, userId: string, session?: SharedSe
   return device.userId===userId || visibleGroups(device,userId)
     .some(group=>group.membersCanChangePermissions===true && session?.groups.includes(group.id))
 }
-function sessionView(device: Device, userId: string, session: SharedSession) {
+function canConfigureChat(device: Device, access: ChatAccess) {
+  return device.userId===access.userId || access.managedSpaces.has(device.workspace)
+}
+function sessionView(device: Device, access: ChatAccess, session: SharedSession) {
+  const userId=access.userId
+  const configurable=canConfigureChat(device,access)
   const owner = device.userId===userId
   return {...session,groups:owner ? session.groups :
     visibleGroups(device,userId).filter(group=>session.groups.includes(group.id)).map(group=>group.id),
-    files:device.files,modelPicker:device.modelPicker,canChangePermissions:canChangePermissions(device,userId,session)}
+    files:device.files,modelPicker:configurable && device.modelPicker,canChangePermissions:configurable && canChangePermissions(device,userId,session)}
 }
 function object(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? value as Record<string, unknown> : {}
@@ -123,10 +131,10 @@ function readTrace(value:unknown):TraceEntry|undefined {
 }
 
 function readModelCatalogue(value:unknown):ModelCatalogue|undefined {
-  const {current,fallback,groups,permissions}=object(value)
+  const {current,fallback,groups,permissions,teamwork}=object(value)
   if (!Array.isArray(groups)) return
   const permission=object(permissions)
-  return { current:readModel(current)??null,fallback:readModel(fallback)??null,
+  return { ...(typeof teamwork==='boolean'?{teamwork}:{}),current:readModel(current)??null,fallback:readModel(fallback)??null,
     ...(modelField(permission.current)?{permissions:{current:permission.current,options:readChoices(permission.options)}}:{}),
     groups:groups.flatMap(value=>{
       const {id,name,models}=object(value)
@@ -143,14 +151,15 @@ function readModelCatalogue(value:unknown):ModelCatalogue|undefined {
 }
 
 function readMessage(value: unknown): Message | undefined {
-  const {seq, role, text, files: rawFiles} = object(value)
+  const {seq, role, text, files: rawFiles, wireId} = object(value)
   if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0 ||
     (role !== 'user' && role !== 'assistant') || typeof text !== 'string' || text.length > 8000) return
   const files = Array.isArray(rawFiles) ? rawFiles.slice(0, 12).flatMap(item => {
     const { name, bytes } = object(item)
     return validFilename(name) && typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes >= 0 ? [{ name, bytes }] : []
   }) : []
-  return {seq, role, text, ...(files.length ? { files } : {})}
+  return {seq, role, text, ...(files.length ? { files } : {}),
+    ...(role==='user' && typeof wireId==='string' && uuid.test(wireId) ? {wireId} : {})}
 }
 
 
@@ -213,25 +222,30 @@ function readFrame(value: unknown): Frame | undefined {
 }
 
 const pendingScopes=new Map<string,Promise<Scope|undefined>>()
-function scope(workspace:string,account:{tokenHash:string}|{id:string}) {
+function scope(workspace:string,account:{tokenHash:string}|{id:string},instanceId?:string) {
   if(!('id' in account))return readScope(workspace,account)
-  const key=workspace+'/'+account.id
+  const key=workspace+'/'+account.id+'/'+(instanceId??'')
   const existing=pendingScopes.get(key)
   if(existing)return existing
-  const result=readScope(workspace,account).finally(()=>pendingScopes.delete(key))
+  const result=readScope(workspace,account,instanceId).finally(()=>pendingScopes.delete(key))
   pendingScopes.set(key,result)
   return result
 }
-async function readScope(workspace: string, account: { tokenHash: string } | { id: string }) {
+async function readScope(workspace: string, account: { tokenHash: string } | { id: string }, instanceId?:string) {
   const { rows: [result] } = await pool.query<Scope>(`
-    SELECT a.id,a.user_id AS "userId",a.device AS name
-    FROM vacp_plugin_accounts a
+    SELECT a.id,a.user_id AS "userId",a.device AS name,u.email,i.service_alias AS "serviceAlias"
+    FROM vacp_plugin_accounts a LEFT JOIN vacp_plugin_account_instances i ON i.account_id=a.id AND i.id=$3::uuid
+    JOIN vacp_users u ON u.id=a.user_id
     WHERE a.${'id' in account ? 'id' : 'token_hash'}=$2 AND a.plugin='dsh'
-      AND a.expires_at>now() AND ($1::uuid IS NULL OR (
+      AND a.expires_at>now() AND a.closed_at IS NULL AND i.closed_at IS NULL
+      AND ($3::uuid IS NOT NULL OR NOT EXISTS(SELECT 1 FROM vacp_plugin_account_instances x WHERE x.account_id=a.id AND x.closed_at IS NOT NULL))
+      AND ($1::uuid IS NULL OR (
+        NOT EXISTS (SELECT 1 FROM vacp_agent_workspace_devices d WHERE d.workspace_id=$1 AND d.account_id=a.id
+          AND ($3::uuid IS NULL OR d.instance_id IN (a.id,$3::uuid)) AND d.closed_at IS NOT NULL) AND
         EXISTS (SELECT 1 FROM vacp_members m WHERE m.user_id=a.user_id AND m.workspace_id=$1 AND m.role<>'viewer')
         AND NOT EXISTS (SELECT 1 FROM vacp_plugin_workspace_revocations r WHERE r.account_id=a.id AND r.workspace_id=$1)
       ))
-  `, [workspace===defaultScope ? null : workspace, 'id' in account ? account.id : account.tokenHash])
+  `, [workspace===defaultScope ? null : workspace, 'id' in account ? account.id : account.tokenHash,instanceId??null])
   return result
 }
 
@@ -239,6 +253,52 @@ function tell(device: Device, msg: object) {
   if (device.ws.readyState !== WebSocket.OPEN || device.ws.bufferedAmount > wireLimit) return false
   device.ws.send(JSON.stringify(msg))
   return true
+}
+
+async function recoverMissingImages(device:Device,node:string) {
+  const current=()=>device.teamNode===node && device.teamSettings?.enabled===true &&
+    devices.get(deviceKey(device.workspace,device.routeId))===device && device.ws.readyState===WebSocket.OPEN
+  const jobs=await missingTeamImages(node)
+  for (const job of jobs) {
+    if (!current() || device.imageRequest) return
+    const id=randomUUID()
+    const files=await new Promise<unknown[]|undefined>(resolve=>{
+      const finish=(value?:unknown[])=>{
+        clearTimeout(timer)
+        if (device.imageRequest?.id===id) device.imageRequest=undefined
+        resolve(value)
+      }
+      const timer=setTimeout(finish,12_000)
+      device.imageRequest={id,finish}
+      if (!tell(device,{...job,type:'team-image-request',request:id})) finish()
+    })
+    if (!files || !current()) return
+    if (files.length) await restoreTeamImages(node,job.id,files)
+    console.info('Team image recovery',job.id,files.length?'received':'source unavailable')
+  }
+}
+
+function applyTeamSettings(device:Device,settings:TeamSettings) {
+  const previous=device.teamSettings
+  device.teamSettings=settings
+  if (previous?.enabled===settings.enabled) return device.teamSync
+  const sync=(device.teamSync??Promise.resolve()).then(async()=>{
+    const instance=device.instanceId
+    if (!instance || device.workspace===defaultScope || devices.get(deviceKey(device.workspace,device.routeId))!==device) return
+    if (settings.enabled) {
+      device.teamNode=await bindTeamDevice(device.workspace,device.id,instance,
+        device.name+' · '+device.hostName+' · '+instance.slice(0,8),!!device.teamCapabilities?.files,!!device.teamCapabilities?.members,true)
+      if (device.recoverImages) void recoverMissingImages(device,device.teamNode).catch(()=>{
+        console.warn('Team image recovery deferred for device',instance.slice(0,8))
+      })
+    } else {
+      device.imageRequest?.finish()
+      await disableTeamDevice(device.workspace,device.id,instance)
+    }
+  })
+  device.teamSync=sync
+  void sync.catch(()=>device.ws.terminate())
+  return sync
 }
 
 function receive(device: Device, msg: Record<string, unknown>) {
@@ -257,7 +317,7 @@ function receive(device: Device, msg: Record<string, unknown>) {
     const sessions = msg.paged === true ? device.pendingCatalogue : new Map<string, SharedSession>()
     if (!sessions) { device.ws.close(1008); return }
     for (const item of msg.sessions) {
-      if (sessionId(item?.id) && typeof item.title === 'string') {
+      if (sessionId(item?.id) && !item.id.toLowerCase().startsWith('session-vacp-team-') && typeof item.title === 'string') {
         sessions.set(item.id, { id: item.id, title: item.title.slice(0, 160),
           updatedAt: Number.isSafeInteger(item.updatedAt) ? item.updatedAt : 0,
           groups:Array.isArray(item.groups) ? item.groups.slice(0,1000).filter(sessionId) : [] })
@@ -272,11 +332,28 @@ function receive(device: Device, msg: Record<string, unknown>) {
     device.sessions = sessions
     device.canCreate = msg.canCreate === true
     device.ready = true
+    const settings=object(msg.teamSettings)
+    if (device.instanceId && device.workspace!==defaultScope && typeof settings.enabled==='boolean' && typeof settings.webAllowed==='boolean') {
+      void applyTeamSettings(device,{enabled:settings.enabled,webAllowed:settings.webAllowed})
+    }
     for (const watch of device.watches.values()) {
       if (!canSeeSession(device,watch.userId,sessions.get(watch.session))) watch.end()
     }
   }
   if (typeof msg.id !== 'string') return
+  if (msg.type==='team-images' && device.imageRequest?.id===msg.id) {
+    device.imageRequest.finish(Array.isArray(msg.files) && msg.files.length<=3 ? msg.files : undefined)
+    return
+  }
+  if (msg.type==='team-configured' && device.teamChange?.id===msg.id) {
+    const state=object(msg.teamSettings)
+    const change=device.teamChange
+    if (msg.ok===true && state.webAllowed===true && typeof state.enabled==='boolean') {
+      const settings={enabled:state.enabled,webAllowed:true}
+      void Promise.resolve(applyTeamSettings(device,settings)).then(()=>change.finish(settings),()=>change.finish())
+    } else change.finish()
+    return
+  }
   if (msg.type==='model-response') {
     const pending=device.modelQueries.get(msg.id)
     if (pending && device.sessions.has(pending.session)) pending.finish(msg.result)
@@ -289,7 +366,8 @@ function receive(device: Device, msg: Record<string, unknown>) {
   if (msg.type==='team-draft' && device.teamNode && uuid.test(msg.id) && typeof msg.text==='string' &&
     msg.text.length<=8000 && typeof msg.revision==='number' && Number.isSafeInteger(msg.revision) &&
     msg.revision>0 && msg.revision<=100_000) {
-    void updateTeamDshDraft(device.teamNode,msg.id,msg.revision,msg.text).catch(()=>device.ws.terminate())
+    void updateTeamDshDraft(device.teamNode,msg.id,msg.revision,msg.text,
+      typeof msg.lease==='string' && uuid.test(msg.lease)?msg.lease:null).catch(()=>device.ws.terminate())
     return
   }
   if (msg.type === 'create-result' && device.creation?.id === msg.id) {
@@ -299,11 +377,20 @@ function receive(device: Device, msg: Record<string, unknown>) {
   }
   if (msg.type==='team-result' && device.teamNode && uuid.test(msg.id)) {
     device.teamFiles.get(msg.id)?.()
+    const lease=typeof msg.lease==='string' && uuid.test(msg.lease)?msg.lease:null
+    if (msg.status==='delegate' && lease) {
+      void delegateTeamDshTask(device.teamNode,msg.id,lease,msg.assignments).catch(()=>device.ws.terminate())
+      return
+    }
     const text=typeof msg.text==='string' ? msg.text.slice(0,8000) : ''
     const error=msg.status==='completed' && text ? null : msg.reason==='model'
       ? 'DSH 无法使用已配置的网关模型，请检查模型同步、可用状态和会话。'
+      : msg.reason==='read-only' ? 'DSH 无法启用只读权限，本次复核未执行。'
+      : msg.reason==='teamwork' ? '此设备未加载 DSH 智能体团队协作服务。'
+      : msg.reason==='team-permission' ? 'DSH 无法应用 Team 命令审批设置，请在该设备的 VACP 插件检查权限预设。'
       : 'DSH 未返回可展示结果，请在专用会话查看详情。'
-    void finishTeamDshTask(device.teamNode,msg.id,error ? null : text,error).catch(()=>device.ws.terminate())
+    const session=typeof msg.nativeSessionId==='string' && msg.nativeSessionId.length<=128 ? msg.nativeSessionId : null
+    void finishTeamDshTask(device.teamNode,msg.id,error ? null : text,error,session,lease,msg.files).catch(()=>device.ws.terminate())
     return
   }
   if (msg.type === 'frame') {
@@ -351,17 +438,27 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
       ws.ping()
       checking = true
       try {
-        if (!await scope(device.workspace, { id: device.id })) ws.close(1008)
+        if (!await scope(device.workspace, { id: device.id },device.instanceId)) ws.close(1008)
         else {
           tell(device, { type: 'heartbeat' })
-          if (device.teamNode && device.ws.readyState===WebSocket.OPEN &&
+          if (device.teamNode && device.teamSettings?.enabled!==false && device.ws.readyState===WebSocket.OPEN &&
             devices.get(deviceKey(device.workspace,device.routeId))===device) {
             const task=await claimTeamDshTask(device.teamNode)
             if (task) {
               const {packet,releaseFiles}=task
+              if (packet.context.delegated && !device.teamCapabilities?.delegation) {
+                releaseFiles?.()
+                await finishTeamDshTask(device.teamNode,packet.id,null,'请更新 Leader 的 VACP 插件后重新发起汇总。',null,packet.lease)
+                return
+              }
+              if (packet.context.dshTeamwork && !device.teamCapabilities?.nativeTeamwork) {
+                releaseFiles?.()
+                await finishTeamDshTask(device.teamNode,packet.id,null,'请更新该设备的 VACP 插件，以执行启用了 DSH 团队协作的任务。',null,packet.lease)
+                return
+              }
               if (packet.model && !device.modelRouting) {
                 releaseFiles?.()
-                await finishTeamDshTask(device.teamNode,packet.id,null,'请更新 DSH 的 VACP 插件，以使用工作空间模型。')
+                await finishTeamDshTask(device.teamNode,packet.id,null,'请更新 DSH 的 VACP 插件，以使用工作空间模型。',null,packet.lease)
                 return
               }
               if (releaseFiles) {
@@ -391,6 +488,8 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
       if (devices.get(key) === device) devices.delete(key)
       for (const watch of device.watches.values()) watch.end()
       for (const query of device.modelQueries.values()) query.finish()
+      device.teamChange?.finish()
+      device.imageRequest?.finish()
       for (const settle of device.prompts.values()) settle('unknown')
       for (const release of device.teamFiles.values()) release()
       device.creation?.finish()
@@ -399,6 +498,7 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
       try {
         if (binary) { ws.close(1003); return }
         const msg = object(JSON.parse(data.toString()))
+        if (ws.readyState!==WebSocket.OPEN) return
         if (device) { receive(device, msg); return }
         if (authorizing || msg.type !== 'hello' || msg.v !== 1 || typeof msg.workspace !== 'string' ||
           (!uuid.test(msg.workspace) && msg.workspace!==defaultScope) || typeof msg.token !== 'string') {
@@ -406,17 +506,21 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
           return
         }
         authorizing = true
-        const account = await scope(msg.workspace, { tokenHash: accountHash({headers:{ authorization:'Bearer ' + msg.token }}) })
+        const instance = msg.instance === undefined ? undefined : readInstance(msg.instance)
+        const account = await readScope(msg.workspace, { tokenHash: accountHash({headers:{ authorization:'Bearer ' + msg.token }}) },instance?.id)
         if (ws.readyState !== WebSocket.OPEN) return
         if (!account) { ws.close(1008); return }
-        const instance = msg.instance === undefined ? undefined : readInstance(msg.instance)
         if (instance) await rememberInstance(account.id,instance)
+        if (msg.workspace!==defaultScope) await pool.query(`INSERT INTO vacp_agent_workspace_devices(workspace_id,account_id,instance_id)
+          VALUES($1,$2,$3) ON CONFLICT DO NOTHING`,[msg.workspace,account.id,instance?.id??account.id])
         const teamNode=instance && msg.team===true && msg.workspace!==defaultScope
-          ? await bindTeamDevice(msg.workspace,account.id,instance.id,account.name+' · '+instance.hostName+' · '+instance.id.slice(0,8),msg.teamFiles===true)
+          ? await bindTeamDevice(msg.workspace,account.id,instance.id,account.name+' · '+instance.hostName+' · '+instance.id.slice(0,8),msg.teamFiles===true,msg.teamMembers===true)
           : undefined
         if (ws.readyState !== WebSocket.OPEN) return
         clearTimeout(hello)
         device = { ...account, routeId: instance ? account.id + '~' + instance.id : account.id,
+          recoverImages:msg.teamImageRecovery===true,
+          teamCapabilities:{files:msg.teamFiles===true,members:msg.teamMembers===true,delegation:msg.teamDelegation===true,nativeTeamwork:msg.nativeTeamwork===true},
           instanceId: instance?.id, hostName: instance?.hostName, pluginVersion: instance?.pluginVersion,
           lastSeen: Date.now(), teamNode, workspace: msg.workspace, ws, ready: false, files: msg.files === true,
           sessions: new Map(), watches: new Map(), prompts: new Map(), teamFiles:new Map(), canCreate: false,
@@ -424,6 +528,7 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
         const key = deviceKey(device.workspace, device.routeId)
         devices.get(key)?.ws.close(4001, 'replaced')
         devices.set(key, device)
+        if (!await readScope(device.workspace,{id:account.id},instance?.id)) { ws.close(1008);return }
         tell(device, { type: 'welcome', v: 1, catalogPages: true })
       } catch { ws.close(1008) }
     })
@@ -437,15 +542,16 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
 
 async function chatAccess(req: WorkspaceRequest, workspace?: string) {
   const user = await actor(req)
-  if (workspace===defaultScope) return {userId:user.id,spaces:new Map<string,string>()}
+  if (workspace===defaultScope) return {userId:user.id,spaces:new Map<string,string>(),managedSpaces:new Set<string>()}
   if (workspace!==undefined && !uuid.test(workspace)) throw new NotFoundException()
-  const {rows} = await pool.query<{id:string;name:string}>(`
-    SELECT w.id,w.name FROM vacp_workspaces w JOIN vacp_members m ON m.workspace_id=w.id
+  const {rows} = await pool.query<{id:string;name:string;role:string}>(`
+    SELECT w.id,w.name,m.role FROM vacp_workspaces w JOIN vacp_effective_members m ON m.workspace_id=w.id
     WHERE m.user_id=$1 AND m.role<>'viewer' AND ($2::uuid IS NULL OR w.id=$2)
   `,[user.id,workspace??null])
   const spaces = new Map(rows.map(row=>[row.id,row.name]))
   if (workspace!==undefined && !spaces.has(workspace)) throw new NotFoundException()
-  return {userId:user.id,spaces}
+  const managedSpaces=new Set(rows.filter(row=>['owner','admin','maintainer'].includes(row.role)).map(row=>row.id))
+  return {userId:user.id,spaces,managedSpaces}
 }
 
 type ChatAccess = Awaited<ReturnType<typeof chatAccess>>
@@ -458,39 +564,74 @@ async function getDevice(req: WorkspaceRequest, workspace: string, id: string, s
   const access = await chatAccess(req, workspace)
   const device = devices.get(deviceKey(workspace, id))
   if (!device?.ready || !canSeeDevice(device,access) ||
-    !await scope(workspace, { id: device.id }) || devices.get(deviceKey(workspace, id)) !== device ||
+    !await scope(workspace, { id: device.id },device.instanceId) || devices.get(deviceKey(workspace, id)) !== device ||
     !canSeeDevice(device,access) || device.ws.readyState !== WebSocket.OPEN ||
     (session && !canSeeSession(device,access.userId,device.sessions.get(session)))) {
     throw new NotFoundException('设备离线或会话授权已失效')
   }
-  return {device,userId:access.userId}
+  return {device,userId:access.userId,access}
 }
 
 async function onlineDevices(access: ChatAccess, workspace?: string, id?: string) {
   const candidates = [...devices.values()].filter(device => device.ready && (!workspace || device.workspace===workspace) &&
     (id===undefined || device.routeId===id) &&
     canSeeDevice(device,access) && device.ws.readyState===WebSocket.OPEN)
-  const allowed = await Promise.all(candidates.map(device=>scope(device.workspace,{id:device.id})))
+  const allowed = await Promise.all(candidates.map(device=>scope(device.workspace,{id:device.id},device.instanceId)))
+  candidates.forEach((device,index)=>{device.serviceAlias=allowed[index]?.serviceAlias})
   return candidates.filter((device,index)=>allowed[index] && devices.get(deviceKey(device.workspace,device.routeId))===device &&
     canSeeDevice(device,access) && device.ws.readyState===WebSocket.OPEN)
 }
 
-const deviceInfo = (device: Device) => ({id:device.routeId,name:device.name,hostName:device.hostName,
+const deviceInfo = (device: Device) => ({id:device.routeId,name:device.name,hostName:device.hostName,serviceAlias:device.serviceAlias,
   instanceId:device.instanceId ?? device.id,pluginVersion:device.pluginVersion,lastSeen:new Date(device.lastSeen).toISOString()})
 
 @Controller(['api/v1/workspaces/:workspace/dsh-conversations','api/v1/dsh-conversations'])
 export class DshConversationsController {
+  @Get('team-hosts')
+  @Header('Cache-Control','no-store')
+  async teamHosts(@Req() req:WorkspaceRequest,@Param('workspace') workspace:string) {
+    if (!uuid.test(workspace??'')) throw new NotFoundException()
+    const access=await chatAccess(req,workspace)
+    const hosts=await onlineDevices(access,workspace)
+    return hosts.filter(d=>d.userId===access.userId && d.teamSettings).map(d=>({...deviceInfo(d),...d.teamSettings}))
+  }
+
+  @Put(':device/team-execution')
+  async setTeamExecution(@Req() req:WorkspaceRequest,@Param('workspace') workspace:string,
+    @Param('device') id:string,@Body() body:unknown) {
+    if (!uuid.test(workspace??'')) throw new NotFoundException()
+    const enabled=object(body).enabled
+    if (typeof enabled!=='boolean') throw new BadRequestException('请选择 Team 执行状态')
+    const {device,userId}=await getDevice(req,workspace,id)
+    if (device.userId!==userId || !device.teamSettings?.webAllowed) throw new ForbiddenException('请先在自己的 DSH 插件中允许从 Web 配置')
+    if (device.teamChange) throw new ConflictException('正在更新此设备，请稍后再试')
+    const requestId=randomUUID()
+    const saved=await new Promise<TeamSettings|undefined>(resolve=>{
+      function finish(settings?:TeamSettings) {
+        clearTimeout(timer)
+        device.teamChange=undefined
+        resolve(settings)
+      }
+      const timer=setTimeout(finish,8000)
+      device.teamChange={id:requestId,finish}
+      if (!tell(device,{type:'team-configure',id:requestId,enabled})) finish()
+    })
+    if (!saved || saved.enabled!==enabled) throw new ConflictException('DSH 未确认更改，请刷新设备状态')
+    return saved
+  }
+
   @Get('devices')
   @Header('Cache-Control','no-store')
   async discover(@Req() req: WorkspaceRequest, @Param('workspace') workspace?: string) {
     const access = await chatAccess(req,workspace)
     const online = await onlineDevices(access,workspace)
-    const result = new Map<string,ReturnType<typeof deviceInfo> & {scopes:{id:string;name:string}[];groups:LocalGroup[];supportsGroups:boolean}>()
+    const result = new Map<string,ReturnType<typeof deviceInfo> & {email:string;plugin:'dsh';scopes:{id:string;name:string}[];groups:LocalGroup[];supportsGroups:boolean}>()
     for (const device of online) {
+      if (device.teamSettings && !device.groups?.length && !device.sessions.size && !device.canCreate) continue
       const name = device.workspace===defaultScope ? '默认（无工作空间）' : access.spaces.get(device.workspace)
       if (name===undefined || devices.get(deviceKey(device.workspace,device.routeId))!==device ||
         device.ws.readyState!==WebSocket.OPEN) continue
-      const item = result.get(device.routeId) ?? {...deviceInfo(device),scopes:[],groups:[],supportsGroups:false}
+      const item = result.get(device.routeId) ?? {...deviceInfo(device),email:device.email,plugin:'dsh',scopes:[],groups:[],supportsGroups:false}
       item.scopes.push({id:device.workspace,name})
       if (device.groups) {
         item.supportsGroups=true
@@ -517,7 +658,7 @@ export class DshConversationsController {
     for (const source of sources) {
       for (const session of source.sessions.values()) {
         if (session.groups.includes(group) && !sessions.has(session.id)) {
-          sessions.set(session.id,{...sessionView(source,access.userId,session),scope:source.workspace})
+          sessions.set(session.id,{...sessionView(source,access,session),scope:source.workspace})
         }
       }
     }
@@ -539,25 +680,25 @@ export class DshConversationsController {
     const online = await onlineDevices(access,workspace,id)
     return online.map(device=>({...deviceInfo(device),files:device.files,canCreate:device.userId===access.userId && device.canCreate,
       sessions:[...device.sessions.values()].filter(session=>canSeeSession(device,access.userId,session))
-        .sort((left,right)=>right.updatedAt-left.updatedAt).map(session=>sessionView(device,access.userId,session))}))
+        .sort((left,right)=>right.updatedAt-left.updatedAt).map(session=>sessionView(device,access,session))}))
   }
 
   @Post(':device/sessions')
   async create(@Req() req: WorkspaceRequest, @Param('workspace') workspace = defaultScope,
     @Param('device') id: string, @Body() body?: { id?: unknown; group?: unknown }) {
     if (typeof body?.id !== 'string' || !uuid.test(body.id)) throw new BadRequestException('无效的新建请求')
-    const {device,userId} = await getDevice(req, workspace, id)
+    const {device,userId,access} = await getDevice(req, workspace, id)
     const group=body.group
     if ((group===undefined && device.userId!==userId) ||
       (group!==undefined && (!sessionId(group) || !visibleGroups(device,userId).some(item=>item.id===group)))) {
       throw new ForbiddenException('DSH 工作区授权已失效')
     }
-    if (!canCreateIn(device,group)) throw new ForbiddenException('请在该客户端的 Chat 授权中为所选工作区允许新建会话')
+    if (!canCreateIn(device,group)) throw new ForbiddenException('请在该客户端的 Chat / Team 授权中为所选工作区允许新建会话')
     const requestId = body.id.toLowerCase()
     const existing = device.sessions.get(createdSessionId(workspace,requestId))
     if (existing) {
       if (group!==undefined && !existing.groups.includes(group)) throw new ConflictException('新建请求已用于其他 DSH 工作区')
-      return sessionView(device,userId,existing)
+      return sessionView(device,access,existing)
     }
     if (device.creation) throw new ConflictException('该客户端正在创建会话，请稍后重试')
     const result = await new Promise<SharedSession | false | undefined>(resolve => {
@@ -577,12 +718,15 @@ export class DshConversationsController {
       throw new ForbiddenException('新建或会话授权已撤销')
     }
     if (group!==undefined && !result.groups.includes(group)) throw new ConflictException('新会话未加入所选 DSH 工作区')
-    return sessionView(device,userId,result)
+    return sessionView(device,access,result)
   }
 
   private async modelRequest(req:WorkspaceRequest,workspace:string,id:string,session:string,
-    update?:{question:{id:string;answers:unknown[]}}|{selection:ModelSelection}|{permission:{preset:string;confirmed:boolean}}) {
-    const {device,userId}=await getDevice(req,workspace,id,session)
+    update?:{question:{id:string;answers:unknown[]}}|{teamwork:boolean}|{selection:ModelSelection}|{permission:{preset:string;confirmed:boolean}}) {
+    const {device,userId,access}=await getDevice(req,workspace,id,session)
+    const configurable=canConfigureChat(device,access)
+    if (update && !('question' in update) && !configurable)
+      throw new ForbiddenException('配置共享 Chat 需要工作空间维护权限')
     const permissionUpdate = update && 'permission' in update ? update.permission : undefined
     if (update && 'question' in update && userId!==device.userId &&
       !Array.from(device.watches.values()).some(watch=>watch.session===session && watch.userId===userId &&
@@ -610,7 +754,7 @@ export class DshConversationsController {
     })
     if ((await getDevice(req,workspace,id,session)).device!==device) throw new ConflictException('客户端已重新连接，请重试')
     if (result===undefined) throw new HttpException(update && 'question' in update?'DSH 未确认回答，请重连后查看问题状态':'DSH 未确认模型请求，请刷新后重试',HttpStatus.GATEWAY_TIMEOUT)
-    return {result,canChange:canChangePermissions(device,userId,device.sessions.get(session))}
+    return {result,canChange:configurable && canChangePermissions(device,userId,device.sessions.get(session))}
   }
 
   @Put(':device/:session/question')
@@ -633,6 +777,16 @@ export class DshConversationsController {
     if (!value) throw new ConflictException('无法读取 DSH 模型列表，请在客户端检查可用模型')
     if (!canChange && value.permissions) value.permissions.options = []
     return value
+  }
+
+  @Put(':device/:session/teamwork')
+  async teamwork(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
+    @Param('device') id:string,@Param('session') session:string,@Body() body:unknown) {
+    const {enabled}=object(body)
+    if (typeof enabled!=='boolean') throw new BadRequestException('协作状态无效')
+    const {result}=await this.modelRequest(req,workspace,id,session,{teamwork:enabled})
+    if (object(result).teamwork!==enabled) throw new ConflictException('DSH 未确认协作设置，请检查宿主与插件版本')
+    return {enabled}
   }
 
   @Put(':device/:session/model')
@@ -697,6 +851,18 @@ export class DshConversationsController {
       if (response.writableEnded) return
       if (response.writableLength>512*1024) return end()
       response.write('data: ' + JSON.stringify(frame) + '\n\n')
+      const messages=frame.type==='snapshot' ? frame.messages : frame.type==='message' ? [frame.message] : []
+      const ids=messages.flatMap(message=>message.wireId ? [message.wireId] : [])
+      if (ids.length) {
+        // Resolve server-issued receipts in a batch without blocking the conversation stream.
+        void pool.query(`SELECT p.wire_id AS "wireId",COALESCE(u.nickname,u.email) AS name,p.user_id=$4 AS own
+          FROM vacp_remote_prompts p JOIN vacp_users u ON u.id=p.user_id
+          WHERE p.device_route=$1 AND p.native_session=$2 AND p.wire_id=ANY($3::uuid[])`,[id,session,ids,userId])
+          .then(({rows})=>{
+            if (rows.length && device.watches.has(watch) && !response.writableEnded)
+              response.write('data: '+JSON.stringify({type:'authors',authors:rows})+'\n\n')
+          }).catch(()=>{/* Keep the generic user label when attribution is unavailable. */})
+      }
       if (frame.type==='question') {hasNativeCard=Boolean(frame.pending);desktopHint=false}
       if (frame.type==='owner-action' || frame.type==='desktop-action') {hasNativeCard=true;desktopHint=false}
       if (frame.type==='snapshot' || frame.type==='state') {openQuestions.clear();hasNativeCard=false;desktopHint=false}
@@ -729,10 +895,11 @@ export class DshConversationsController {
       files.length ? [id, session, body.text, files] : [id, session, body.text],
     )).digest('hex')
     const keys = [workspace===defaultScope ? null : workspace, userId, requestId]
+    const wireId = randomUUID()
     const inserted = await pool.query(`
-      INSERT INTO vacp_remote_prompts(workspace_id,user_id,id,fingerprint,status)
-      VALUES($1,$2,$3,$4,'pending') ON CONFLICT DO NOTHING
-    `, [...keys, fingerprint])
+      INSERT INTO vacp_remote_prompts(workspace_id,user_id,id,fingerprint,status,wire_id,device_route,native_session)
+      VALUES($1,$2,$3,$4,'pending',$5,$6,$7) ON CONFLICT DO NOTHING
+    `, [...keys, fingerprint,wireId,id,session])
     if (!inserted.rowCount) {
       const { rows: [previous] } = await pool.query<{ fingerprint: string; status: Delivery }>(`
         SELECT fingerprint,CASE WHEN status='pending' AND created_at<now()-interval '15 seconds'
@@ -749,7 +916,6 @@ export class DshConversationsController {
     let delivery: Delivery
     try {
       const current = await getDevice(req,workspace,id,session).catch(()=>undefined)
-      const wireId = randomUUID()
       delivery = current?.device!==device ? 'rejected' : await new Promise<Delivery>(resolve => {
         const timer = setTimeout(() => settle('unknown'), 8000)
         function settle(status: Delivery) {

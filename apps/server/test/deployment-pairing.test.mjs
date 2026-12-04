@@ -4,6 +4,7 @@ import { createHash, X509Certificate } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
+import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -11,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Module } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
 import { FastifyAdapter } from '@nestjs/platform-fastify'
-import { parsePairing } from '../../android/src/connections.ts'
+import { parsePairing } from '../../mobile-android/src/connections.ts'
 import { restoreSavedGrant, transportConfig } from '../../../plugins/dsh/encrypted-transport.js'
 
 const script = fileURLToPath(new URL('../../../scripts/deploy-pairing.mjs', import.meta.url))
@@ -97,6 +98,11 @@ test('provisioning reuses keys, validates supplied pairs and preserves the last 
 test('a downloaded DSH package, Web certificate and live TLS tunnel agree on the publishing origin and pin', async t => {
   const adapter = new FastifyAdapter()
   let protectedRequests = 0
+  let submissions = 0
+  adapter.getInstance().post('/probe-login',async (_req,reply) => {
+    submissions++
+    return reply.code(401).send({message:'fixture rejection'})
+  })
   adapter.getInstance().get('/health/live',() => { protectedRequests++; return {status:'ok'} })
   let apiPort
   const ingress = createServer((req,res) => {
@@ -127,7 +133,7 @@ test('a downloaded DSH package, Web certificate and live TLS tunnel agree on the
   const {pool} = await import('../dist/database.js')
   t.mock.method(pool,'query',async sql => {
     if (sql.includes('FROM vacp_sessions')) return {rows:[{id:'member'}]}
-    if (sql.includes('FROM vacp_members WHERE')) return {rows:[{role:'member'}]}
+    if (sql.includes('FROM vacp_workspaces w LEFT JOIN vacp_members')) return {rows:[{role:'member'}]}
     if (sql.startsWith('DELETE FROM vacp_plugin_install_links')) return {rows:[]}
     if (sql.includes('INSERT INTO vacp_plugin_install_links')) return {rows:[{expiresAt:new Date(Date.now()+600000)}]}
     if (sql.includes('SELECT 1 FROM vacp_plugin_install_links')) return {rowCount:1}
@@ -150,6 +156,10 @@ test('a downloaded DSH package, Web certificate and live TLS tunnel agree on the
   const [catalog] = await (await fetch(base,{headers})).json()
   assert.equal(catalog.certificate.fingerprint,fingerprint)
   assert.equal(catalog.releases[0].presetOrigin,origin)
+  assert.ok(catalog.releases[0].build>0)
+  const preview=await fetch(origin+'/api/v1/pairing/dsh/releases/0.0.1')
+  assert.equal(preview.status,200)
+  assert.deepEqual(await preview.json(),{release:{version:'0.0.1',build:catalog.releases[0].build}})
   const grant = await (await fetch(base+'/dsh/versions/0.0.1/install-link',{method:'POST',headers})).json()
   assert.equal(grant.origin,origin)
   const download = await fetch(new URL(grant.path,grant.origin))
@@ -159,9 +169,10 @@ test('a downloaded DSH package, Web certificate and live TLS tunnel agree on the
   const path = join(f.root,'download.tgz')
   writeFileSync(path,downloaded)
   execFileSync('tar',['-xzf',path,'-C',f.root])
+  assert.equal(JSON.parse(readFileSync(join(f.root,'package','package.json'),'utf8')).vacpBuild,catalog.releases[0].build)
   const pkg = await import(pathToFileURL(join(f.root,'package','encrypted-transport.js')).href)
   assert.equal(pkg.presetVacpAddress,origin)
-  assert.deepEqual(pkg.transportConfig(origin+'/'),{address:origin,fingerprint})
+  assert.deepEqual(pkg.transportConfig(origin+'/'),{address:origin,fingerprint,routeMode:'auto'})
   assert.equal(parsePairing(readFileSync(f.pairing,'utf8')).fingerprint,fingerprint)
   for (const other of [origin.replace('127.0.0.1','localhost'),origin.replace('http:','https:'), 'http://127.0.0.1:1']) {
     assert.throws(() => pkg.transportConfig(other), /fingerprint/)
@@ -172,8 +183,63 @@ test('a downloaded DSH package, Web certificate and live TLS tunnel agree on the
   assert.equal((await fetch(tunnel.address+'/health/live')).status,200)
   const wrong = await pkg.startEncryptedTransport(pkg.transportConfig(origin, '0'.repeat(64)))
   cleanups.push(() => wrong.close())
-  await assert.rejects(fetch(wrong.address+'/health/live',{signal:AbortSignal.timeout(5000)}))
+  const mismatch=await fetch(wrong.address+'/health/live',{signal:AbortSignal.timeout(5000)})
+  assert.equal(mismatch.status,502)
+  assert.match((await mismatch.json()).message,/指纹不匹配/)
   assert.equal(protectedRequests,1)
+
+  const proxy=createServer()
+  let allowProxy=false,connects=0
+  proxy.on('connect',(_request,socket,head)=>{
+    connects++
+    if (!allowProxy) return socket.destroy()
+    const upstream=connect(ingress.address().port,'127.0.0.1',()=>{
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      upstream.write(head)
+      socket.pipe(upstream).pipe(socket)
+    })
+    upstream.on('error',()=>socket.destroy())
+    socket.on('error',()=>upstream.destroy())
+    socket.on('close',()=>upstream.destroy())
+  })
+  proxy.listen(0,'127.0.0.1')
+  await once(proxy,'listening')
+  cleanups.push(()=>proxy.close())
+  const savedProxy=process.env.http_proxy
+  process.env.http_proxy='http://127.0.0.1:'+proxy.address().port
+  t.after(()=>{if(savedProxy===undefined)delete process.env.http_proxy;else process.env.http_proxy=savedProxy})
+  const open=async(pin,mode)=>{
+    const bridge=await pkg.startEncryptedTransport(pkg.transportConfig(origin,pin,mode))
+    cleanups.push(()=>bridge.close())
+    return bridge.address
+  }
+  const submit=address=>fetch(address+'/probe-login',{method:'POST',headers:{connection:'close'}})
+  const onlyProxy=await open(fingerprint,'proxy')
+  assert.equal((await submit(onlyProxy)).status,502)
+  assert.ok(connects>0)
+  assert.equal(submissions,0)
+  allowProxy=true
+  assert.equal((await submit(onlyProxy)).status,401)
+  assert.equal(submissions,1)
+  const viaProxyMismatch=await submit(await open('0'.repeat(64),'proxy'))
+  assert.match((await viaProxyMismatch.json()).message,/指纹不匹配/)
+  assert.equal(submissions,1)
+
+  // Simulate a host dispatcher that resets its WebSocket upgrades. Direct traffic uses the packaged runtime.
+  let hostAttempts=0
+  const NativeSocket=globalThis.WebSocket
+  t.mock.method(globalThis,'WebSocket',class extends NativeSocket {
+    constructor() { super('ws://127.0.0.1:'+proxy.address().port); hostAttempts++ }
+  })
+  proxy.on('upgrade',(_req,socket)=>socket.destroy())
+  const auto=await open(fingerprint,'auto')
+  assert.equal((await submit(auto)).status,401)
+  assert.equal((await submit(auto)).status,401)
+  assert.equal(hostAttempts,1)
+  assert.equal(submissions,3)
+  const viaDirectMismatch=await submit(await open('0'.repeat(64),'auto'))
+  assert.match((await viaDirectMismatch.json()).message,/指纹不匹配/)
+  assert.equal(submissions,3)
   // Updating PEM files on disk does not change the identity advertised by the running listener.
   writeFileSync(join(f.env.VACP_DEPLOY_DIR,'tls','cert.pem'),'replaced on disk')
   assert.equal(await (await fetch(origin+'/api/v1/pairing/dsh/certificate.pem')).text(),pem)

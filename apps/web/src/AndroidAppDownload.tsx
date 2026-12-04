@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Alert, Button, Card, Flex, Space, Spin, Tag, Typography } from 'antd'
 import { AndroidOutlined, DownloadOutlined } from '@ant-design/icons'
+import { ServicePairing, type PairingConfig } from './ServicePairing'
 
 type AndroidRelease = { filename:string; version:string; variant:'debug'|'release'; bytes:number; sha256:string; versionCode?:number; notes?:string }
 
@@ -9,7 +10,7 @@ export function AndroidAppDownload({workspaceId,api}:{
 }) {
   const base = 'workspaces/'+encodeURIComponent(workspaceId)+'/agent-plugins/apps/android'
   const [release,setRelease] = useState<AndroidRelease|null>()
-  const [pairing,setPairing] = useState<string>()
+  const [pairing,setPairing] = useState<PairingConfig>()
   const [error,setError] = useState('')
   const [revision,setRevision] = useState(0)
 
@@ -18,8 +19,8 @@ export function AndroidAppDownload({workspaceId,api}:{
     setRelease(undefined)
     setPairing(undefined)
     setError('')
-    api<{release:AndroidRelease|null;pairing?:object|null}>(base).then(result=>{
-      if (active) {setRelease(result.release);setPairing(result.pairing ? JSON.stringify(result.pairing) : undefined)}
+    api<{release:AndroidRelease|null;pairing?:PairingConfig|null}>(base).then(result=>{
+      if (active) {setRelease(result.release);setPairing(result.pairing ?? undefined)}
     }).catch(cause=>{
       if (active) setError(cause instanceof Error ? cause.message : '无法读取 Android 安装包')
     })
@@ -39,15 +40,13 @@ export function AndroidAppDownload({workspaceId,api}:{
           {release.notes && <Typography.Text style={{whiteSpace:'pre-wrap'}}>{release.notes}</Typography.Text>}
           <Space wrap size="middle">
             <Typography.Text type="secondary">Android 10 及以上 · {(release.bytes/1024/1024).toFixed(1)} MiB</Typography.Text>
-            <Typography.Text type="secondary" copyable={{text:release.sha256,tooltips:['复制 SHA-256','已复制']}}>SHA-256</Typography.Text>
+            <Typography.Text type="secondary" copyable={{text:release.sha256,tooltips:['复制 APK SHA-256','已复制']}}>APK SHA-256</Typography.Text>
           </Space>
         </Space>
         <Button type="primary" size="large" icon={<DownloadOutlined/>} download={release.filename}
           href={'/api/v1/'+base+'/'+encodeURIComponent(release.filename)}>下载 APK</Button>
       </Flex>}
-    {pairing && <Typography.Paragraph style={{marginTop:16}} copyable={{text:pairing,tooltips:['复制配对配置','已复制']}}>
-      Android 配对配置
-    </Typography.Paragraph>}
+    {pairing && <div style={{marginTop:16}}><ServicePairing config={pairing}/></div>}
   </Card>
 }
 

@@ -9,13 +9,28 @@ const room = 'f26f308c-5825-4d98-99ac-fd109a485801'
 
 test('mobile Chat, Team and device requests use existing workspace handlers', () => {
   const routes = [
+    ['POST', 'workspaces'],
+    ['GET', 'workspaces/' + workspace + '/projects'],
+    ['POST', 'workspaces/' + workspace + '/projects'],
+    ['PATCH', 'workspaces/' + workspace + '/projects/' + room],
     ['DELETE', 'workspaces/' + workspace + '/agent-plugin-sessions/' + room],
+    ['DELETE', 'workspaces/' + workspace + '/agent-plugin-sessions/' + room + '/instances/' + workspace],
     ['GET', 'dsh-conversations/devices/client/catalogue?group=ungrouped'],
+    ['GET', 'workspaces/' + workspace + '/dsh-conversations/team-hosts'],
+    ['PUT', 'workspaces/' + workspace + '/dsh-conversations/client/team-execution'],
     ['GET', 'dsh-conversations/client/session/stream'],
+    ['GET', 'workspaces/' + workspace + '/agent-teams/rooms?kind=member'],
+    ['PUT', 'workspaces/' + workspace + '/dsh-conversations/client/session/teamwork'],
+    ['PUT', 'dsh-conversations/client/session/teamwork'],
     ['PUT', 'workspaces/' + workspace + '/dsh-conversations/client/session/model'],
     ['PUT', 'workspaces/' + workspace + '/dsh-conversations/client/session/question'],
     ['PUT', 'dsh-conversations/client/session/question'],
     ['POST', 'workspaces/' + workspace + '/agent-teams/rooms/' + room + '/messages'],
+    ['POST', 'workspaces/' + workspace + '/agent-teams/rooms/' + room + '/agent-members'],
+    ['POST', 'workspaces/' + workspace + '/agent-teams/rooms/' + room + '/participants'],
+    ['DELETE', 'workspaces/' + workspace + '/agent-teams/rooms/' + room + '/participants/human/' + workspace],
+    ['DELETE', 'workspaces/' + workspace + '/agent-teams/rooms/' + room + '/participants/agent/' + workspace],
+    ['PATCH', 'workspaces/' + workspace + '/agent-teams/rooms/' + room + '/agent-members/' + workspace],
     ['GET', 'workspaces/' + workspace + '/agent-teams/rooms/' + room + '/updates'],
     ['GET', 'workspaces/' + workspace + '/agent-plugin-sessions'],
   ]
@@ -28,7 +43,9 @@ test('mobile Chat, Team and device requests use existing workspace handlers', ()
 test('mobile operations expose only their declared methods and resources', () => {
   for (const [method, path] of [
     ['GET', 'auth/login'], ['POST', 'app/auth/login'], ['GET', 'app/system/settings'],
-    ['POST', 'app/workspaces'], ['DELETE', 'app/workspaces/' + workspace + '/agent-plugin-sessions'],
+    ['PUT', 'app/dsh-conversations/client/team-execution'],
+    ['POST', 'app/workspaces/' + workspace + '/dsh-conversations/client/team-execution'],
+    ['DELETE', 'app/workspaces'], ['DELETE', 'app/workspaces/' + workspace + '/agent-plugin-sessions'],
     ['DELETE', 'app/workspaces/' + workspace + '/agent-plugin-sessions/not-a-login'],
   ]) assert.equal(mobileRoute(method, mobilePrefix + path), undefined)
 })

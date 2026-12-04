@@ -1,11 +1,3 @@
-.agent-teams { display:grid; grid-template-columns:minmax(215px, 280px) minmax(0, 1fr); gap:14px; align-items:start; }
-.agent-teams-sidebar .ant-list-item { padding-block:4px; }
-.agent-teams-sidebar .ant-btn { justify-content:space-between; }
-.agent-teams-room-name { min-width:0; overflow:hidden; text-overflow:ellipsis; }
-.agent-teams-roster { display:flex; margin-bottom:12px; }
-.agent-teams-room-group { display:grid; grid-template-columns:minmax(0,1fr) minmax(148px,190px); gap:18px; }
-.agent-teams-conversation { min-width:0; }
-.agent-teams-members { min-width:0; padding-inline-start:14px; border-inline-start:1px solid #e7ebf4; }
 .agent-teams-members-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; }
 .agent-teams-members-toggle.ant-btn { display:none; }
 .agent-teams-members h3 { margin:0; font-size:14px; font-weight:600; }
@@ -25,33 +17,23 @@ button.agent-teams-member:focus-visible { outline:2px solid #5955c9; outline-off
 .agent-teams-member-avatar.is-agent { background:#eeebfb; color:#5042a3; }
 .agent-teams-member-identity { display:grid; min-width:0; }
 .agent-teams-member-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.agent-teams-member-details { color:#53617a; font-size:11px; }
+.agent-teams-member-details { color:var(--ant-color-text-secondary,#53617a); font-size:11px; }
 .agent-teams-member-menu { margin-inline-start:auto; color:#53617a; }
-.agent-teams-conversation .vacp-chat-transcript { margin-bottom:12px; }
 .agent-teams-quote { margin:6px 0; padding:4px 8px; border-inline-start:2px solid #979fbc; color:#53617a; overflow-wrap:anywhere; }
+.agent-teams .vacp-chat-input-dock .vacp-chat-start-tools { max-width:none; }
+.team-mention-tools { flex:none; }
+.team-file-link { font:inherit; color:var(--ant-color-link,#315bd6); border:0; background:none; padding:0; text-decoration:underline; cursor:pointer; overflow-wrap:anywhere; }
+.team-file-card.ant-btn { height:auto; min-height:36px; white-space:normal; overflow-wrap:anywhere; }
+.team-file-preview { display:block; max-width:100%; max-height:65dvh; margin:auto; object-fit:contain; }
+.team-mention-menu.ant-dropdown-menu { max-width:min(320px,calc(100vw - 24px)); max-height:min(50dvh,320px); overflow:auto; }
+.team-mention-menu .ant-dropdown-menu-title-content { overflow-wrap:anywhere; }
+@media (pointer:coarse) {
+  .team-mention-menu .ant-dropdown-menu-item { min-height:44px; }
+}
 @media (max-width:1020px) {
-  .agent-teams-room-group { grid-template-columns:minmax(0,1fr); gap:12px; }
-  .agent-teams-members { order:-1; padding:0 0 8px; border:0; border-block-end:1px solid #e7ebf4; }
-  .agent-teams-members ul { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); max-height:144px; }
-}
-@media (max-width:760px) {
-  .agent-teams { grid-template-columns:minmax(0,1fr); }
-  .agent-teams:not(.mobile-thread-open) .agent-teams-thread,
-  .agent-teams.mobile-thread-open .agent-teams-sidebar { display:none; }
-  .agent-teams-sidebar .ant-list-item .ant-btn { min-height:44px; }
-  .agent-teams.mobile-thread-open .agent-teams-thread {
-    display:flex;
-    flex-direction:column;
-    min-height:max(340px, calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
-  }
-  .console-content .agent-teams-thread > .ant-card-head { padding-inline:6px 12px; }
-  .console-content .agent-teams-thread > .ant-card-body { padding:8px; }
-  .agent-teams-thread > .ant-card-body,
-  .agent-teams-room-group, .agent-teams-conversation { display:flex; flex:1; flex-direction:column; }
-  .agent-teams-conversation { min-width:0; }
-  .agent-teams-roster.ant-space { margin-bottom:6px; }
-  .agent-teams-room-group { gap:6px; }
-  .agent-teams-members { padding-bottom:0; }
   .agent-teams-members-toggle.ant-btn { display:inline-flex; }
-  .agent-teams-members:not([data-mobile-expanded]) :is(.agent-teams-members-heading, ul) { display:none; }
 }
+.mw-page .agent-teams-members-toggle.ant-btn { display:inline-flex; }
+
+.chat-channel-switch { margin-block-end: 12px; }
+.mw-page:has(.mobile-thread-open) .chat-channel-switch { display: none; }

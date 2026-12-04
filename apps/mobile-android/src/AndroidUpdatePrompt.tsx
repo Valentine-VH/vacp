@@ -3,11 +3,12 @@ import { useEffect, useRef, useState } from 'react'
 import type { AndroidRelease, openService } from './workbenchTransport'
 
 const CHECK_INTERVAL = 30 * 60 * 1000
-const MANUAL_INTERVAL = 60_000
+const REUSE_SUCCESS_FOR = 60_000
 type Check = {at:number;message:string}
 const checkedInMemory = new Map<string,Check>()
 
-function checkKey(origin:string) { return 'vacp.android-update-status:' + origin }
+// Earlier versions also persisted failures. Only successful checks may throttle polling.
+function checkKey(origin:string) { return 'vacp.android-update-success:' + origin }
 
 function lastCheck(origin:string):Check|undefined {
   const memory=checkedInMemory.get(origin)
@@ -15,8 +16,6 @@ function lastCheck(origin:string):Check|undefined {
   try {
     const previous=JSON.parse(localStorage.getItem(checkKey(origin))??'null') as Check|null
     if (previous && typeof previous.at==='number' && typeof previous.message==='string') return previous
-    const at=Number(localStorage.getItem('vacp.last-android-update-check:'+origin))
-    if (at>0) return {at,message:'已检查更新'}
   } catch {}
 }
 
@@ -39,12 +38,17 @@ export function useAndroidUpdate({client,origin,mode}:{
   const dialog = useRef<HTMLDialogElement>(null)
   const active = useRef(false)
   const inFlight = useRef(false)
+  const recent = useRef<{client:NonNullable<typeof client>;status:Check;release:AndroidRelease|null} | null>(null)
   async function check(manual:boolean) {
     if (!client || inFlight.current) return
     const last=lastCheck(origin)
     const now=Date.now()
-    if (last && now>=last.at && now-last.at<(manual ? MANUAL_INTERVAL : CHECK_INTERVAL)) {
-      if (manual) setStatus({...last,message:last.message.replace(/ · 请稍后重试$/, '')+' · 请稍后重试'})
+    if (!manual && last && now>=last.at && now-last.at<CHECK_INTERVAL) return
+    const previous=recent.current
+    if (manual && previous?.client===client && now>=previous.status.at && now-previous.status.at<REUSE_SUCCESS_FOR) {
+      setStatus(previous.status)
+      setNotice('')
+      setRelease(previous.release ?? undefined)
       return
     }
     inFlight.current=true
@@ -59,17 +63,23 @@ export function useAndroidUpdate({client,origin,mode}:{
         const mode=result.release.updateMode
         message=(mode ? modes[mode] : '发现更新，下载后检查兼容性')+' · 构建 '+result.release.versionCode
       } else message=result.published===false ? '服务器暂无可用发布包' : '已是该服务器发布的最新构建'
-      if (active.current && result.release) { setNotice(''); setRelease(result.release) }
+      if (!active.current) return
+      const success={at:Date.now(),message}
+      recent.current={client,status:success,release:result.release}
+      saveCheck(origin,success)
+      setStatus(success)
+      setNotice('')
+      setRelease(result.release ?? undefined)
     } catch (error) {
+      recent.current=null
       message=(error as {code?:string})?.code==='CERTIFICATE_REJECTED'
         ? '证书校验失败，请在管理服务连接中核对指纹'
-        : (error as {status?:number})?.status===404 ? '该服务暂未提供更新检查' : '检查失败，请确认网络和服务状态'
+        : (error as {status?:number})?.status===404 ? '该服务暂未提供更新检查' : '检查失败，请确认网络后重试'
+      if (active.current) setStatus({at:Date.now(),message})
     } finally {
       inFlight.current=false
+      if (active.current) setChecking(false)
     }
-    const result={at:now,message}
-    saveCheck(origin,result)
-    if (active.current) { setStatus(result);setChecking(false) }
   }
   useEffect(() => {
     active.current=true
@@ -90,6 +100,7 @@ export function useAndroidUpdate({client,origin,mode}:{
     if (!client) { setBusy(false); return }
     try {
       const result = await client.installUpdate(update)
+      recent.current=null
       const value={at:Date.now(),message:result==='web'?'可热更新 · 正在应用资源构建 '+update.versionCode:'需要更新 APK · 构建 '+update.versionCode}
       saveCheck(origin,value)
       setStatus(value)

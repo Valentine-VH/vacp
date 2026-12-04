@@ -268,14 +268,14 @@ export class SkillImportController {
   @Post(':source/preview')
   async preview(@Req() req: WorkspaceRequest, @Param('workspaceId') workspaceId: string,
     @Param('source') source: string, @Body() body: unknown) {
-    await requireWorkspaceAccess(req,workspaceId,true)
+    await requireWorkspaceAccess(req,workspaceId,'tools')
     return this.read(source,body)
   }
 
   @Post(':source')
   async confirm(@Req() req: WorkspaceRequest, @Param('workspaceId') workspaceId: string,
     @Param('source') source: string, @Body() body: unknown) {
-    const user=await requireWorkspaceAccess(req,workspaceId,true)
+    const user=await requireWorkspaceAccess(req,workspaceId,'tools')
     const name = field(body,'name',1,80)
     const description = field(body,'description',1,250)
     const digest = field(body,'digest',64,64)
@@ -286,7 +286,9 @@ export class SkillImportController {
     try {
       await db.query('BEGIN')
       const access=await db.query(`
-        SELECT 1 FROM vacp_members WHERE workspace_id=$1 AND user_id=$2 AND role IN ('owner','admin') FOR SHARE
+        SELECT 1 WHERE
+          EXISTS (SELECT 1 FROM vacp_members WHERE workspace_id=$1 AND user_id=$2 AND role IN ('owner','admin','maintainer') FOR SHARE)
+          OR EXISTS (SELECT 1 FROM vacp_users WHERE id=$2 AND platform_role='super_admin' FOR SHARE)
       `,[workspaceId,user.id])
       if (!access.rowCount) throw new ConflictException('工作空间权限已变化，请重新加载')
       const {rows:[created]}=await db.query<{id:string}>(`

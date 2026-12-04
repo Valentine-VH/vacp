@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join,resolve } from 'node:path'
+import test from 'node:test'
+import { createWorkspaceModels } from '../models.js'
+
+// Point to packages/llm/llm-pi-ai in a built DSH checkout to exercise its actual picker metadata.
+test('service aliases refresh the DSH model picker without changing model routes', {
+  skip: !process.env.DSH_LLMPiAI_DIR,
+},async()=>{
+  const dir=resolve(process.env.DSH_LLMPiAI_DIR)
+  let adapter, routes, refreshes=0
+  const registry=await createWorkspaceModels({
+    profileContext:{installAnchor:join(dir,'package.json')},
+    pluginPackages:{packageOf(name){
+      const pkg=join(dir,'node_modules',name)
+      return {dir:pkg,manifest:JSON.parse(readFileSync(join(pkg,'package.json'),'utf8'))}
+    }},
+    llm:{registerAdapter(ids,registered){
+      adapter=registered
+      routes=ids
+      return Object.assign(()=>{}, {replace(ids){routes=ids;refreshes++}})
+    }},
+  })
+  const account={address:'http://127.0.0.1:5777',token:'test'}
+  const spaces=[{id:'a',name:'设计组',models:['chat']},{id:'b',name:'研发组',models:['chat']}]
+  registry.sync(account,spaces)
+  const before=await adapter.listModels('vacp-a')
+  assert.equal(adapter.providerInfo('vacp-a').name,'VACP · 设计组')
+  registry.rename('正式环境')
+  assert.equal(refreshes,1)
+  assert.equal(adapter.providerInfo('vacp-b').name,'正式环境 · 研发组')
+  registry.sync({...account,name:'正式环境'},spaces)
+  assert.equal(refreshes,1)
+  assert.deepEqual(adapter.providerInfo('vacp-a'),{id:'vacp-a',name:'正式环境 · 设计组'})
+  assert.deepEqual(await adapter.listModels('vacp-a'),before)
+  registry.sync({...account,name:'测试环境'},spaces)
+  assert.equal(adapter.providerInfo('vacp-a').name,'测试环境 · 设计组')
+  registry.rename('')
+  assert.equal(adapter.providerInfo('vacp-b').name,'VACP · 研发组')
+  assert.deepEqual(routes,['vacp-a','vacp-b'])
+  registry.dispose()
+  assert.deepEqual(routes,[])
+})

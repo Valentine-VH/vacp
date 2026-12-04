@@ -68,10 +68,11 @@ export function configureUpstream(value: string, key: string | undefined) {
 
 export type { UpstreamSecret }
 
-export function upstreamRequest(baseUrl: string, secret: UpstreamSecret) {
+export function upstreamRequest(baseUrl: string, secret: UpstreamSecret, endpoint: 'chat/completions' | 'models' = 'chat/completions') {
   const url = upstreamUrl(baseUrl)
   const path = url.pathname.replace(/\/+$/, '')
-  url.pathname = path.endsWith('/chat/completions') ? path : path + '/chat/completions'
+  const prefix = path.replace(/\/chat\/completions$/, '')
+  url.pathname = prefix + '/' + endpoint
   url.search = secret.search ?? ''
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (secret.key) headers.Authorization = 'Bearer ' + secret.key

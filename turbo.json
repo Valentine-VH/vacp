@@ -22,6 +22,11 @@
         "dist/**"
       ]
     },
+    "@vacp/server#build": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/plugin/vacp-workspace-plus/**", "$TURBO_ROOT$/scripts/pack-workspace-plus.mjs"],
+      "outputs": ["dist/**"]
+    },
     "typecheck": {
       "dependsOn": [
         "^typecheck"

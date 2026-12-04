@@ -213,6 +213,7 @@ test('isolated API validates certificate rotation, Android releases and Team mes
   const other=(await (await call('auth/me','GET',member)).json()).id
   assert.equal((await call('system/users/'+other+'/role','PUT',owner,{role:'super_admin'})).status,200)
   assert.equal((await enable(candidates[0],member)).status,404,'a preview belongs to the administrator who created it')
+  assert.equal((await call('system/users/'+other+'/role','PUT',owner,{role:'user'})).status,200)
   assert.equal((await pem()).status,404,'preview must not enable the candidate')
   const commits=await Promise.all(candidates.map(d=>enable(d)))
   assert.deepEqual(commits.map(r=>r.status).sort(),[200,409])

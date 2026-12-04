@@ -6,8 +6,10 @@ type ModelLimits = { contextWindow:number;maxOutputTokens:number;compactionHeadr
 type Route = ModelLimits & { id:string;alias:string;baseUrl:string;upstreamModel:string;enabled:boolean;isDefault:boolean }
 type Key = { id:string;routeId:string;label:string;useCase:string|null;shared:boolean;prefix:string;rpm:number;createdAt:string;revokedAt:string|null }
 type Api = <T>(path:string,method?:string,body?:object)=>Promise<T>
-type Dialog = { kind:'route' } | { kind:'issue' } | { kind:'edit'; route:Route } | { kind:'useCase'; key:Key }
-type RouteFields = ModelLimits & {alias:string;baseUrl:string;upstreamModel:string;upstreamKey?:string;clearUpstreamAuth?:boolean}
+type Dialog = { kind:'route'; source?:Route } | { kind:'issue' } | { kind:'edit'; route:Route } | { kind:'useCase'; key:Key }
+type TokenField = 'contextWindow' | 'maxOutputTokens' | 'compactionHeadroomTokens'
+type LimitFieldsValue = Record<TokenField,number|string> & Pick<ModelLimits,'reasoningEfforts'>
+type RouteFields = LimitFieldsValue & {alias:string;baseUrl:string;upstreamModel:string;upstreamKey?:string;clearUpstreamAuth?:boolean}
 type KeyFields = {routeId:string;label:string;rpm:number;useCase?:string}
 
 const defaultLimits: ModelLimits = { contextWindow:32768,maxOutputTokens:4096,compactionHeadroomTokens:4096,reasoningEfforts:[] }
@@ -16,17 +18,12 @@ const thinkingOptions = [
   {value:'medium',label:'中'}, {value:'high',label:'高'}, {value:'xhigh',label:'极高'}, {value:'max',label:'最大'},
 ]
 
-function UpstreamFields({editing=false}:{editing?:boolean}) {
+function UpstreamConnectionFields({editing=false}:{editing?:boolean}) {
   return <>
-    <Form.Item name="alias" label="网关模型名称" rules={[{required:true,whitespace:true}]}
-      extra={editing?'改名后，调用方需使用新名称。DSH 可通过「同步模型」更新。':undefined}>
-      <Input placeholder="team-chat" maxLength={80}/>
-    </Form.Item>
     <Form.Item name="baseUrl" label="上游 Base URL" rules={[{required:true,whitespace:true}]}
       extra="支持公网 HTTP / HTTPS 和查询参数。内网地址由部署者授权。">
       <Input autoComplete="off" maxLength={1000}/>
     </Form.Item>
-    <Form.Item name="upstreamModel" label="上游模型名" rules={[{required:true,whitespace:true}]}><Input maxLength={200}/></Form.Item>
     <Form.Item name="upstreamKey" label="上游 API Key"
       extra={editing?'同源地址留空会保留现有 Key。切换来源时，请填写新 Key、使用 URL Basic 认证或勾选移除认证。':'没有 Bearer Key 或使用 URL Basic 认证时可留空。'}>
       <Input.Password autoComplete="new-password" visibilityToggle={false} maxLength={4096}/>
@@ -37,21 +34,132 @@ function UpstreamFields({editing=false}:{editing?:boolean}) {
   </>
 }
 
+type BatchFields = LimitFieldsValue & {baseUrl:string;upstreamKey?:string;selected:string[]}
+
+function AddModels({path,api,saving,save,source}:{
+  path:string;api:Api;saving:boolean;save:(body:object,count:number)=>void;source?:Route
+}) {
+  const [form]=Form.useForm<BatchFields>()
+  const selected=Form.useWatch('selected',form) ?? []
+  const [options,setOptions]=useState<string[]>([])
+  const [aliases,setAliases]=useState<Record<string,string>>({})
+  const [defaultModel,setDefaultModel]=useState<string>()
+  const [loading,setLoading]=useState(false)
+  const [error,setError]=useState('')
+  const [loaded,setLoaded]=useState(false)
+  const aliasFor=(model:string)=>Object.hasOwn(aliases,model) ? aliases[model] : /^[\w./:-]{1,80}$/.test(model) ? model : ''
+
+  async function discover() {
+    let connection:object
+    try { connection=source ? {sourceRouteId:source.id} : await form.validateFields(['baseUrl','upstreamKey']) }
+    catch { return }
+    setLoading(true)
+    setError('')
+    setLoaded(false)
+    try {
+      const {models}=await api<{models:string[]}>(path+'/upstream-models','POST',connection)
+      setOptions(models)
+      setLoaded(true)
+    } catch(error) {
+      setOptions([])
+      setError(error instanceof Error ? error.message : '读取上游模型失败')
+    } finally { setLoading(false) }
+  }
+
+  return <Form<BatchFields> form={form} layout="vertical" disabled={saving||loading}
+    initialValues={{baseUrl:'https://api.openai.com/v1',selected:[],...defaultLimits}}
+    onValuesChange={change=>{
+      if ('baseUrl' in change || 'upstreamKey' in change) {
+        setOptions([])
+        setLoaded(false)
+        setError('')
+        form.setFieldValue('selected',[])
+        setAliases({})
+        setDefaultModel(undefined)
+      }
+      if (change.selected && defaultModel && !change.selected.includes(defaultModel)) setDefaultModel(undefined)
+    }}
+    onFinish={({selected,...values})=>{
+      const models=selected.map(upstreamModel=>({upstreamModel,alias:aliasFor(upstreamModel).trim()}))
+      if (models.some(({alias})=>!/^[\w./:-]{1,80}$/.test(alias))) {
+        setError('请为每个模型填写有效的网关名称')
+        return
+      }
+      if (new Set(models.map(model=>model.alias)).size!==models.length) {
+        setError('网关模型名称不能重复')
+        return
+      }
+      setError('')
+      save({...values,...tokenCounts(values),sourceRouteId:source?.id,models,defaultAlias:models.find(model=>model.upstreamModel===defaultModel)?.alias},models.length)
+    }}>
+    {source ? <Typography.Paragraph>上游地址 · <code>{source.baseUrl}</code></Typography.Paragraph> : <UpstreamConnectionFields/>}
+    <Button loading={loading} onClick={()=>void discover()}>获取上游模型</Button>
+    {loaded && <Typography.Paragraph type="secondary" role="status">{options.length ? '找到 '+options.length+' 个模型' : '上游未返回可用的模型名称'}</Typography.Paragraph>}
+    {error && <Alert type="error" title={error} showIcon/>}
+    <Form.Item name="selected" label="上游模型" rules={[{required:true,type:'array',min:1,max:50}]}
+      extra="可选择多个模型，也可输入模型名后按回车添加。">
+      <Select mode="tags" maxCount={50} options={options.map(model=>({value:model,label:model}))}/>
+    </Form.Item>
+    {selected.map(model=><Form.Item key={model} label={'网关名称 · '+model}>
+      <Input aria-label={'网关名称 · '+model} value={aliasFor(model)} maxLength={80}
+        onChange={event=>{const value=event.target.value;setAliases(previous=>({...previous,[model]:value}))}}/>
+    </Form.Item>)}
+    <Form.Item label="工作空间默认模型" extra="留空会保留当前默认设置。">
+      <Select allowClear disabled={!selected.length||saving||loading} value={defaultModel} onChange={setDefaultModel}
+        options={selected.map(model=>({value:model,label:aliasFor(model)||model}))}/>
+    </Form.Item>
+    <LimitFields/>
+    <Button type="primary" htmlType="submit" loading={saving}>添加所选模型</Button>
+  </Form>
+}
+
+function parseTokenCount(value:unknown):number {
+  if (typeof value === 'number') return value
+  if (typeof value !== 'string') return NaN
+  const text=value.trim()
+  if (/^\d+$/.test(text)) return Number(text)
+  const match=/^(\d+)(?:\.(\d{1,3}))?\s*k$/i.exec(text)
+  return match ? Number(match[1]+(match[2]??'').padEnd(3,'0')) : NaN
+}
+
+function tokenCounts(values:LimitFieldsValue) {
+  return {
+    contextWindow:parseTokenCount(values.contextWindow),
+    maxOutputTokens:parseTokenCount(values.maxOutputTokens),
+    compactionHeadroomTokens:parseTokenCount(values.compactionHeadroomTokens),
+  }
+}
+
+function tokenInputProps(value:number|string|undefined) {
+  // Preserve the draft while typing. Shorten exact thousands when opening a saved route.
+  return {value:typeof value==='number' && value>=1000 && value%1000===0 ? value/1000+'K' : value}
+}
+
+function tokenRule(min:number) {
+  return { validator:(_:unknown, value:unknown)=>{
+    const count=parseTokenCount(value)
+    return Number.isInteger(count) && count>=min && count<=2147483647
+      ? Promise.resolve() : Promise.reject(new Error('请输入 '+min+' 至 2147483647 的整 Token 数，可使用 K。'))
+  }}
+}
+
 function LimitFields() {
   return <>
-    <Form.Item name="contextWindow" label="上下文窗口（Token）" rules={[{required:true,type:'integer',min:2,max:2147483647}]}>
-      <InputNumber min={2} precision={0} style={{width:'100%'}} />
+    <Form.Item name="contextWindow" label="上下文窗口（Token）" getValueProps={tokenInputProps}
+      rules={[{required:true},tokenRule(2)]} validateFirst extra="三个 Token 字段均支持 K，例如 240K = 240,000 Token。">
+      <Input autoComplete="off" />
     </Form.Item>
-    <Form.Item name="maxOutputTokens" label="最大输出（Token）" rules={[{required:true,type:'integer',min:1,max:2147483647}]}>
-      <InputNumber min={1} precision={0} style={{width:'100%'}} />
+    <Form.Item name="maxOutputTokens" label="最大输出（Token）" getValueProps={tokenInputProps}
+      rules={[{required:true},tokenRule(1)]} validateFirst>
+      <Input autoComplete="off" />
     </Form.Item>
     <Form.Item name="compactionHeadroomTokens" label="DSH 压缩预留（Token）" dependencies={['contextWindow','maxOutputTokens']}
-      rules={[{required:true,type:'integer',min:0,max:2147483647},({getFieldValue})=>({
-        validator:(_,value:number)=> value+getFieldValue('maxOutputTokens')>=getFieldValue('contextWindow')
+      getValueProps={tokenInputProps} validateFirst rules={[{required:true},tokenRule(0),({getFieldValue})=>({
+        validator:(_,value)=> parseTokenCount(value)+parseTokenCount(getFieldValue('maxOutputTokens'))>=parseTokenCount(getFieldValue('contextWindow'))
           ? Promise.reject(new Error('最大输出与压缩预留之和必须小于上下文窗口'))
           : Promise.resolve(),
       })]}>
-      <InputNumber min={0} precision={0} style={{width:'100%'}} />
+      <Input autoComplete="off" />
     </Form.Item>
     <Form.Item name="reasoningEfforts" label="支持的思考强度"
       extra="仅勾选上游支持的 reasoning_effort 档位。关闭对应 none。留空时 DSH 不显示强度选项。">
@@ -142,6 +250,7 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
         {title:'状态',dataIndex:'enabled',render:(enabled:boolean)=><Tag color={enabled?'green':undefined}>{enabled?'启用':'停用'}</Tag>},
         {title:'操作',render:(_,row)=><Space wrap>
           <Button type="link" onClick={()=>open({kind:'edit',route:row})}>编辑模型</Button>
+          <Button type="link" disabled={saving} onClick={()=>open({kind:'route',source:row})}>添加同源模型</Button>
           <Button type="link" loading={testing===row.id} disabled={Boolean(testing)} onClick={()=>void test(row)}>测试</Button>
           {row.enabled && <Button type="link" disabled={saving} onClick={()=>void action(async()=>{
             await api(path+'/default','PUT',{routeId:row.isDefault?null:row.id})
@@ -169,21 +278,22 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
       {key:'usage',label:'用量统计',destroyOnHidden:true,
         children:<ModelGatewayUsage path={path} api={api} revision={revision} models={routes.map(route=>route.alias)}/>},
     ]}/>
-    <Drawer title={dialog?.kind==='route'?'添加模型':dialog?.kind==='edit'?'编辑模型 · '+dialog.route.alias:dialog?.kind==='issue'?'签发网关 Key':
+    <Drawer title={dialog?.kind==='route'?(dialog.source?'添加同源模型':'添加模型'):dialog?.kind==='edit'?'编辑模型 · '+dialog.route.alias:dialog?.kind==='issue'?'签发网关 Key':
       dialog?.kind==='useCase'?'编辑用例 · '+dialog.key.label:undefined}
       size="min(560px, 100vw)" open={Boolean(dialog)} destroyOnHidden onClose={()=>{if(!saving){setDialog(undefined);setError('')}}}>
       {error && <Alert type="error" title={error} showIcon />}
-      {dialog?.kind==='route' && <Form<RouteFields> layout="vertical" disabled={saving} initialValues={{baseUrl:'https://api.openai.com/v1',...defaultLimits}}
-        onFinish={values=>action(async()=>{await api(path+'/routes','POST',values)},'模型已添加')}>
-        <UpstreamFields />
-        <LimitFields />
-        <Button type="primary" htmlType="submit" loading={saving}>保存模型</Button>
-      </Form>}
+      {dialog?.kind==='route' && <AddModels key={dialog.source?.id ?? 'new-upstream'} path={path} api={api} saving={saving} source={dialog.source}
+        save={(body,count)=>void action(async()=>{await api(path+'/routes/batch','POST',body)},'已添加 '+count+' 个模型')}/>}
       {dialog?.kind==='edit' && <Form<RouteFields> key={dialog.route.id} layout="vertical"
         disabled={saving} initialValues={dialog.route} onFinish={values=>action(async()=>{
-          await api(path+'/routes/'+dialog.route.id,'PATCH',values)
+          await api(path+'/routes/'+dialog.route.id,'PATCH',{...values,...tokenCounts(values)})
         },'模型已保存')}>
-        <UpstreamFields editing />
+        <Form.Item name="alias" label="网关模型名称" rules={[{required:true,whitespace:true}]}
+          extra="改名后，调用方需使用新名称。DSH 可通过「同步模型」更新。">
+          <Input placeholder="team-chat" maxLength={80}/>
+        </Form.Item>
+        <UpstreamConnectionFields editing />
+        <Form.Item name="upstreamModel" label="上游模型名" rules={[{required:true,whitespace:true}]}><Input maxLength={200}/></Form.Item>
         <LimitFields />
         <Card size="small" title="已保存的 DSH 压缩策略" style={{marginBottom:16}}>
           <Typography.Paragraph copyable={{text:dshPolicy(workspaceId,dialog.route),tooltips:['复制已保存的 DSH 压缩策略','已复制']}}

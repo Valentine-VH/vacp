@@ -19,7 +19,7 @@ export async function resourceCommand(ctx,agent,input,signal,runtime) {
   if(!binding)throw new Error('此工作区尚未绑定 VACP 工作空间')
   const session=sessionResources(ctx.profileContext.dir,grant.address,grant.email,group,binding.workspace,agent.session.id)
   const overrides=await session.read()
-  const tunnel=await startEncryptedTransport(transportConfig(grant.address,grant.fingerprint))
+  const tunnel=await startEncryptedTransport(transportConfig(grant.address,grant.fingerprint,grant.routeMode))
   try {
     const client=createVacpClient(tunnel.address)
     const accessToken=await workspaceResourceSession(client,grant.token,binding.workspace)
@@ -98,7 +98,7 @@ export async function resourceCommand(ctx,agent,input,signal,runtime) {
             const active=await readBinding(ctx.profileContext.dir,grant.address,grant.email,group)
             if(now?.token!==grant.token || now.logoutPending || groupNow()!==group || active?.workspace!==binding.workspace)
               throw new Error('账号或工作区已改变')
-            const live=await startEncryptedTransport(transportConfig(grant.address,grant.fingerprint))
+            const live=await startEncryptedTransport(transportConfig(now.address,now.fingerprint,now.routeMode))
             try {
               const api=createVacpClient(live.address)
               const token=await workspaceResourceSession(api,grant.token,binding.workspace)

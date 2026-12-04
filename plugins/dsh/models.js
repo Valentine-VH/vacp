@@ -65,16 +65,27 @@ export async function createWorkspaceModels(ctx) {
     resolveApiKey: sessionFor,
   })
 
+  function rename(name) {
+    let changed=false
+    for (const profile of profiles.values()) {
+      const label=(name || 'VACP')+' · '+profile.workspaceName
+      if (profile.displayName===label) continue
+      profile.displayName=profile.piProvider.name=label
+      changed=true
+    }
+    if (changed) registration?.replace([...profiles.keys()])
+  }
+
   function sync(nextAccount, workspaces = []) {
     const modelSpaces = workspaces.filter(workspace => workspace.models?.length)
     const nextSignature = JSON.stringify(modelSpaces.map(({ id, name, models, modelLimits }) => [id, name, models, modelLimits]))
     const sameAccount = account?.token === nextAccount?.token && account?.address === nextAccount?.address
-    if (sameAccount && signature === nextSignature) return
+    if (sameAccount && signature === nextSignature) return rename(nextAccount?.name)
     const previous = profiles
     const lifetime = sameAccount ? accountLifetime : new AbortController()
     const nextProfiles = new Map(modelSpaces.map(workspace => {
       const provider = 'vacp-' + workspace.id
-      const displayName = 'VACP · ' + workspace.name
+      const displayName = (nextAccount.name || 'VACP') + ' · ' + workspace.name
       const baseUrl = new URL('/v1', nextAccount.address).href
       const scopedOptions = options => ({ ...options,
         signal: options?.signal ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal })
@@ -95,7 +106,7 @@ export async function createWorkspaceModels(ctx) {
         }
       })
       return [provider, {
-        provider, displayName, workspaceId: workspace.id, streamIdleTimeoutMs: 120000,
+        provider, displayName, workspaceId: workspace.id, workspaceName:workspace.name, streamIdleTimeoutMs: 120000,
         configuredMaxTokens: new Map(models.map(model => [model.id, model.maxTokens])), modelErrors: new Map(),
         piProvider: {
           id: provider, name: displayName, baseUrl,
@@ -124,7 +135,7 @@ export async function createWorkspaceModels(ctx) {
     signature = nextSignature
   }
 
-  return { sync, dispose: () => {
+  return { sync, rename, dispose: () => {
     sync(undefined)
     registration?.()
     registration = undefined

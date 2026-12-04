@@ -1,7 +1,8 @@
-import { Controller, Get, Header, NotFoundException, Param, Post, Req, ServiceUnavailableException, StreamableFile, UnauthorizedException } from '@nestjs/common'
+import { Controller, Get, Header, NotFoundException, Param, Post, Query, Req, ServiceUnavailableException, StreamableFile, UnauthorizedException } from '@nestjs/common'
 import { createHash, randomBytes } from 'node:crypto'
 import { open, readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { certificateInfo, generationDirectory, releaseDirectory } from './deployment-pairing.js'
 import { dshRotation, publishedGeneration, servingIdentity, servingOrigin } from './system-certificates.js'
 import { accountHash, type PluginRequest } from './agent-plugin-sessions.js'
@@ -12,9 +13,13 @@ import { downloadGitHubPlugin, listPluginSources } from './agent-plugin-github.j
 import { androidUpdatesEnabled } from './android-update-settings.js'
 import { isMobileRequest, type MobileRequest } from './mobile-access.js'
 
+const workspacePlus = {id:'workspace-plus', name:'VAWorkspace+', packageName:'@vacp/dsh-va-workspace-plus', host:'dsh',
+  kind:'builtin', description:'在 DSH 侧栏查看 ACP 会话状态、模型和用量，管理工作区会话。'} as const
+const builtinDirectory = fileURLToPath(new URL('../dist/builtin-plugins/',import.meta.url))
 const plugins = [
   { id:'dsh', name:'DeepSeek Harness', packageName:'@vacp/dsh-vacp' },
   { id:'opencode', name:'OpenCode', packageName:'@vacp/plugin-opencode' },
+  workspacePlus,
 ] as const
 const directory = releaseDirectory()
 const versionPattern = /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/
@@ -29,19 +34,21 @@ function missing(error: unknown) {
 }
 
 function packageDirectory(filename:string) {
+  if (filename.startsWith('vacp-plugin-workspace-plus-')) return builtinDirectory
   if (!filename.startsWith('vacp-plugin-dsh-')) return directory
   const active=publishedGeneration()
   return active && filename===versionedFilename('dsh',active.version) ? generationDirectory(active.id) : directory
 }
 
-async function packageOrigin(folder:string, filename: string, sha256: string) {
+async function packageMetadata(folder:string, filename: string, sha256: string) {
   const identity=servingIdentity('dsh')
   const origin=servingOrigin()
   if (!origin || !identity) return undefined
   try {
     const receipt = JSON.parse(await readFile(join(folder, filename+'.'+sha256+'.pairing.json'),'utf8'))
     if (receipt?.sha256 === sha256 && receipt.origin === origin &&
-        receipt.fingerprint === certificateInfo(identity.leaf).fingerprint) return origin
+        receipt.fingerprint === certificateInfo(identity.leaf).fingerprint) return {presetOrigin:origin,
+          build:Number.isSafeInteger(receipt.build) && receipt.build>0 ? receipt.build as number : 0}
   } catch (error) {
     // An old or manually copied package may not have valid deployment metadata.
     if (!missing(error) && !(error instanceof SyntaxError)) throw error
@@ -61,8 +68,8 @@ async function releaseInfo(filename: string, version: string) {
     const hash = createHash('sha256')
     for await (const chunk of file.createReadStream({autoClose:false})) hash.update(chunk)
     const sha256 = hash.digest('hex')
-    const presetOrigin = filename === versionedFilename('dsh',version) ? await packageOrigin(folder,filename,sha256) : undefined
-    return {version,filename,bytes:info.size,sha256,presetOrigin}
+    const metadata = filename === versionedFilename('dsh',version) ? await packageMetadata(folder,filename,sha256) : undefined
+    return {version,filename,bytes:info.size,sha256,...metadata}
   } finally {
     await file.close()
   }
@@ -72,8 +79,8 @@ function byVersion(a: string,b: string) {
   return b.localeCompare(a,'en',{numeric:true})
 }
 
-function releaseEntries() {
-  return readdir(directory,{withFileTypes:true}).catch(error => {
+function releaseEntries(folder:string) {
+  return readdir(folder,{withFileTypes:true}).catch(error => {
     if (!missing(error)) throw error
     return []
   })
@@ -125,14 +132,15 @@ export class AndroidUpdatesController {
   }
 }
 
-async function catalog() {
-  const entries = await releaseEntries()
-  return Promise.all(plugins.map(async plugin => {
+async function catalog(onlyBuiltin=false) {
+  const entries = onlyBuiltin ? [] : await releaseEntries(directory)
+  const builtins = await releaseEntries(builtinDirectory)
+  return Promise.all((onlyBuiltin ? [workspacePlus] : plugins).map(async plugin => {
     const prefix = 'vacp-plugin-'+plugin.id+'-'
     const filename = 'vacp-plugin-'+plugin.id+'.tgz'
     const identity=plugin.id==='dsh' ? servingIdentity('dsh') : undefined
     if (plugin.id==='dsh' && !identity) return {...plugin,filename,origin:servingOrigin(),certificate:null,available:false,releases:[]}
-    const versions = entries.filter(entry=>entry.isFile() && entry.name.startsWith(prefix) && entry.name.endsWith('.tgz'))
+    const versions = (plugin.id===workspacePlus.id ? builtins : entries).filter(entry=>entry.isFile() && entry.name.startsWith(prefix) && entry.name.endsWith('.tgz'))
       .map(entry=>entry.name.slice(prefix.length,-4))
       .filter(version=>versionPattern.test(version))
       .sort(byVersion)
@@ -144,7 +152,7 @@ async function catalog() {
     }
     const releases = (await Promise.all(versions.map(version=>releaseInfo(prefix+version+'.tgz',version))))
       .filter(release=>release!==null)
-    const previous = releases.length ? null : await stat(join(directory,filename)).catch(error => {
+    const previous = releases.length || plugin.id===workspacePlus.id ? null : await stat(join(directory,filename)).catch(error => {
       if (!missing(error)) throw error
       return null
     })
@@ -214,7 +222,7 @@ export class AgentPluginsController {
         return {release:{...release,variant:'release',versionCode:automatic.versionCode,notes:automatic.notes},pairing}
       }
     }
-    const entries = await releaseEntries()
+    const entries = await releaseEntries(directory)
     const candidates = entries.flatMap(entry => {
       const match = entry.isFile() && androidPackageName.exec(entry.name)
       return match && versionPattern.test(match[1])
@@ -297,6 +305,14 @@ export class AgentPluginsController {
 
 @Controller('api/v1/pairing/dsh')
 export class DshCertificateController {
+  @Get('releases/:version')
+  @Header('Cache-Control','public, max-age=60')
+  async release(@Param('version') version:string) {
+    if (!versionPattern.test(version)) throw new NotFoundException()
+    const info=await releaseInfo(versionedFilename('dsh',version),version)
+    return {release:info?.presetOrigin && info.build ? {version:info.version,build:info.build} : null}
+  }
+
   @Get('rotation/:fingerprint')
   @Header('Cache-Control','no-store')
   async rotation(@Param('fingerprint') fingerprint:string) {
@@ -321,9 +337,12 @@ export class DshCertificateController {
 export class AgentPluginRepositoryController {
   @Get('sources')
   @Header('Cache-Control','private, no-store')
-  async sources(@Req() req: PluginRequest, @Param('workspaceId') workspace: string) {
+  async sources(@Req() req: PluginRequest, @Param('workspaceId') workspace: string, @Query('include') include?:string) {
     await requireCatalogAccess(req,workspace)
-    return listPluginSources(workspace)
+    const sources = await listPluginSources(workspace)
+    if (include!=='builtins') return sources
+    const entries = await catalog(true)
+    return [...entries.map(entry=>({...workspacePlus, release:entry.releases[0] ?? null})), ...sources]
   }
 
   @Get('sources/:id/:host/download/:sha256')

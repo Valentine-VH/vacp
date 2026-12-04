@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { Alert, Button, Card, List, Modal, Space, Spin, Tabs, Tag, Typography } from 'antd'
 import { GitHubPluginSources } from './GitHubPluginSources'
+import { ServicePairing } from './ServicePairing'
 
-type PluginRelease = { version:string; filename:string; bytes:number; sha256:string; presetOrigin?:string }
+type PluginRelease = { version:string; build?:number; filename:string; bytes:number; sha256:string; presetOrigin?:string }
 type Certificate = { fingerprint:string; validTo:string }
-type Plugin = { id:string; name:string; filename:string; available:boolean; releases?:PluginRelease[]; origin?:string; certificate?:Certificate|null }
+type Plugin = { id:string; name:string; kind?:'builtin'; description?:string; filename:string; available:boolean; releases?:PluginRelease[]; origin?:string; certificate?:Certificate|null }
 type Api = <T>(path:string, method?:string, body?:object) => Promise<T>
 type InstallLink = { path:string; expiresAt:string; origin?:string }
 type Guide = { workspaceId:string; plugin:Plugin; release:PluginRelease } & (
@@ -17,19 +18,20 @@ function dshLoginHint(origin: string, release: PluginRelease) {
     : '如需填写指纹，请到目标 VACP 的「插件 → VACP 发布」复制 DSH 服务证书的 SHA-256。'
 }
 
-function ServerCertificate({plugin}:{plugin:Plugin}) {
+function ServerCertificate({plugin,origin}:{plugin:Plugin;origin:string}) {
   const certificate = plugin.certificate
   if (!certificate) return <Typography.Text type="secondary">此实例尚未提供 DSH 服务证书</Typography.Text>
-  return <Space orientation="vertical" size={4} style={{maxWidth:'100%'}}>
-    <Space wrap><Typography.Text strong>DSH 服务证书</Typography.Text>
-      <Typography.Text type="secondary">有效至 {new Date(certificate.validTo).toLocaleDateString()}</Typography.Text>
-      <a href="/api/v1/pairing/dsh/certificate.pem" download>下载证书（PEM）</a></Space>
-    <Typography.Text copyable={{text:certificate.fingerprint,tooltips:['复制证书指纹','已复制']}}
-      style={{overflowWrap:'anywhere'}}>证书 SHA-256 <code>{certificate.fingerprint}</code></Typography.Text>
-  </Space>
+  return <ServicePairing config={{v:2,name:'VACP',origin:plugin.origin ?? origin,fingerprint:certificate.fingerprint}}
+    validTo={certificate.validTo}/>
 }
 
 function installPrompt(origin: string, url: string, plugin: Plugin, release: PluginRelease) {
+  if (plugin.kind==='builtin') return [
+    '请在我指定的 DSH 实例安装并启用 '+plugin.name+' '+release.version+'。',
+    '已登录 VACP 时，打开「VACP → 插件仓库」，找到该插件并点击「安装并启用」。',
+    '也可以在 DSH「插件 → 添加插件」粘贴下面的临时链接。链接有效期为 10 分钟。',
+    url,
+  ].join('\n')
   return [
     '请在我指定的 '+plugin.name+' 实例中安装 VACP 插件。',
     '以下链接在签发后 10 分钟内可直接下载。如果过期，请让我重新打开「安装指南」。',
@@ -102,9 +104,10 @@ export function PluginMarketplace({ workspaceId, writable, api }: { workspaceId:
     return () => { active = false }
   }, [api,base,revision])
 
-  return <Tabs items={[
-    { key: 'vacp', label: 'VACP 发布', children: <Card title="支持的客户端" extra={<Button loading={busy} onClick={() => setRevision(value => value + 1)}>刷新</Button>}>
-    {error ? <Alert type="error" title={error} showIcon /> : <List<Plugin> loading={busy} dataSource={plugins}
+  function pluginList(builtin:boolean) {
+    return <Card title={builtin?'DSH 内置插件':'支持的客户端'} extra={<Button loading={busy} onClick={() => setRevision(value => value + 1)}>刷新</Button>}>
+    {error ? <Alert type="error" title={error} showIcon /> : <List<Plugin> loading={busy} dataSource={plugins.filter(p=>(p.kind==='builtin')===builtin)}
+      locale={{emptyText:builtin?'当前服务暂无内置插件':'暂无客户端发布包'}}
       renderItem={plugin => {
         const latest = plugin.releases?.[0]
         return <List.Item actions={
@@ -119,17 +122,24 @@ export function PluginMarketplace({ workspaceId, writable, api }: { workspaceId:
         <List.Item.Meta title={<Space wrap>{plugin.name}<Tag color={plugin.available ? 'green' : undefined}>
           {plugin.available ? '可安装' : '待发布'}
         </Tag></Space>} description={<Space orientation="vertical" size="middle" style={{maxWidth:'100%'}}>
+          {plugin.description && <span>{plugin.description}</span>}
           {plugin.releases?.length ? plugin.releases.map(release => <Space key={release.version} wrap>
-            <Tag>{release.version}</Tag>
+            <Tag>{release.version}{release.build ? ' · 构建 '+release.build : ''}</Tag>
             <Button type="link" size="small" {...downloadProps(plugin,release)}>{release.filename}</Button>
             {release !== latest && <Button size="small" disabled={busy}
               onClick={() => void openGuide(plugin,release)}>安装此版本</Button>}
             <Typography.Text type="secondary">{Math.ceil(release.bytes/1024)} KB</Typography.Text>
-            <Typography.Text type="secondary" copyable={{text:release.sha256, tooltips:['复制安装包摘要','已复制']}}>安装包 SHA-256</Typography.Text>
+            <Typography.Text type="secondary" copyable={{text:release.sha256, tooltips:['复制插件包 SHA-256','已复制']}}>插件包 SHA-256</Typography.Text>
           </Space>) : plugin.available ? plugin.filename : '暂无可安装的 VACP 发布包'}
-          {plugin.id==='dsh' && <ServerCertificate plugin={plugin}/>}
+          {plugin.id==='dsh' && <ServerCertificate plugin={plugin} origin={origin}/>}
         </Space>} />
-      </List.Item>}} />}
+      </List.Item>}} />}</Card>
+  }
+  return <><Tabs items={[
+    { key:'vacp', label:'VACP 发布', children:pluginList(false) },
+    { key:'builtin', label:'内置插件', children:pluginList(true) },
+    { key:'github', label:'GitHub 来源', children:<GitHubPluginSources workspaceId={workspaceId} writable={writable} api={api} /> },
+  ]} />
     <Modal title={guide && '安装 '+guide.plugin.name+' 插件'} open={!!guide} onCancel={() => setGuide(undefined)}
       footer={guide?.status === 'ready' ? <Button type="primary" href={guide.url}>下载插件包</Button> : null}>
       {guide?.status === 'loading' && <Space role="status"><Spin size="small" />正在生成安装链接…</Space>}
@@ -140,7 +150,10 @@ export function PluginMarketplace({ workspaceId, writable, api }: { workspaceId:
           <code>{guide.release.filename}</code> · 到期 {new Date(guide.expiresAt).toLocaleTimeString()}
         </Typography.Paragraph>
         <ol>
-          {guide.plugin.id==='dsh' ? <>
+          {guide.plugin.kind==='builtin' ? <>
+            <li>在 DSH 打开「VACP → 插件仓库」，找到 {guide.plugin.name}，点击「安装并启用」。</li>
+            <li>手动安装时，在 DSH「插件 → 添加插件」粘贴安装链接或选择下载的 .tgz 文件，然后启用插件。</li>
+          </> : guide.plugin.id==='dsh' ? <>
             <li>在目标 DSH Desktop 打开「插件 → 添加插件」，粘贴安装链接。也可以下载插件包后输入文件的完整本地路径。</li>
             <li>点击「安装」，完成后点击「立即启用」。</li>
             <li>已有 VACP 插件时，用新链接重新安装。若 DSH 提示重启，请重启。</li>
@@ -154,7 +167,7 @@ export function PluginMarketplace({ workspaceId, writable, api }: { workspaceId:
         <Typography.Paragraph copyable={{ text: guideOrigin, tooltips: ['复制服务器地址', '已复制'] }}>
           服务器地址 <code>{guideOrigin}</code>
         </Typography.Paragraph>
-        {guide.plugin.id==='dsh' && <ServerCertificate plugin={guide.plugin}/>}
+        {guide.plugin.id==='dsh' && <ServerCertificate plugin={guide.plugin} origin={guideOrigin}/>}
         <Typography.Title level={5}>安装提示词</Typography.Title>
         <Typography.Paragraph type="secondary">
           链接在签发后 10 分钟内可直接下载。过期后重新打开「安装指南」即可获取新链接。
@@ -165,7 +178,5 @@ export function PluginMarketplace({ workspaceId, writable, api }: { workspaceId:
         </Typography.Paragraph>
       </>}
     </Modal>
-    </Card> },
-    { key: 'github', label: 'GitHub 来源', children: <GitHubPluginSources workspaceId={workspaceId} writable={writable} api={api} /> },
-  ]} />
+    </>
 }

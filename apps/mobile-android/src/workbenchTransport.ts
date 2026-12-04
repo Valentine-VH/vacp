@@ -48,7 +48,7 @@ export async function openService(service: Connection) {
     const recovered=status.state!=='online' && value.state==='online'
     status=value
     for(const listener of listeners)listener(value)
-    if(value.state!=='reconnecting' && value.state!=='sleeping'){
+    if(value.state==='online' ? Boolean(value.verifiedAt) : value.state==='certificate' || value.state==='stopped'){
       for(const resolve of waiting)resolve(value.state==='online')
       waiting.clear()
     }
@@ -56,19 +56,27 @@ export async function openService(service: Connection) {
   }
   const handle=await bridge.addListener('connection',update)
   update(await bridge.connectionStatus())
-  const ready=()=>status.state==='online' ? Promise.resolve(true) :
-    !closed && (status.state==='reconnecting' || status.state==='sleeping') ?
-      new Promise<boolean>(resolve=>waiting.add(resolve)) : Promise.resolve(false)
-  async function request<T>(path:string,method='GET',body?:object):Promise<T> {
-    const send=()=>unwrap(bridge.request<T>({...c,path,method,body}))
-    if (method!=='GET')return send()
-    if(!await ready())throw Error('连接已暂停')
-    try {return await send()} catch(error){
-      if(!['CONNECTION_FAILED','HTTP_502','HTTP_503','HTTP_504','HTTP_500'].includes(String((error as {code?:string}).code)))throw error
+  function ready(requireVerified:boolean) {
+    if (closed || status.state==='stopped' || status.state==='certificate') return Promise.resolve(false)
+    if (status.state==='online' && (!requireVerified || status.verifiedAt)) return Promise.resolve(true)
+    return new Promise<boolean>(resolve=>waiting.add(resolve))
+  }
+  function connectionError() {
+    return Object.assign(Error('连接未就绪'),{code:status.state==='certificate'?'CERTIFICATE_REJECTED':'CONNECTION_FAILED'})
+  }
+  async function read<T>(send:()=>Promise<T>,requireVerified:boolean) {
+    if (!await ready(requireVerified)) throw connectionError()
+    try { return await send() } catch(error) {
+      if (!['CONNECTION_FAILED','HTTP_502','HTTP_503','HTTP_504','HTTP_500'].includes(String((error as {code?:string}).code))) throw error
       update(await bridge.connectionStatus())
-      if(status.state==='online' || !await ready())throw error
+      if (closed || (!requireVerified && status.state==='online')) throw error
+      if (!await ready(requireVerified)) throw connectionError()
       return send()
     }
+  }
+  async function request<T>(path:string,method='GET',body?:object):Promise<T> {
+    const send=()=>unwrap(bridge.request<T>({...c,path,method,body}))
+    return method==='GET' ? read(send,false) : send()
   }
   const transport: WorkbenchTransport = {
     api: request,
@@ -120,7 +128,7 @@ export async function openService(service: Connection) {
       await bridge.close(c)
     },
     probe: () => unwrap(bridge.probe(c)),
-    checkUpdate: () => unwrap(bridge.checkAndroidUpdate(c)),
+    checkUpdate: () => read(()=>unwrap(bridge.checkAndroidUpdate(c)),true),
     installUpdate: (release:AndroidRelease) => unwrap(bridge.installAndroidUpdate({...c,...release})),
   }
 }

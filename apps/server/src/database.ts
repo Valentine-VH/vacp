@@ -5,6 +5,19 @@ export const pool = new pg.Pool({
   connectionTimeoutMillis: 2000,
 })
 
+export async function inTransaction<T>(action:(db:pg.PoolClient)=>Promise<T>) {
+  const db = await pool.connect()
+  try {
+    await db.query('BEGIN')
+    const result = await action(db)
+    await db.query('COMMIT')
+    return result
+  } catch (error) {
+    await db.query('ROLLBACK')
+    throw error
+  } finally { db.release() }
+}
+
 export async function migrateIdentity() {
   await pool.query(`
     BEGIN;
@@ -12,9 +25,18 @@ export async function migrateIdentity() {
     CREATE TABLE IF NOT EXISTS vacp_users (
       id uuid PRIMARY KEY, email text UNIQUE NOT NULL, salt text NOT NULL, secret bytea NOT NULL
     );
-    ALTER TABLE vacp_users ADD COLUMN IF NOT EXISTS platform_role text NOT NULL DEFAULT 'user'
-      CHECK (platform_role IN ('super_admin','user'));
+    ALTER TABLE vacp_users ADD COLUMN IF NOT EXISTS platform_role text NOT NULL DEFAULT 'user';
+    ALTER TABLE vacp_users ADD COLUMN IF NOT EXISTS nickname varchar(40);
     CREATE TABLE IF NOT EXISTS vacp_identity_migrations (name text PRIMARY KEY);
+    DO $migration$
+    BEGIN
+      INSERT INTO vacp_identity_migrations VALUES ('platform-roles-v2') ON CONFLICT DO NOTHING;
+      IF FOUND THEN
+        ALTER TABLE vacp_users DROP CONSTRAINT IF EXISTS vacp_users_platform_role_check;
+        ALTER TABLE vacp_users ADD CONSTRAINT vacp_users_platform_role_check
+          CHECK (platform_role IN ('super_admin','admin','user'));
+      END IF;
+    END $migration$;
     WITH initialization AS (
       INSERT INTO vacp_identity_migrations VALUES ('platform-roles-v1')
       ON CONFLICT DO NOTHING RETURNING name
@@ -52,11 +74,40 @@ export async function migrateIdentity() {
     CREATE TABLE IF NOT EXISTS vacp_members (
       workspace_id uuid REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
       user_id uuid REFERENCES vacp_users(id) ON DELETE CASCADE,
-      role text NOT NULL CHECK (role IN ('owner','admin','member','viewer')),
+      role text NOT NULL CHECK (role IN ('owner','admin','maintainer','member','viewer')),
       PRIMARY KEY(workspace_id,user_id)
     );
+    DO $upgrade$ BEGIN
+      IF EXISTS (SELECT FROM pg_constraint WHERE conrelid='vacp_members'::regclass
+          AND conname='vacp_members_role_check' AND pg_get_constraintdef(oid) NOT LIKE '%maintainer%') THEN
+        ALTER TABLE vacp_members DROP CONSTRAINT vacp_members_role_check;
+        ALTER TABLE vacp_members ADD CHECK (role IN ('owner','admin','maintainer','member','viewer'));
+      END IF;
+    END $upgrade$;
     CREATE UNIQUE INDEX IF NOT EXISTS vacp_workspace_owner ON vacp_members(workspace_id) WHERE role='owner';
     CREATE INDEX IF NOT EXISTS vacp_members_user ON vacp_members(user_id);
+    CREATE OR REPLACE VIEW vacp_effective_members AS
+      SELECT m.workspace_id,m.user_id,m.role FROM vacp_members m JOIN vacp_users u ON u.id=m.user_id
+      WHERE u.platform_role<>'super_admin'
+      UNION ALL
+      SELECT w.id,u.id,CASE WHEN m.role='owner' THEN 'owner' ELSE 'admin' END
+      FROM vacp_users u CROSS JOIN vacp_workspaces w
+      LEFT JOIN vacp_members m ON m.user_id=u.id AND m.workspace_id=w.id WHERE u.platform_role='super_admin';
+    CREATE OR REPLACE FUNCTION vacp_can_manage_workspace(target_workspace uuid, acting_user uuid)
+    RETURNS boolean LANGUAGE sql STABLE AS $fn$
+      SELECT EXISTS (
+        SELECT 1 FROM vacp_users u WHERE u.id=acting_user AND u.platform_role='super_admin'
+      ) OR EXISTS (
+        SELECT 1 FROM vacp_members m
+        WHERE m.workspace_id=target_workspace AND m.user_id=acting_user AND m.role IN ('owner','admin')
+      )
+    $fn$;
+    CREATE OR REPLACE FUNCTION vacp_can_maintain_workspace(target_workspace uuid, acting_user uuid)
+    RETURNS boolean LANGUAGE sql STABLE AS $fn$
+      SELECT vacp_can_manage_workspace(target_workspace,acting_user) OR EXISTS (
+        SELECT FROM vacp_members WHERE workspace_id=target_workspace AND user_id=acting_user AND role='maintainer'
+      )
+    $fn$;
     CREATE TABLE IF NOT EXISTS vacp_plugin_install_links (
       token_hash text PRIMARY KEY,
       workspace_id uuid NOT NULL,
@@ -77,6 +128,23 @@ export async function migrateIdentity() {
     );
     CREATE INDEX IF NOT EXISTS vacp_ownership_transfers_recent
       ON vacp_ownership_transfers(workspace_id, transferred_at DESC, id DESC);
+    ALTER TABLE vacp_workspaces ADD COLUMN IF NOT EXISTS created_by uuid REFERENCES vacp_users(id) ON DELETE SET NULL;
+    WITH upgrade AS (
+      INSERT INTO vacp_identity_migrations VALUES ('workspace-creators-v1')
+      ON CONFLICT DO NOTHING RETURNING name
+    )
+    UPDATE vacp_workspaces w SET created_by=COALESCE((
+      SELECT t.from_user_id FROM vacp_ownership_transfers t JOIN vacp_users u ON u.id=t.from_user_id
+      WHERE t.workspace_id=w.id ORDER BY t.transferred_at,t.id LIMIT 1
+    ),m.user_id)
+    FROM vacp_members m,upgrade WHERE m.workspace_id=w.id AND m.role='owner' AND w.created_by IS NULL;
+    CREATE INDEX IF NOT EXISTS vacp_workspaces_creator ON vacp_workspaces(created_by);
+    CREATE TABLE IF NOT EXISTS vacp_projects (
+      id uuid PRIMARY KEY,
+      workspace_id uuid NOT NULL REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
+      name text NOT NULL,
+      UNIQUE(workspace_id,name)
+    );
     CREATE TABLE IF NOT EXISTS vacp_mock_nodes (
       id uuid PRIMARY KEY, workspace_id uuid NOT NULL REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
       name text NOT NULL, credential text NOT NULL UNIQUE, last_seen timestamptz
@@ -142,12 +210,36 @@ export async function migrateIdentity() {
       CHECK ((auth='header') = (header IS NOT NULL)),
       CHECK ((auth='none') = (secret_cipher IS NULL))
     );
+    CREATE TABLE IF NOT EXISTS vacp_mcp_access (
+      id uuid PRIMARY KEY, workspace_id uuid NOT NULL REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
+      name text NOT NULL, applicant text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
+      deleted_at timestamptz, deleted_by uuid
+    );
+    CREATE INDEX IF NOT EXISTS vacp_mcp_access_workspace ON vacp_mcp_access(workspace_id,created_at DESC);
+    CREATE TABLE IF NOT EXISTS vacp_mcp_access_keys (
+      id uuid PRIMARY KEY, access_id uuid NOT NULL REFERENCES vacp_mcp_access(id) ON DELETE CASCADE,
+      token_hash text NOT NULL UNIQUE, suffix text NOT NULL, issued_by uuid NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(), last_used_at timestamptz,
+      revoked_at timestamptz, revoked_by uuid
+    );
+    CREATE INDEX IF NOT EXISTS vacp_mcp_access_key_parent ON vacp_mcp_access_keys(access_id);
     ALTER TABLE vacp_mock_tasks ADD COLUMN IF NOT EXISTS is_chat boolean NOT NULL DEFAULT false;
     CREATE TABLE IF NOT EXISTS vacp_chat_rooms (
       id uuid PRIMARY KEY, workspace_id uuid NOT NULL REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
       kind text NOT NULL CHECK (kind IN ('group','direct')), name text, direct_key text,
       updated_at timestamptz NOT NULL DEFAULT now(), UNIQUE(workspace_id,direct_key)
     );
+    ALTER TABLE vacp_chat_rooms ADD COLUMN IF NOT EXISTS dsh_teamwork boolean NOT NULL DEFAULT false;
+    ALTER TABLE vacp_chat_rooms ADD COLUMN IF NOT EXISTS created_by uuid REFERENCES vacp_users(id) ON DELETE SET NULL;
+    CREATE INDEX IF NOT EXISTS vacp_chat_group_creator ON vacp_chat_rooms(workspace_id,created_by) WHERE kind='group';
+    CREATE TABLE IF NOT EXISTS vacp_team_room_settings (
+      singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+      max_groups_per_member integer NOT NULL DEFAULT 10 CHECK (max_groups_per_member BETWEEN 0 AND 1000)
+    );
+    ALTER TABLE vacp_team_room_settings
+      ADD COLUMN IF NOT EXISTS max_dsh_per_user integer NOT NULL DEFAULT 5 CHECK(max_dsh_per_user BETWEEN 0 AND 1000),
+      ADD COLUMN IF NOT EXISTS max_apps_per_user integer NOT NULL DEFAULT 2 CHECK(max_apps_per_user BETWEEN 0 AND 1000);
+    INSERT INTO vacp_team_room_settings(singleton) VALUES(true) ON CONFLICT DO NOTHING;
     CREATE TABLE IF NOT EXISTS vacp_chat_people (
       room_id uuid REFERENCES vacp_chat_rooms(id) ON DELETE CASCADE,
       user_id uuid REFERENCES vacp_users(id) ON DELETE CASCADE, PRIMARY KEY(room_id,user_id)
@@ -157,6 +249,40 @@ export async function migrateIdentity() {
       room_id uuid REFERENCES vacp_chat_rooms(id) ON DELETE CASCADE,
       node_id uuid REFERENCES vacp_mock_nodes(id) ON DELETE CASCADE, PRIMARY KEY(room_id,node_id)
     );
+    CREATE TABLE IF NOT EXISTS vacp_team_session_members (
+      id uuid PRIMARY KEY, room_id uuid NOT NULL REFERENCES vacp_chat_rooms(id) ON DELETE CASCADE,
+      node_id uuid NOT NULL REFERENCES vacp_mock_nodes(id) ON DELETE CASCADE,
+      display_name text NOT NULL, duty text NOT NULL CHECK(duty IN ('worker','reviewer')),
+      binding text NOT NULL CHECK(binding IN ('fixed','task')), instructions text NOT NULL DEFAULT '',
+      version integer NOT NULL DEFAULT 1, UNIQUE(room_id,display_name)
+    );
+    ALTER TABLE vacp_chat_rooms ADD COLUMN IF NOT EXISTS leader_member_id uuid REFERENCES vacp_team_session_members(id) ON DELETE SET NULL;
+    CREATE TABLE IF NOT EXISTS vacp_team_roles (
+      id uuid PRIMARY KEY, room_id uuid NOT NULL REFERENCES vacp_chat_rooms(id) ON DELETE CASCADE,
+      name text NOT NULL, UNIQUE(room_id,name)
+    );
+    CREATE TABLE IF NOT EXISTS vacp_team_member_roles (
+      member_id uuid NOT NULL REFERENCES vacp_team_session_members(id) ON DELETE CASCADE,
+      role_id uuid NOT NULL REFERENCES vacp_team_roles(id) ON DELETE CASCADE, PRIMARY KEY(member_id,role_id)
+    );
+    ALTER TABLE vacp_mock_nodes ADD COLUMN IF NOT EXISTS dsh_team_members boolean NOT NULL DEFAULT false;
+    CREATE OR REPLACE VIEW vacp_team_roster AS
+      SELECT a.room_id,a.node_id,a.node_id AS member_id,n.name AS display_name,
+        'worker'::text AS duty,'fixed'::text AS binding,''::text AS instructions,0 AS version
+      FROM vacp_chat_agents a JOIN vacp_mock_nodes n ON n.id=a.node_id
+      UNION ALL SELECT room_id,node_id,id,display_name,duty,binding,instructions,version FROM vacp_team_session_members;
+    ALTER TABLE vacp_chat_agents
+      ADD COLUMN IF NOT EXISTS display_name text,
+      ADD COLUMN IF NOT EXISTS duty text NOT NULL DEFAULT 'worker' CHECK(duty IN ('worker','reviewer')),
+      ADD COLUMN IF NOT EXISTS instructions text NOT NULL DEFAULT '',
+      ADD COLUMN IF NOT EXISTS role_ids uuid[] NOT NULL DEFAULT '{}',
+      ADD COLUMN IF NOT EXISTS config_version integer NOT NULL DEFAULT 0;
+    CREATE OR REPLACE VIEW vacp_team_roster_v2 AS
+      SELECT a.room_id,a.node_id,a.node_id AS member_id,COALESCE(a.display_name,n.name) AS display_name,
+        a.duty,'fixed'::text AS binding,a.instructions,0 AS version,a.config_version,a.role_ids
+      FROM vacp_chat_agents a JOIN vacp_mock_nodes n ON n.id=a.node_id
+      UNION ALL SELECT room_id,node_id,id,display_name,duty,binding,instructions,version,version,
+        ARRAY(SELECT role_id FROM vacp_team_member_roles WHERE member_id=s.id) FROM vacp_team_session_members s;
     CREATE TABLE IF NOT EXISTS vacp_chat_messages (
       id uuid PRIMARY KEY, room_id uuid NOT NULL REFERENCES vacp_chat_rooms(id) ON DELETE CASCADE,
       sender_id uuid NOT NULL REFERENCES vacp_users(id) ON DELETE CASCADE, body text NOT NULL,
@@ -172,6 +298,7 @@ export async function migrateIdentity() {
       UNIQUE(message_id,position)
     );
     ALTER TABLE vacp_team_files ADD COLUMN IF NOT EXISTS cached_bytes integer;
+    ALTER TABLE vacp_team_files ADD COLUMN IF NOT EXISTS task_id uuid REFERENCES vacp_mock_tasks(id) ON DELETE CASCADE;
     CREATE TABLE IF NOT EXISTS vacp_team_file_cache (
       file_id uuid PRIMARY KEY REFERENCES vacp_team_files(id) ON DELETE CASCADE,
       expires_at timestamptz NOT NULL, payload bytea NOT NULL
@@ -208,6 +335,7 @@ export async function migrateIdentity() {
     ALTER TABLE vacp_mock_tasks ADD COLUMN IF NOT EXISTS live_text text,
       ADD COLUMN IF NOT EXISTS live_revision integer NOT NULL DEFAULT 0;
     ALTER TABLE vacp_mock_nodes ADD COLUMN IF NOT EXISTS dsh_team_files boolean NOT NULL DEFAULT false;
+    CREATE INDEX IF NOT EXISTS vacp_team_tasks_room ON vacp_mock_tasks ((team_context->>'roomId')) WHERE team_context IS NOT NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS vacp_team_delegation_key ON vacp_mock_tasks(parent_task_id,delegation_key)
       WHERE parent_task_id IS NOT NULL;
     CREATE TABLE IF NOT EXISTS vacp_gateway_routes (
@@ -283,6 +411,16 @@ export async function migrateIdentity() {
       last_seen timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY(account_id,id)
     );
+    ALTER TABLE vacp_plugin_account_instances ADD COLUMN IF NOT EXISTS service_alias text;
+    ALTER TABLE vacp_plugin_account_instances ADD COLUMN IF NOT EXISTS closed_at timestamptz;
+    ALTER TABLE vacp_plugin_accounts ADD COLUMN IF NOT EXISTS closed_at timestamptz;
+    ALTER TABLE vacp_plugin_sessions ADD COLUMN IF NOT EXISTS hidden_at timestamptz;
+    CREATE TABLE IF NOT EXISTS vacp_agent_workspace_devices (
+      workspace_id uuid NOT NULL REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
+      account_id uuid NOT NULL REFERENCES vacp_plugin_accounts(id) ON DELETE CASCADE,
+      instance_id uuid NOT NULL, closed_at timestamptz,
+      PRIMARY KEY(workspace_id,account_id,instance_id)
+    );
     CREATE INDEX IF NOT EXISTS vacp_plugin_instances_account_seen
       ON vacp_plugin_account_instances(account_id,last_seen DESC);
     ALTER TABLE vacp_mock_nodes ADD COLUMN IF NOT EXISTS dsh_account_id uuid REFERENCES vacp_plugin_accounts(id) ON DELETE CASCADE,
@@ -298,6 +436,20 @@ export async function migrateIdentity() {
       workspace_id uuid NOT NULL REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
       PRIMARY KEY(account_id,workspace_id)
     );
+    ALTER TABLE vacp_mock_nodes ADD COLUMN IF NOT EXISTS dsh_team_shared boolean NOT NULL DEFAULT false;
+    INSERT INTO vacp_agent_workspace_devices(workspace_id,account_id,instance_id)
+      SELECT workspace_id,dsh_account_id,dsh_instance_id FROM vacp_mock_nodes
+      WHERE dsh_account_id IS NOT NULL AND dsh_instance_id IS NOT NULL ON CONFLICT DO NOTHING;
+    CREATE OR REPLACE VIEW vacp_available_team_nodes AS
+      SELECT n.id,n.workspace_id,n.name,n.last_seen,n.dsh_account_id,n.dsh_instance_id,n.dsh_team_files,
+        n.dsh_team_members,n.dsh_team_shared,a.user_id AS owner_id,u.email AS owner_email,i.host_name,i.service_alias
+      FROM vacp_mock_nodes n LEFT JOIN vacp_plugin_accounts a ON a.id=n.dsh_account_id
+      LEFT JOIN vacp_users u ON u.id=a.user_id
+      LEFT JOIN vacp_plugin_account_instances i ON i.account_id=a.id AND i.id=n.dsh_instance_id
+      WHERE n.dsh_account_id IS NULL OR (n.last_seen IS NOT NULL AND a.expires_at>now() AND i.closed_at IS NULL
+        AND NOT EXISTS(SELECT 1 FROM vacp_agent_workspace_devices d WHERE d.workspace_id=n.workspace_id AND d.account_id=a.id AND d.instance_id=n.dsh_instance_id AND d.closed_at IS NOT NULL)
+        AND EXISTS(SELECT 1 FROM vacp_members m WHERE m.user_id=a.user_id AND m.workspace_id=n.workspace_id AND m.role<>'viewer')
+        AND NOT EXISTS(SELECT 1 FROM vacp_plugin_workspace_revocations v WHERE v.account_id=a.id AND v.workspace_id=n.workspace_id));
     INSERT INTO vacp_plugin_workspace_revocations(account_id,workspace_id)
       SELECT account_id,workspace_id FROM (
         SELECT DISTINCT ON (account_id,workspace_id) account_id,workspace_id,revoked_at
@@ -376,6 +528,9 @@ export async function migrateIdentity() {
           UNIQUE NULLS NOT DISTINCT (workspace_id,user_id,id);
       END IF;
     END $$;
+    ALTER TABLE vacp_remote_prompts ADD COLUMN IF NOT EXISTS wire_id uuid,
+      ADD COLUMN IF NOT EXISTS device_route text, ADD COLUMN IF NOT EXISTS native_session text;
+    CREATE UNIQUE INDEX IF NOT EXISTS vacp_remote_prompt_wire ON vacp_remote_prompts(wire_id) WHERE wire_id IS NOT NULL;
     CREATE TABLE IF NOT EXISTS vacp_file_relay_settings (
       singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
       enabled boolean NOT NULL DEFAULT true,

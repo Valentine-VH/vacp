@@ -1,22 +1,38 @@
-# <img src="packages/mobile-ui/brand/whale.svg" width="48" alt=""> VACP · Vector Agent Control Plane
+# <img src="packages/mobile-ui/brand/whale.svg" width="48" alt=""> VACP
 
-VACP 把团队成员、模型和工具放在同一个工作空间里管理。用户可以从浏览器或 Android 手机续聊自己授权的 DeepSeek Harness（DSH）会话，也可以在 Team 房间中与其他成员和 Agent 协作。Agent 在接入的宿主上执行，VACP 负责身份、授权、资源分发和消息转发。
+**Vector Agent Control Plane · 可自托管的 Agent 协作与资源管理平台**
 
-当前版本为 **0.0.1**。Web 控制台采用 React、Ant Design 和 Ant Design X，API 使用 NestJS、Fastify 和 PostgreSQL。
+从浏览器或 Android 手机续聊 DeepSeek Harness（DSH）原会话，在 Team 房间里让成员和多个 Agent 协作，并在工作空间里统一配置模型、Skill 和 MCP。Agent 在接入的宿主上执行，VACP 管理身份、授权、资源分发和消息转发。
 
-## 当前能力
+**0.0.1** · React / Ant Design X · NestJS / PostgreSQL · Capacitor Android
 
-| 入口 | 可以做什么 |
+[快速启动](#快速启动) · [功能介绍](#功能介绍) · [部署配置](#部署配置) · [Android 安装与构建](apps/mobile-android/README.md)
+
+## 功能介绍
+
+### Chat 与 Team
+
+- **远程续聊。** 先选设备实例，再选该设备上已授权的 DSH 工作区，即可新建会话或继续原对话。支持流式回复、附件、模型与推理等级选择、Token 用量和执行轨迹。兼容的 DSH 插件会把待回答问题和权限审批同步到 Web 与 Android。
+- **团队协作。** 房间成员可以点名 Agent，也可按房间设置由 Leader 响应。Leader 能向同房间的 DSH 成员分派子任务并汇总结果。同一个 DSH 实例可以加入多个会话成员，各成员的 Team 上下文独立于个人 Chat。房间创建者与有权限的管理者可以改名、调整成员和 Agent 角色。[Team 多会话成员](docs/spec/team-session-membership.md) · [协作规则](docs/spec/team-collaboration.md)
+- **移动工作台。** 手机浏览器与 Android APK 共享 Chat、Team、Agent 工作台。APK 支持多服务配对、会话完成通知和版本检查。Web 控制台的「App」提供 APK 下载及当前实例的配对配置。[移动端说明](apps/mobile-android/README.md)
+
+### 模型、工具与宿主插件
+
+| 功能 | 用法 |
 | --- | --- |
-| 工作空间、系统 | 管理成员、角色和工作空间所有权。平台超管可管理用户、全局文件中转限制和客户端配对证书。 |
-| Chat | 选择在线 DSH 客户端，再选该设备上的 DSH 工作区。查看近期会话、新建或续聊原会话，使用附件、流式回复和执行轨迹。 |
-| Team | 邀请成员和 Agent 进入房间，通过 @ 或 Leader 规则触发回复。每个房间中的 Agent 使用独立会话与上下文。[Team 协作规则](docs/spec/team-collaboration.md) |
-| Agent、插件 | 查看登录设备、实例和授权状态。分发 DSH、OpenCode 插件包和校验值，按工作空间浏览 GitHub 插件来源。OpenCode 插件提供仓库查询与下载工具。[OpenCode 使用说明](plugins/opencode/README.md) |
-| 工具 | 从 SkillHub、ClawHub 或 ZIP 导入技能。Cisco Skill Scanner 异步扫描，按审核策略自动通过或进入人工复核。可撤销版本，也可配置带 Bearer Token 或 API Key 的 MCP 服务。 |
-| 模型 | 配置工作空间上游、默认模型、网关 Key 和请求频率，查看用量。网关提供 `/v1/models` 和支持流式响应的 `/v1/chat/completions`。 |
-| App | 下载 Android APK 并复制本实例的配对配置。移动 Web 和 APK 均支持登录、Chat、Team、Agent，以及白纸／夜航外观。[Android 安装与构建](apps/mobile-android/README.md) |
+| 模型网关 | 配置上游 URL、凭据和模型别名，设置默认模型、上下文窗口、输出上限与推理等级。通过 OpenAI 兼容接口访问，支持流式请求、按网关 Key 限频及用量统计。 |
+| Skill 仓库 | 从 SkillHub、ClawHub 或 ZIP 导入。Cisco Skill Scanner 异步扫描，无需人工复核的版本按策略通过，待复核版本进入审核队列。支持查看扫描结果、检测更新和撤销版本。 |
+| MCP | 管理服务地址和认证凭据，按工作空间分配资源。VACP 可代填上游凭据，客户端通过代理调用。 |
+| VACP 宿主插件 | DSH 支持账号密码或一次性授权码登录、按 DSH 工作区配置默认 Skill 和 MCP，也可以通过 `/vacp` 或 CLI 查询和使用资源。OpenCode 插件提供仓库查询与下载工具。[OpenCode 使用说明](plugins/opencode/README.md) |
+| 插件仓库 | 提供内置插件安装包、SHA-256 校验值和安装指南，支持按工作空间管理 GitHub 插件来源。DSH 可从插件仓库检查并安装兼容的更新。 |
+| VAWorkspace+ | 在同一 DSH 宿主上查看 ACP 会话、模型和用量。勾选历史会话即可加入左侧「ACP 会话」分组，点击打开原会话。[VAWorkspace+ 说明](apps/plugin/vacp-workspace-plus/README.md) |
 
-跨宿主任务委派和 OpenViking 知识库接入属于后续阶段。[愿景 PoC 计划](docs/spec/vision-poc-plan.md)
+### 工作空间与客户端治理
+
+- **角色与设备。** 平台超管管理全局设置，工作空间管理者按授权维护本空间。Agent 页可查看设备名、实例识别号、登录和在线状态，也可撤销客户端访问。超管可以管理 Team 房间、客户端登录上限，以及各工作空间的附件缓存额度和有效期。
+- **配对与传输。** 控制台签发配对配置和下载链接。DSH 与 Android 可在 HTTP 接入点通过 WebSocket 内的 TLS 1.3 建立加密通道，并验证配置中的服务器证书指纹。[部署与换证](docs/operations.md#dsh-加密直连)
+
+跨协议 A2A 与 OpenViking 知识库接入属于后续阶段。[愿景 PoC 计划](docs/spec/vision-poc-plan.md)
 
 ## 快速启动
 
@@ -45,7 +61,7 @@ pnpm dev
 1. 在本地控制台点「创建账户」。空开发数据库的首个注册用户成为超管，后续用户默认是普通用户。登录后创建一个工作空间。
 2. 从登录提示或「系统 → 证书管理」创建配对证书。确认客户端能访问的公开地址，预览 SHA-256 指纹和有效期，再启用。API 会发布预置此地址与指纹的 DSH 安装包。签发环境需要 npm、OpenSSL 和仓库中的 `plugins/dsh`。
 3. 在「插件 → VACP 发布」打开 DSH 安装指南，将十分钟有效的下载链接粘贴到 DSH 的「添加插件」。启用后打开 DSH 左侧的 VACP，用账号密码或网页一次性授权码登录。连接其他 VACP 地址时，从目标实例核对并填写指纹。
-4. 在 DSH 的「Chat 授权」开启所需工作区。回到 VACP 的「Chat」，选择在线设备和 DSH 工作区，打开或新建会话。要用手机体验，在「App」下载已发布的 APK 并导入配对配置。
+4. 在 DSH 的「Chat / Team 授权」开启所需工作区。回到 VACP 的「Chat」，选择在线设备和 DSH 工作区，打开或新建会话。要用手机体验，在「App」下载已发布的 APK 并导入配对配置。
 
 ## 部署配置
 
@@ -81,6 +97,7 @@ node --test "apps/server/test/*.test.mjs"
 | `apps/server`、`apps/web` | API 与 Web 控制台 |
 | `apps/web/src/mobile`、`packages/mobile-ui` | 手机浏览器与 Android APK 共用的 React 工作台和外观组件 |
 | `apps/mobile-android` | Capacitor Android 工程，负责原生能力和 APK 构建 |
+| `apps/plugin/vacp-workspace-plus` | DSH 内置 ACP 看板与侧栏插件 |
 | `apps/mobile-uniapp` | 早期 uni-app H5 原型占位，暂无开发和发布计划 |
 | `plugins/dsh`、`plugins/opencode`、`plugins/releases` | 宿主插件源码和[发布目录说明](plugins/releases/README.md) |
 | `infra/compose` | 本地 PostgreSQL、Cisco 技能扫描器及任务交换目录配置 |

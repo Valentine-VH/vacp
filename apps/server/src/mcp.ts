@@ -1,8 +1,8 @@
-import { BadRequestException, Body, ConflictException, Controller, Delete, Get, HttpCode, NotFoundException, Param, Post, Put, Req, ServiceUnavailableException } from '@nestjs/common'
-import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { BadRequestException, Body, ConflictException, Controller, Delete, Get, Header, HttpCode, NotFoundException, Param, Post, Put, Req, ServiceUnavailableException } from '@nestjs/common'
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { pool } from './database.js'
+import { inTransaction, pool } from './database.js'
 import { field, uuid } from './identity.js'
 import { requireWorkspaceAccess, type WorkspaceRequest } from './workspace-access.js'
 
@@ -107,6 +107,70 @@ const columns = 'id,name,endpoint,auth,header,enabled,(secret_cipher IS NOT NULL
 
 @Controller('api/v1/workspaces/:workspaceId/mcp')
 export class McpController {
+  @Get('access')
+  @Header('Cache-Control','no-store')
+  async listAccess(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string) {
+    await requireWorkspaceAccess(req,workspace,true)
+    const {rows} = await pool.query(`
+      SELECT a.id,a.name,a.applicant,a.created_at AS "createdAt",COALESCE((
+        SELECT jsonb_agg(jsonb_build_object('id',k.id,'suffix',k.suffix,'createdAt',k.created_at,
+          'lastUsedAt',k.last_used_at,'revokedAt',k.revoked_at) ORDER BY k.created_at DESC,k.id)
+        FROM vacp_mcp_access_keys k WHERE k.access_id=a.id
+      ),'[]'::jsonb) AS keys
+      FROM vacp_mcp_access a WHERE a.workspace_id=$1 AND a.deleted_at IS NULL
+      ORDER BY a.created_at DESC,a.id`,[workspace])
+    return rows
+  }
+
+  @Post('access')
+  async createAccess(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Body() body:unknown) {
+    const user=await requireWorkspaceAccess(req,workspace,true)
+    const id=randomUUID()
+    await pool.query('INSERT INTO vacp_mcp_access(id,workspace_id,name,applicant) VALUES($1,$2,$3,$4)',
+      [id,workspace,field(body,'name',1,80),user.email])
+    return {id}
+  }
+
+  @Post('access/:id/keys')
+  @Header('Cache-Control','no-store')
+  async issueAccessKey(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Param('id') id:string) {
+    const user=await requireWorkspaceAccess(req,workspace,true)
+    if(!uuid.test(id)) throw new NotFoundException()
+    const token='vacp_mcp_'+randomBytes(32).toString('base64url')
+    await inTransaction(async db=>{
+      const access=await db.query('SELECT id FROM vacp_mcp_access WHERE workspace_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE',[workspace,id])
+      if(!access.rowCount) throw new NotFoundException()
+      await db.query(`INSERT INTO vacp_mcp_access_keys(id,access_id,token_hash,suffix,issued_by) VALUES($1,$2,$3,$4,$5)`,
+        [randomUUID(),id,createHash('sha256').update(token).digest('hex'),token.slice(-8),user.id])
+    })
+    return {token}
+  }
+
+  @Delete('access/:id/keys/:key')
+  @HttpCode(204)
+  async revokeAccessKey(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Param('id') id:string,@Param('key') key:string) {
+    const user=await requireWorkspaceAccess(req,workspace,true)
+    if(!uuid.test(id) || !uuid.test(key)) throw new NotFoundException()
+    const result=await pool.query(`UPDATE vacp_mcp_access_keys k
+      SET revoked_at=COALESCE(k.revoked_at,now()),revoked_by=COALESCE(k.revoked_by,$4)
+      FROM vacp_mcp_access a WHERE k.id=$3 AND k.access_id=a.id AND a.id=$2 AND a.workspace_id=$1`,[workspace,id,key,user.id])
+    if(!result.rowCount) throw new NotFoundException()
+  }
+
+  @Delete('access/:id')
+  @HttpCode(204)
+  async deleteAccess(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Param('id') id:string) {
+    const user=await requireWorkspaceAccess(req,workspace,true)
+    if(!uuid.test(id)) throw new NotFoundException()
+    await inTransaction(async db=>{
+      const result=await db.query(`UPDATE vacp_mcp_access SET deleted_at=COALESCE(deleted_at,now()),
+        deleted_by=COALESCE(deleted_by,$3) WHERE workspace_id=$1 AND id=$2`,[workspace,id,user.id])
+      if(!result.rowCount) throw new NotFoundException()
+      await db.query(`UPDATE vacp_mcp_access_keys SET revoked_at=now(),revoked_by=$2
+        WHERE access_id=$1 AND revoked_at IS NULL`,[id,user.id])
+    })
+  }
+
   @Get()
   async list(@Req() req: WorkspaceRequest, @Param('workspaceId') workspaceId: string) {
     await requireWorkspaceAccess(req,workspaceId)
@@ -116,16 +180,14 @@ export class McpController {
 
   @Post()
   async create(@Req() req: WorkspaceRequest, @Param('workspaceId') workspaceId: string, @Body() body: unknown) {
-    const user = await requireWorkspaceAccess(req,workspaceId,true)
+    const user = await requireWorkspaceAccess(req,workspaceId,'tools')
     const config = parse(body)
     const id = randomUUID()
     if (config.auth !== 'none' && !config.secret) throw new BadRequestException('请填写认证密钥')
     const encrypted = config.secret ? seal(config.secret,workspaceId,id,config) : null
     const {rows:[item]} = await pool.query(`
       INSERT INTO vacp_mcp_servers(id,workspace_id,name,endpoint,auth,header,enabled,secret_cipher)
-      SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE EXISTS (
-        SELECT 1 FROM vacp_members WHERE workspace_id=$2 AND user_id=$9 AND role IN ('owner','admin')
-      )
+      SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE vacp_can_maintain_workspace($2,$9)
       ON CONFLICT(workspace_id,name) DO NOTHING RETURNING ${columns}
     `,[id,workspaceId,config.name,config.endpoint,config.auth,config.header,config.enabled,encrypted,user.id])
     if (!item) throw new ConflictException('已有同名 MCP 服务或工作空间权限已变更')
@@ -134,7 +196,7 @@ export class McpController {
 
   @Put(':id')
   async edit(@Req() req: WorkspaceRequest, @Param('workspaceId') workspaceId: string, @Param('id') id: string, @Body() body: unknown) {
-    const user = await requireWorkspaceAccess(req,workspaceId,true)
+    const user = await requireWorkspaceAccess(req,workspaceId,'tools')
     if (!uuid.test(id)) throw new NotFoundException()
     const config = parse(body)
     const db = await pool.connect()
@@ -153,9 +215,7 @@ export class McpController {
       }
       const {rows:[item]} = await db.query(`
         UPDATE vacp_mcp_servers SET name=$3,endpoint=$4,auth=$5,header=$6,enabled=$7,secret_cipher=$8
-        WHERE workspace_id=$1 AND id=$2 AND EXISTS (
-          SELECT 1 FROM vacp_members WHERE workspace_id=$1 AND user_id=$9 AND role IN ('owner','admin')
-        ) RETURNING ${columns}
+        WHERE workspace_id=$1 AND id=$2 AND vacp_can_maintain_workspace($1,$9) RETURNING ${columns}
       `,[workspaceId,id,config.name,config.endpoint,config.auth,config.header,config.enabled,encrypted,user.id])
       if (!item) throw new NotFoundException()
       await db.query('COMMIT')
@@ -170,12 +230,10 @@ export class McpController {
   @Delete(':id')
   @HttpCode(204)
   async remove(@Req() req: WorkspaceRequest, @Param('workspaceId') workspaceId: string, @Param('id') id: string) {
-    const user = await requireWorkspaceAccess(req,workspaceId,true)
+    const user = await requireWorkspaceAccess(req,workspaceId,'tools')
     if (!uuid.test(id)) throw new NotFoundException()
     await pool.query(`
-      DELETE FROM vacp_mcp_servers WHERE workspace_id=$1 AND id=$2 AND EXISTS (
-        SELECT 1 FROM vacp_members WHERE workspace_id=$1 AND user_id=$3 AND role IN ('owner','admin')
-      )
+      DELETE FROM vacp_mcp_servers WHERE workspace_id=$1 AND id=$2 AND vacp_can_maintain_workspace($1,$3)
     `,[workspaceId,id,user.id])
   }
 }

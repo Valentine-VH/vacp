@@ -1,7 +1,9 @@
 /// <reference types="vite/client" />
 import { createRoot } from 'react-dom/client'
 import { useSyncExternalStore, useLayoutEffect, useEffect, useState, lazy, Suspense } from 'react'
-import { Alert, Button, ConfigProvider, theme } from 'antd'
+import { Alert, Button, theme } from 'antd'
+import { XProvider } from '@ant-design/x'
+import chatZhCN from '@ant-design/x/es/locale/zh_CN'
 import { useAppearance, useMobileViewport } from '@vacp/mobile-ui'
 import zhCN from 'antd/locale/zh_CN'
 import App from './App'
@@ -13,6 +15,7 @@ import { backendAttempt, observeBackend, reconnectBackend } from './backendConne
 import { webTransport } from './mobile/transport'
 const Workbench = lazy(()=>import('./mobile/MobileWorkbench').then(module=>({default:module.MobileWorkbench})))
 const ClientAuthorization = lazy(()=>import('./ClientAuthorization'))
+const locale = { ...zhCN, ...chatZhCN }
 function Console() {
   const [hash,setHash]=useState(()=>location.hash.slice(1))
   useEffect(()=>{
@@ -28,7 +31,7 @@ function Console() {
     if (mobile) document.documentElement.dataset.mobileMode = mode
     else delete document.documentElement.dataset.mobileMode
   }, [mobile, mode])
-  return <ConfigProvider locale={zhCN} theme={{
+  return <XProvider locale={locale} theme={{
     algorithm: night ? theme.darkAlgorithm : theme.defaultAlgorithm,
     token: {
       colorPrimary: night ? '#77edbf' : mobile ? '#254ad6' : '#4f46e5',
@@ -46,6 +49,6 @@ function Console() {
     {hash.split('?')[0]==='authorize' ? <Suspense fallback={null}><ClientAuthorization key={hash} hash={hash}/></Suspense> :
       (mobile || (import.meta.env.DEV && new URLSearchParams(location.search).get('view')==='mobile')) && ['', 'chat','agent-teams','agent','more'].includes(hash) ? <Suspense fallback={null}><Workbench transport={webTransport}/></Suspense> : <App />}
     </div>
-  </ConfigProvider>
+  </XProvider>
 }
 createRoot(document.getElementById('app')!).render(<Console />)

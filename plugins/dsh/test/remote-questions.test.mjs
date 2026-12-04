@@ -14,6 +14,19 @@ function setup() {
   return {questions,frames,ask,hooks,links}
 }
 
+test('a Team approval never waits for a desktop answer or reaches a Chat subscriber',async()=>{
+  const {hooks,frames}=setup()
+  const decision=await hooks.get('approval/request')({toolName:'shell',agent:{session:{id:'session-vacp-team-qa'}}},
+    ()=>assert.fail('unexpected native approval dialog'))
+  assert.equal(decision,'rejected')
+  assert.deepEqual(frames,[])
+  const team={session:{id:'session-vacp-team-qa'}}
+  const q={id:'grant',intent:{kind:'approval',approve:'Allow',reject:'Deny'},options:[{label:'Allow'},{label:'Deny'}]}
+  const ask=hooks.get('user-questions/request')
+  assert.deepEqual(await ask({agent:team,questions:[q]},()=>assert.fail()),{answers:[{id:'grant',selected:['Deny']}]})
+  assert.throws(()=>ask({agent:team,questions:[{id:'plan',intent:{kind:'plan-review'}}]},()=>assert.fail()),/房间/)
+})
+
 test('remote can join an open native question and settle it once',async()=>{
   const {questions,frames,ask}=setup()
   let dismissed=false

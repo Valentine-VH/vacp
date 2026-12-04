@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Card, Form, Input, Space, Spin, Typography } from 'antd'
+import { Alert, Button, Card, Checkbox, Form, Input, Space, Spin, Typography } from 'antd'
 import { webApi, type User } from './mobile/transport'
 
 const names = { android: 'VACP 安卓 App', dsh: 'DeepSeek Harness 插件' } as const
@@ -10,14 +10,20 @@ function readRequest(value: string) {
 
 export default function ClientAuthorization({hash}: {hash: string}) {
   const input = new URLSearchParams(hash.split('?')[1]).get('request') ?? ''
+  return <AuthorizationRequest key={input} input={input}/>
+}
+
+function AuthorizationRequest({input}: {input:string}) {
   const request = readRequest(input)
   const [user,setUser] = useState<User>()
   const [busy,setBusy] = useState(true)
   const [error,setError] = useState('')
   const [grant,setGrant] = useState<{code: string; expiresAt: string}>()
   const [expired,setExpired] = useState(false)
+  const [confirmed,setConfirmed] = useState(false)
+  const secure = window.isSecureContext
   useEffect(()=>{
-    if (!request || !window.isSecureContext) return
+    if (!request) return
     let active = true
     void webApi<User>('auth/me').then(result=>{if(active)setUser(result)}).catch(cause=>{
       if(active && cause.status!==401)setError('无法读取网页登录状态，请刷新重试。')
@@ -39,7 +45,7 @@ export default function ClientAuthorization({hash}: {hash: string}) {
     } finally { setBusy(false) }
   }
   async function approve() {
-    if (!request || !user) return
+    if (!request || !user || (!secure && !confirmed)) return
     const result = await webApi<{code:string;expiresAt:string}>('auth/client-codes','POST',{...request,userId:user.id})
     setExpired(false);setGrant(result)
   }
@@ -54,12 +60,12 @@ export default function ClientAuthorization({hash}: {hash: string}) {
       <Form.Item name="value" label="客户端授权请求" rules={[{required:true,message:'请粘贴授权请求'}]}
         extra="在 DSH 或安卓 App 选择「授权码登录」，复制授权请求到这里。"><Input autoComplete="off" /></Form.Item>
       <Button type="primary" htmlType="submit">继续</Button>
-    </Form> : !window.isSecureContext ? <>
-      <Alert type="info" title="请在可信的 VACP 网页完成授权" description="在同一服务的 HTTPS 控制台或服务所在电脑的本机控制台，进入「Agent → 客户端授权」，再粘贴下方请求。" />
-      <Typography.Paragraph copyable={{text:input}} code>{input}</Typography.Paragraph>
-    </> : <>
+    </Form> : <>
       <p>正在为 <strong>{names[request.client]}</strong> 授权。请与客户端核对识别码 <Typography.Text code>{request.challenge.slice(0,8).toUpperCase()}</Typography.Text>。</p>
-      {busy && !user ? <Spin aria-label="正在读取账号" /> : !user ? <Form layout="vertical" onFinish={values=>act(async()=>{
+      {busy && !user ? <Spin aria-label="正在读取账号" /> : !user && !secure ? <>
+        <Alert type="info" title="此浏览器尚未登录当前服务" description="请在已登录同一服务的浏览器中打开本页，或在 HTTPS 控制台的「Agent → 客户端授权」粘贴下方请求。"/>
+        <Typography.Paragraph copyable={{text:input}} code>{input}</Typography.Paragraph>
+      </> : !user ? <Form layout="vertical" onFinish={values=>act(async()=>{
         setUser(await webApi<User>('auth/login','POST',values))
       })}>
         <Form.Item name="email" label="VACP 邮箱" rules={[{required:true,type:'email',message:'请填写有效邮箱'}]}>
@@ -75,7 +81,11 @@ export default function ClientAuthorization({hash}: {hash: string}) {
         {expired && <Alert type="warning" title="授权码已过期，可以重新生成。" />}
         <p>授权账号 <strong>{user.email}</strong></p>
         <p>{request.client==='android' ? '允许该 App 以你的身份使用 Chat、Team 和 Agent。' : '允许该插件使用你有权访问的工作空间、模型和工具。'}</p>
-        <Space wrap><Button type="primary" loading={busy} onClick={()=>void act(approve)}>同意授权并生成授权码</Button>
+        {!secure && <Alert type="warning" title="当前网页通过 HTTP 连接" description={<>
+          请在可信网络中操作，网页授权信息可能被截获或篡改。<br/>
+          <Checkbox checked={confirmed} onChange={event=>setConfirmed(event.target.checked)}>我已核对客户端识别码，并信任当前网络</Checkbox>
+        </>}/>}
+        <Space wrap><Button type="primary" loading={busy} disabled={!secure && !confirmed} onClick={()=>void act(approve)}>同意授权并生成授权码</Button>
           <Button href="#agent">取消</Button></Space>
       </>}
     </>}

@@ -1,5 +1,5 @@
 import { Capacitor } from '@capacitor/core'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AppearanceSettings, useAppearance, useNativeBack } from '@vacp/mobile-ui'
 import { loadConnections, parsePairing, storeConnections, validateConnection, type Connection } from './connections'
@@ -7,6 +7,7 @@ import { LocalWorkbenchPreview, localWorkbenchUrl } from './LocalWorkbenchPrevie
 import { MobileWorkbench } from '@vacp/web/mobile-workbench'
 import { openService, type ConnectionStatus } from './workbenchTransport'
 import { useAndroidUpdate } from './AndroidUpdatePrompt'
+import { useChatNotifications } from './ChatNotifications'
 import './style.css'
 import '@vacp/mobile-ui/style.css'
 
@@ -29,6 +30,7 @@ function Connected({service,back}:{service:Connection;back:()=>void}) {
   const [connection,setConnection]=useState<ConnectionStatus>()
   useEffect(()=>client?.observe(setConnection),[client])
   const update=useAndroidUpdate({client,origin:service.origin,mode})
+  const notifications=useChatNotifications()
   const [error,setError]=useState('')
   useEffect(()=>{
     let active=true
@@ -47,17 +49,21 @@ function Connected({service,back}:{service:Connection;back:()=>void}) {
         ? ' · 第 '+connection.attempt+' / 3 次尝试' : ''}</p></div>
       {state === 'stopped' && client && <button onClick={()=>void client.reconnect()}>重新连接</button>}
       <button className="secondary" onClick={back}>管理服务连接</button>
+      {update.settings ?? <section className="mw-block"><strong>关于与更新</strong>
+        <p>连接成功后可校验更新。也可以在当前服务的 App 页查看 APK。</p>
+        <a href={service.origin+'/#apps'} target="_blank" rel="noopener noreferrer">查看 APK 发布页</a></section>}
     </section>
   </main>
   return client ? <>
     {connection && state !== 'online' && connectionPage}
     <div hidden={Boolean(connection && connection.state!=='online')} style={{display:connection && connection.state!=='online'?'none':'contents'}}>
     <MobileWorkbench transport={client.transport} service={service.name} manage={back} updateSettings={update.settings}
+      notificationSettings={notifications.settings} notifyChatCompletion={notifications.notifyChat} notifyTeamCompletion={notifications.notifyTeam}
       serverLink={{name:service.name,origin:service.origin,
         security:service.origin.startsWith('http:')?'WebSocket 内 TLS · 指纹校验':service.fingerprint?'HTTPS · 指纹校验':'HTTPS · 系统证书校验',
         state:connection?.state==='online' && connection.verifiedAt?'已连接':'正在验证',verifiedAt:connection?.verifiedAt}}/>
-    {update.prompt}
     </div>
+    {update.prompt}
   </> :
     connectionPage
 }
@@ -79,6 +85,13 @@ function App() {
   const [results, setResults] = useState<Record<string, { ok: boolean; text: string }>>({})
   const [notice, setNotice] = useState('')
   const current = connections.services.find(service => service.origin === connections.selected)
+  const formHeading = useRef<HTMLHeadingElement>(null)
+  const editorOpen = Boolean(editor)
+  useEffect(()=>{
+    if (!importOpen && !editorOpen) return
+    formHeading.current?.focus({preventScroll:true})
+    formHeading.current?.scrollIntoView({block:'start'})
+  },[importOpen,editorOpen])
 
   const [returnToWorkbench,setReturnToWorkbench]=useState(false)
   useNativeBack('page',!inside && Boolean(editor || importOpen || confirmRemove || showPairing || (current && returnToWorkbench)),()=>{
@@ -195,7 +208,7 @@ function App() {
   if (native && inside && current) return <Connected key={current.origin+'/'+current.fingerprint} service={current} back={()=>{setReturnToWorkbench(true);setInside(false)}}/>
   const result = current ? results[current.origin] : undefined
   return <main className="native-shell" data-mode={mode}>
-    <header><span className="brand"><span className="vacp-whale" aria-hidden="true"/> VACP</span><h1>连接工作端</h1></header>
+    <header><span className="brand"><span className="vacp-whale" aria-hidden="true"/> VACP</span><h1>服务连接</h1></header>
     <section className="connections" aria-label="VACP 服务">
       <div className="actions">
         <button type="button" disabled={!!pending} onClick={() => edit()}>添加服务</button>
@@ -214,6 +227,7 @@ function App() {
             <span>{connections.selected === service.origin ? '当前服务' : '切换'}</span>
           </button>
           <div className="actions">
+            {native && connections.selected===service.origin && !editor && !importOpen && <button type="button" onClick={()=>setInside(true)}>进入工作台</button>}
             <button type="button" className="secondary" disabled={!!pending} onClick={()=>edit(service,service.origin)}>编辑</button>
             <button type="button" className="danger" disabled={!!pending} onClick={()=>{setEditor(undefined);setImportOpen(false);setConfirmRemove(service.origin)}}>删除</button>
           </div>
@@ -228,6 +242,7 @@ function App() {
       <details className="native-appearance"><summary>外观与角色</summary><AppearanceSettings /></details>
     </section>
     {importOpen && <form className="panel" onSubmit={importPairing}>
+      <h2 tabIndex={-1} ref={formHeading}>导入配对配置</h2>
       <label>配对配置
         <textarea aria-label="配对配置" required maxLength={2048} rows={4} autoCapitalize="none" spellCheck={false} value={importText}
           onChange={event => setImportText(event.target.value)} />
@@ -236,6 +251,7 @@ function App() {
         <button type="button" className="secondary" onClick={() => { setImportOpen(false); setNotice('') }}>取消</button></div>
     </form>}
     {editor && <form className="panel" onSubmit={saveEditor}>
+      <h2 tabIndex={-1} ref={formHeading}>{editor.original?'编辑服务':'添加服务'}</h2>
       <label>服务名称
         <input required maxLength={48} value={editor.values.name} onChange={event =>
           setEditor({ ...editor, values: { ...editor.values, name: event.target.value } })} />
@@ -255,7 +271,6 @@ function App() {
     </form>}
     {current && !editor && !importOpen && <section className="panel" aria-label="连接诊断">
       <div><h2>{current.name}</h2><p className="muted">{current.origin.startsWith('http:')?'WebSocket 内 TLS 1.3 · 固定证书指纹':current.fingerprint?'HTTPS · 固定证书指纹':'HTTPS · 系统证书信任'}</p></div>
-      {native && <button onClick={()=>setInside(true)}>进入工作台</button>}
       <div className="actions">
         <button type="button" disabled={!!pending || !native} onClick={() => void probe(current)}>
           {pending === current.origin ? '正在验证…' : '验证加密连接'}

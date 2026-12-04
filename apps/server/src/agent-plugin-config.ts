@@ -41,7 +41,7 @@ const mcpQuery = 'SELECT id,name,auth,endpoint FROM vacp_mcp_servers WHERE works
 export class AgentPluginProfilesController {
   @Get()
   async options(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string) {
-    await requireWorkspaceAccess(req,workspace,true)
+    await requireWorkspaceAccess(req,workspace,'tools')
     const [profiles,models,skills,mcps] = await Promise.all([
       pool.query('SELECT plugin,route_id AS "routeId",skill_ids AS "skillIds",mcp_ids AS "mcpIds",rpm FROM vacp_plugin_profiles WHERE workspace_id=$1',[workspace]),
       pool.query('SELECT id,alias FROM vacp_gateway_routes WHERE workspace_id=$1 AND enabled ORDER BY alias',[workspace]),
@@ -54,12 +54,12 @@ export class AgentPluginProfilesController {
 
   @Put(':plugin')
   async save(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Param('plugin') value:string,@Body() body:unknown) {
-    const user=await requireWorkspaceAccess(req,workspace,true)
     const plugin=pluginType(value)
     if (!body || typeof body!=='object') throw new BadRequestException('配置格式无效')
     const input=body as Record<string,unknown>
     const skillIds=ids(input.skillIds),mcpIds=ids(input.mcpIds)
     const resourcesOnly = input.routeId===undefined && input.rpm===undefined
+    const user=await requireWorkspaceAccess(req,workspace,resourcesOnly ? 'tools' : true)
     const routeId = input.routeId ?? null
     if (routeId!==null && (typeof routeId!=='string'||!uuid.test(routeId))) throw new BadRequestException('无效模型')
     const rpm=resourcesOnly ? 60 : input.rpm
@@ -68,7 +68,7 @@ export class AgentPluginProfilesController {
       WITH saved AS (
       INSERT INTO vacp_plugin_profiles(workspace_id,plugin,route_id,skill_ids,mcp_ids,rpm)
       SELECT $1,$2,$3,$4,$5,$6
-      WHERE EXISTS (SELECT 1 FROM vacp_members WHERE workspace_id=$1 AND user_id=$7 AND role IN ('owner','admin'))
+      WHERE (CASE WHEN $8 THEN vacp_can_maintain_workspace($1,$7) ELSE vacp_can_manage_workspace($1,$7) END)
         AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM vacp_gateway_routes WHERE workspace_id=$1 AND id=$3 AND enabled))
         AND cardinality($4::uuid[])=(SELECT count(*) FROM (
           SELECT r.id FROM vacp_skill_installs i JOIN vacp_skill_releases r ON r.id=i.release_id

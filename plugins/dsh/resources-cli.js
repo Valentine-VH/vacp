@@ -107,7 +107,7 @@ async function main(argv) {
   const {VACP_URL,VACP_FINGERPRINT,VACP_DSH_EMAIL,VACP_DSH_WORKSPACE_TOKEN}=process.env
   const needsAccount=directory || models || !VACP_DSH_WORKSPACE_TOKEN
   if (!VACP_URL || (needsAccount && !VACP_DSH_EMAIL)) throw new Error(usage)
-  const tunnel=await startEncryptedTransport(transportConfig(VACP_URL,VACP_FINGERPRINT))
+  const tunnel=await startEncryptedTransport(transportConfig(VACP_URL,VACP_FINGERPRINT,process.env.VACP_ROUTE_MODE))
   const client=createVacpClient(tunnel.address)
   let ephemeral
   try {

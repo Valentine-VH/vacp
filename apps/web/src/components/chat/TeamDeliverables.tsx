@@ -1,0 +1,62 @@
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { Alert, Button, Modal, Space, Spin } from 'antd'
+import { FileOutlined } from '@ant-design/icons'
+import { useNativeBack } from '@vacp/mobile-ui'
+import type { ComponentProps } from '@ant-design/x-markdown'
+import { useWorkbench } from '../../mobile/transport'
+
+export type TeamFile = {id:string;name:string;bytes:number;expired?:boolean;taskId?:string|null}
+export type TeamDelivery = {files:TeamFile[];path:string}
+const FileLinkContext=createContext<(name:string,label:string)=>void>(()=>{})
+
+export function TeamFileLink({children,href}:ComponentProps) {
+  const open=useContext(FileLinkContext)
+  const url=typeof href==='string'?href:''
+  if (/^(?:https?:\/\/|mailto:|#)/i.test(url)) return <a href={url} target="_blank" rel="noopener noreferrer">{children}</a>
+  let path=url.split(/[?#]/)[0]
+  try {path=decodeURIComponent(path)} catch { /* A raw percent can be part of a filename. */ }
+  // A sanitized Windows drive or file: URL may no longer have an href.
+  return <button type="button" className="team-file-link" onClick={event=>open(path.split(/[\\/]/).pop()??'',event.currentTarget.textContent?.trim()??'')}>{children}</button>
+}
+
+export function TeamDeliverables({delivery,children}:{delivery:TeamDelivery;children:ReactNode}) {
+  const {transport,compact}=useWorkbench()
+  const [selected,setSelected]=useState<TeamFile>()
+  const [notice,setNotice]=useState('')
+  const [image,setImage]=useState('')
+  const [error,setError]=useState('')
+  const filePath=selected && delivery.path+'/'+selected.id
+  const preview=selected && /\.(?:png|jpe?g|gif|webp)$/i.test(selected.name)
+  const close=()=>{setSelected(undefined);setNotice('');setImage('');setError('')}
+  useNativeBack('popup',compact && Boolean(selected || notice),close)
+  function choose(file:TeamFile|undefined) {
+    close()
+    if (!file) setNotice('这条回复只保留了设备上的文件链接。请让原 Agent 在该 Team 会话中重新发布文件。')
+    else if (file.expired) setNotice('文件缓存已过期，请让原 Agent 在该 Team 会话中重新发布文件。')
+    else setSelected(file)
+  }
+  useEffect(()=>{
+    if (!filePath || !preview) return
+    let active=true
+    transport.api<{type:string;data:string}>(filePath+'/preview').then(result=>{
+      if (!active) return
+      if (!/^image\/(png|jpeg|gif|webp)$/.test(result.type)) throw new Error('无法预览此文件')
+      setImage('data:'+result.type+';base64,'+result.data)
+    }).catch(()=>{if(active)setError('无法读取图片，文件可能已过期。可尝试下载或请 Agent 重新发布。')})
+    return ()=>{active=false}
+  },[filePath,preview,transport])
+  return <FileLinkContext.Provider value={(name,label)=>choose(delivery.files.find(f=>f.name===name)??delivery.files.find(f=>f.name===label))}>
+    {children}
+    {delivery.files.length>0 && <Space wrap>{delivery.files.map(file=><Button key={file.id} icon={<FileOutlined/>}
+      className="team-file-card" onClick={()=>choose(file)}>{file.name}{file.expired?'（已过期）':''}</Button>)}</Space>}
+    <Modal open={Boolean(selected||notice)} title={selected?.name??'文件未就绪'} onCancel={close} footer={selected && filePath
+      ? transport.download ? <Button onClick={()=>void transport.download!(filePath,selected.name).catch(()=>setError('下载失败，请检查连接和文件有效期。'))}>保存文件</Button>
+        : <Button href={'/api/v1/'+filePath} download={selected.name}>下载文件</Button> : null}>
+      {notice && <p>{notice}</p>}
+      {error && <Alert type="warning" title={error}/>}
+      {preview && !error && (image?<img className="team-file-preview" src={image} alt={selected.name}
+        onError={()=>setError('无法显示此图片，请下载查看。')}/>:<Spin aria-label="正在读取图片"/>)}
+      {selected && !preview && <p>保存后可用设备上的应用打开。</p>}
+    </Modal>
+  </FileLinkContext.Provider>
+}

@@ -61,7 +61,7 @@ export class SkillsController {
 
   @Post('repository')
   async create(@Req() req: Request, @Param('workspaceId') workspaceId: string, @Body() body: unknown) {
-    await requireWorkspaceAccess(req, workspaceId, true)
+    await requireWorkspaceAccess(req, workspaceId, 'tools')
     const values = this.fields(body)
     const { rows:[skill] } = await pool.query(`
       INSERT INTO vacp_skills(id,workspace_id,name,description,content) VALUES($1,$2,$3,$4,$5)
@@ -73,7 +73,7 @@ export class SkillsController {
 
   @Put('repository/:id')
   async edit(@Req() req: Request, @Param('workspaceId') workspaceId: string, @Param('id') id: string, @Body() body: unknown) {
-    await requireWorkspaceAccess(req, workspaceId, true)
+    await requireWorkspaceAccess(req, workspaceId, 'tools')
     checkId(id)
     const values = this.fields(body)
     const result = await pool.query(`
@@ -89,15 +89,13 @@ export class SkillsController {
   @Delete('repository/:id')
   @HttpCode(204)
   async deleteSkill(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('id') id:string) {
-    const user=await requireWorkspaceAccess(req,workspace,true)
+    const user=await requireWorkspaceAccess(req,workspace,'tools')
     checkId(id)
     const db=await pool.connect()
     try {
       await db.query('BEGIN')
       const skill=await db.query(`
-        SELECT s.id FROM vacp_skills s JOIN vacp_members m ON m.workspace_id=s.workspace_id
-        WHERE s.id=$1 AND s.workspace_id=$2 AND m.user_id=$3 AND m.role IN ('owner','admin')
-        FOR UPDATE OF s FOR SHARE OF m
+        SELECT s.id FROM vacp_skills s WHERE s.id=$1 AND s.workspace_id=$2 AND vacp_can_maintain_workspace($2,$3) FOR UPDATE OF s
       `,[id,workspace,user.id])
       if (!skill.rowCount) throw new NotFoundException()
       const {rows:releases}=await db.query<{id:string}>(
@@ -127,7 +125,7 @@ export class SkillsController {
 
   @Post('repository/:id/releases')
   async publish(@Req() req: Request, @Param('workspaceId') workspaceId: string, @Param('id') id: string, @Body() body: unknown) {
-    const user = await requireWorkspaceAccess(req, workspaceId, true)
+    const user = await requireWorkspaceAccess(req, workspaceId, 'tools')
     checkId(id)
     const input = (body ?? {}) as {reviewMode?:unknown}
     const mode = input.reviewMode ?? 'manual'
@@ -157,7 +155,7 @@ export class SkillsController {
 
   @Get('repository/:id/update')
   async detectUpdate(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('id') id:string) {
-    await requireWorkspaceAccess(req,workspace,true)
+    await requireWorkspaceAccess(req,workspace,'tools')
     checkId(id)
     const {rows:[row]}=await pool.query<{origin:SkillOrigin|null;currentVersion:string|null}>(`
       SELECT s.origin,COALESCE(active.version,s.origin->>'version') AS "currentVersion"
@@ -174,7 +172,7 @@ export class SkillsController {
 
   @Post('repository/:id/install')
   async installDraft(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('id') id:string,@Body() body:unknown) {
-    const user=await requireWorkspaceAccess(req,workspace,true)
+    const user=await requireWorkspaceAccess(req,workspace,'tools')
     checkId(id)
     const updateVersion=(body as {updateVersion?:unknown}|null)?.updateVersion
     const readDraft='SELECT name,description,content,origin FROM vacp_skills WHERE id=$1 AND workspace_id=$2'
@@ -206,7 +204,7 @@ export class SkillsController {
 
   @Get('reviews')
   async reviews(@Req() req: Request, @Param('workspaceId') workspaceId: string) {
-    const user = await requireWorkspaceAccess(req, workspaceId, true)
+    const user = await requireWorkspaceAccess(req, workspaceId, 'tools')
     const { rows } = await pool.query(`
       SELECT r.id,r.name,r.version,r.content,r.digest,r.origin,r.review_status AS status,
         r.review_mode AS "reviewMode",r.install_requested AS "installRequested",
@@ -227,7 +225,7 @@ export class SkillsController {
   @Post('reviews/:id/rescan')
   @HttpCode(204)
   async rescan(@Req() req: Request, @Param('workspaceId') workspaceId: string, @Param('id') id: string) {
-    await requireWorkspaceAccess(req, workspaceId, true)
+    await requireWorkspaceAccess(req, workspaceId, 'tools')
     checkId(id)
     const reset = await pool.query(`
       UPDATE vacp_skill_scan_jobs j SET status='queued',generation=NULL,lease_until=NULL,report=NULL,error=NULL,
@@ -242,7 +240,7 @@ export class SkillsController {
   @Post('reviews/:id')
   @HttpCode(200)
   async decide(@Req() req: Request, @Param('workspaceId') workspaceId: string, @Param('id') id: string, @Body() body: unknown) {
-    const user = await requireWorkspaceAccess(req, workspaceId, true)
+    const user = await requireWorkspaceAccess(req, workspaceId, 'tools')
     checkId(id)
     const action = field(body,'action',7,8)
     if (!['approved','rejected','revoked'].includes(action)) throw new BadRequestException('无效审核操作')
@@ -311,7 +309,7 @@ export class SkillsController {
 
   @Put('installations/:id')
   async install(@Req() req: Request, @Param('workspaceId') workspaceId: string, @Param('id') id: string) {
-    await requireWorkspaceAccess(req, workspaceId, true)
+    await requireWorkspaceAccess(req, workspaceId, 'tools')
     checkId(id)
     const result = await pool.query(`
       INSERT INTO vacp_skill_installs(workspace_id,release_id)
@@ -326,7 +324,7 @@ export class SkillsController {
   @Delete('installations/:id')
   @HttpCode(204)
   async uninstall(@Req() req: Request, @Param('workspaceId') workspaceId: string, @Param('id') id: string) {
-    await requireWorkspaceAccess(req, workspaceId, true)
+    await requireWorkspaceAccess(req, workspaceId, 'tools')
     checkId(id)
     await pool.query('DELETE FROM vacp_skill_installs WHERE workspace_id=$1 AND release_id=$2', [workspaceId,id])
   }

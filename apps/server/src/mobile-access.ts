@@ -4,6 +4,7 @@ import type { IncomingMessage } from 'node:http'
 import { TLSSocket } from 'node:tls'
 import { pool } from './database.js'
 import { servingOrigin } from './system-certificates.js'
+import type { PlatformRole } from './identity.js'
 
 const mobileCalls = new WeakSet<IncomingMessage>()
 const id = '[A-Za-z0-9_.~%:-]+'
@@ -11,13 +12,13 @@ const workspace = 'workspaces/[0-9a-fA-F-]{36}/'
 const chat = '(?:' + workspace + ')?dsh-conversations/'
 const rooms = workspace + 'agent-teams/rooms'
 const routes: Record<string, RegExp> = {
-  GET: new RegExp('^(?:auth/me|workspaces|dsh-conversations/(?:devices|devices/' + id + '/catalogue|file-relay-settings)|' +
-    chat + id + '/' + id + '/(?:stream|model)|' + workspace + '(?:agent-plugin-sessions|agent-teams/(?:directory|file-relay-settings))|' +
-    rooms + '(?:/' + id + '/(?:messages|updates|files/' + id + '))?)$'),
-  POST: new RegExp('^(?:' + chat + id + '/sessions|' + chat + id + '/' + id + '/messages|' + rooms + '(?:/' + id + '/messages)?)$'),
-  PUT: new RegExp('^' + chat + id + '/' + id + '/(?:permission|model|question)$'),
-  PATCH: new RegExp('^' + rooms + '/' + id + '/settings$'),
-  DELETE: new RegExp('^' + workspace + 'agent-plugin-sessions/[0-9a-fA-F-]{36}$'),
+  GET: new RegExp('^(?:auth/me|workspaces|' + workspace + 'dsh-conversations/team-hosts|dsh-conversations/(?:devices|devices/' + id + '/catalogue|file-relay-settings)|' +
+    chat + id + '/' + id + '/(?:stream|model)|' + workspace + '(?:projects|agent-plugin-sessions|agent-teams/(?:directory|file-relay-settings))|' +
+    rooms + '(?:/' + id + '/(?:messages|updates|files/' + id + '(?:/preview)?))?)$'),
+  POST: new RegExp('^(?:workspaces|' + workspace + 'projects|' + chat + id + '/sessions|' + chat + id + '/' + id + '/messages|' + rooms + '(?:/' + id + '/(?:messages|agent-members|participants))?)$'),
+  PUT: new RegExp('^(?:' + chat + id + '/' + id + '/(?:permission|model|question|teamwork)|' + workspace + 'dsh-conversations/'+id+'/team-execution)$'),
+  PATCH: new RegExp('^(?:' + workspace + 'projects/[0-9a-fA-F-]{36}|' + rooms + '/' + id + '/(?:settings|agent-members/[0-9a-fA-F-]{36}))$'),
+  DELETE: new RegExp('^(?:' + workspace + 'agent-plugin-sessions/[0-9a-fA-F-]{36}(?:/instances/[0-9a-fA-F-]{36})?|' + rooms + '/[0-9a-fA-F-]{36}/participants/(?:human|agent)/[0-9a-fA-F-]{36})$'),
 }
 export const mobilePrefix = '/api/v1/mobile/'
 export function mobileRoute(method: string, url: string): string | undefined {
@@ -30,7 +31,12 @@ export function mobileRoute(method: string, url: string): string | undefined {
   if (method === 'GET' && (relative === 'updates/android' || /^updates\/android\/vacp-android-\d{1,6}\.\d{1,6}\.\d{1,6}(?:-b[1-9]\d{0,9})?\.apk$/.test(relative))) return url
   if (/^auth\/devices\/[0-9a-f-]{36}$/i.test(relative) && method === 'DELETE') return url
   if (!path.startsWith('app/') || !routes[method]?.test(path.slice(4))) return
-  if (query !== undefined && !(method === 'GET' && path.endsWith('/catalogue') && /^group=[^&?#]{1,768}$/.test(query) && relative.indexOf('?')===relative.lastIndexOf('?'))) return
+  if (query !== undefined) {
+    if(method!=='GET' || relative.indexOf('?')!==relative.lastIndexOf('?')) return
+    const catalogue=path.endsWith('/catalogue') && /^group=[^&?#]{1,768}$/.test(query)
+    const memberChats=path.endsWith('/agent-teams/rooms') && query==='kind=member'
+    if(!catalogue && !memberChats) return
+  }
   return '/api/v1/' + relative.slice(4)
 }
 
@@ -57,8 +63,8 @@ export const mobileDigest = (text: string) => createHash('sha256').update(text).
 export async function mobileActor(req: MobileRequest) {
   const match = /^Bearer (vacp_ma_[\w-]{43})$/.exec(req.headers.authorization ?? '')
   if (!isMobileRequest(req) || !match) throw new UnauthorizedException()
-  const { rows: [user] } = await pool.query<{id:string;email:string;platformRole:'super_admin'|'user';sessionId:string}>(
-    'SELECT u.id,u.email,u.platform_role AS "platformRole",s.id AS "sessionId" FROM vacp_mobile_sessions s JOIN vacp_users u ON u.id=s.user_id WHERE s.access_hash=$1 AND s.access_until>now() AND s.expires_at>now()', [mobileDigest(match[1])])
+  const { rows: [user] } = await pool.query<{id:string;email:string;nickname:string|null;platformRole:PlatformRole;sessionId:string}>(
+    'SELECT u.id,u.email,u.nickname,u.platform_role AS "platformRole",s.id AS "sessionId" FROM vacp_mobile_sessions s JOIN vacp_users u ON u.id=s.user_id WHERE s.access_hash=$1 AND s.access_until>now() AND s.expires_at>now()', [mobileDigest(match[1])])
   if (!user) throw new UnauthorizedException()
   if (req.raw?.url?.split('?')[0]?.endsWith('/auth/me')) {
     await pool.query('UPDATE vacp_mobile_sessions SET connected_at=now() WHERE id=$1',[user.sessionId])

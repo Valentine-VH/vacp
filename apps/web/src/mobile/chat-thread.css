@@ -1,18 +1,18 @@
-/* In a DSH thread, Back leads to the device, workspace and app navigation. */
-.mobile-workbench:has(.mw-page[data-active="true"] .dsh-mobile-heading) > :is(.mw-bar, .mw-nav) {
+/* Opening a conversation gives its transcript and composer the whole mobile viewport. */
+.mobile-workbench:has(.mw-page[data-active="true"] .mobile-thread-open .vacp-chat-heading) > :is(.mw-bar, .mw-nav) {
   display: none;
 }
 
-.mw-page:has(.dsh-mobile-heading, .agent-teams.mobile-thread-open) {
+.mw-page:has(.mobile-thread-open .vacp-chat-heading) {
   padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
 }
 
-.mw-page .dsh-workbench .mobile-thread-open .vacp-chat-main {
+.mw-page .chat-workbench .mobile-thread-open .vacp-chat-main {
   height: auto;
   gap: 0 !important;
 }
 
-.mw-page .dsh-workbench .vacp-chat-thread-heading {
+.mw-page .chat-workbench .vacp-chat-thread-heading {
   flex: none;
   min-height: 56px;
   gap: 2px;
@@ -20,23 +20,9 @@
   border-bottom: 1px solid var(--line);
 }
 
-.dsh-mobile-heading, .dsh-mobile-identity small {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.dsh-mobile-identity { flex: 1; min-width: 0; }
-.dsh-mobile-identity strong, .dsh-group-name {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.dsh-mobile-identity strong { font-size: 17px; line-height: 23px; color: var(--ink); }
-.dsh-mobile-identity small { color: var(--muted); font-size: 12px; line-height: 17px; }
-.dsh-connection { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+.mw-page .vacp-chat-identity strong { font-size: 17px; line-height: 23px; color: var(--ink); }
+.mw-page .vacp-chat-identity small { color: var(--muted); font-size: 12px; line-height: 17px; }
+.mw-page .vacp-chat-identity .dsh-connection { display: inline-flex; align-items: center; gap: 5px; flex: none; }
 .dsh-connection::before {
   content: '';
   width: 6px;
@@ -47,9 +33,9 @@
 .dsh-connection[data-connected="true"]::before { background: #27875d; }
 .mobile-workbench[data-mode="night"] .dsh-connection[data-connected="true"]::before { background: #77d6a7; }
 .dsh-group-name { border-inline-start: 1px solid var(--line); padding-inline-start: 8px; }
-.dsh-mobile-heading .dsh-trace-trigger { min-height: 44px; color: var(--muted); }
+.mw-page .vacp-chat-heading .ant-btn { min-height: 44px; color: var(--muted); }
 
-.mw-page :is(.dsh-workbench .mobile-thread-open, .agent-teams.mobile-thread-open) {
+.mw-page .chat-workbench .mobile-thread-open {
   & .vacp-chat-transcript {
     border: 0;
     border-radius: 0;
@@ -63,14 +49,18 @@
   & .ant-bubble-list-scroll-box::-webkit-scrollbar { display: none; }
   & .ant-bubble-list-scroll-content { padding: 6px 16px 12px; }
   & .ant-bubble-list .ant-bubble { padding-block: 8px; }
-  & .ant-bubble-list .ant-bubble-start {
+  & .ant-bubble-footer button { min-width: 32px; min-height: 32px; }
+}
+
+.mw-page .chat-workbench .mobile-thread-open {
+  & .ant-bubble-list .ant-bubble-start:has(.ant-bubble-avatar) {
     display: grid;
     grid-template-columns: 26px minmax(0, 1fr);
     align-items: center;
     gap: 3px 7px;
     padding-inline: 0;
   }
-  & .ant-bubble-start .ant-bubble-body { display: contents; }
+  & .ant-bubble-start:has(.ant-bubble-avatar) .ant-bubble-body { display: contents; }
   & .ant-bubble-start .ant-bubble-avatar { grid-area: 1 / 1; min-width: 0; }
   & .vacp-chat-avatar {
     border-radius: 9px;
@@ -83,14 +73,13 @@
   & .ant-bubble-start .ant-bubble-footer { grid-area: 3 / 1 / auto / -1; justify-self: start; margin: 0; color: var(--muted); }
   & .ant-bubble-start .ant-bubble-content { grid-area: 2 / 1 / auto / -1; min-width: 0; padding: 0; }
   & .ant-bubble-end .ant-bubble-body {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    align-items: center;
-    column-gap: 4px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
   }
   & .ant-bubble-end .ant-bubble-header {
-    position: absolute;
-    width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+    margin-bottom: 2px; color: var(--muted); font-size: 12px;
+    max-width: 100%; overflow-wrap: anywhere;
   }
   & .ant-bubble-end .ant-bubble-footer { grid-area: 2 / 1; justify-self: end; margin: 0; color: var(--muted); }
   & .vacp-chat-user {
@@ -100,7 +89,10 @@
     background: var(--tint); color: var(--ink);
     font-size: 15px; line-height: 1.5;
   }
-  & .ant-bubble-footer button { min-width: 32px; min-height: 32px; }
+  & .ant-bubble-start .vacp-chat-user { padding: 8px 13px; border-radius: 5px 16px 16px 16px; }
+}
+
+.mw-page .chat-workbench .mobile-thread-open {
   & .x-markdown {
     --font-size: 15px;
     --text-color: var(--ink); --heading-color: var(--ink); --primary-color: var(--accent);
@@ -190,7 +182,4 @@
 /* Let the character rest on the sender while the stats retain their own padding. */
 .mw-page .vacp-chat-transcript:has(.vacp-chat-floating-pet .vacp-pet) + .vacp-chat-input-dock {
   padding-top: 0;
-}
-.mw-page .agent-teams-conversation .vacp-chat-transcript:has(.vacp-chat-floating-pet .vacp-pet) {
-  margin-bottom: 0;
 }

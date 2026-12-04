@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createVacpClient } from './account-client.js'
 import { isDshOwner } from './owner.js'
-import { runTeamPrompt, teamSessionPrefix } from './team-run.js'
+import { syncTeamWorkspaces, isTeamDirectory, sessionTeamwork, recoverTeamImages, runTeamPrompt, teamPresets, teamSessionPrefix, teamStepPolicy } from './team-run.js'
 import { sessionStats, traceEvent } from './session-telemetry.js'
 
 const route = '/api/vacp-plugin/conversations'
@@ -34,7 +34,7 @@ export function remoteQuestionPolicy(exec, next) {
     const source = event.data.source
     if (source?.kind !== 'user' && source?.kind !== 'retry') continue
     if (!source.rpcId?.startsWith('vacp:')) break
-    return {kind:'deny', reason:'The user is in VACP Chat. Present your questions and numbered options in your final chat message now. Wait for a human reply in the next turn.'}
+    return {kind:'deny', reason:'This request is in a VACP Team room. Present your questions and numbered options in your room reply and wait for the next instruction.'}
   }
   return next()
 }
@@ -62,13 +62,31 @@ function message(record) {
   const files = (source?.content ?? []).filter(part => part.type === 'file' && part.attachment)
     .slice(0, 12).map(({ attachment }) => ({ name: attachment.name, bytes: attachment.bytes }))
   if (!text && !files.length) return
+  const rpcId = event.data?.source?.rpcId
+  const wireId = event.type === 'user/message' && typeof rpcId === 'string' &&
+    /^vacp:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(rpcId) ? rpcId.slice(5) : undefined
   return { seq: event.seq, role: event.type === 'user/message' ? 'user' : 'assistant', text,
+    ...(wireId ? { wireId } : {}),
     ...(files.length ? { files } : {}) }
 }
 
-function availableSessions(items) {
+export function availableSessions(items,teamRoot) {
+  const sessions=new Map(items.map(item=>[item.sessionId,item]))
+  const teamDirectory=/(?:^|[\\/])vacp-team[\\/](?:rooms[\\/]|[\da-f-]{36}[\\/])[\da-f-]{36}[\\/][\da-f-]{36}(?:[\\/]|$)/i
+  function ownedByTeam(item) {
+    const visited=new Set()
+    while (item) {
+      if (item.sessionId.toLowerCase().startsWith(teamSessionPrefix) || teamDirectory.test(item.cwd??'') ||
+        (teamRoot && isTeamDirectory(teamRoot,item.cwd)) ||
+        item.parentSessionId?.toLowerCase().startsWith(teamSessionPrefix)) return true
+      if (visited.has(item.sessionId)) return true
+      visited.add(item.sessionId)
+      item=sessions.get(item.parentSessionId)
+    }
+    return false
+  }
   return items.filter(item => !item.origin && item.formatStatus !== 'migration-required' &&
-    nativeId.test(item.sessionId) && !item.sessionId.startsWith(teamSessionPrefix))
+    nativeId.test(item.sessionId) && !ownedByTeam(item))
     .map(item => ({
       id: item.sessionId,
       title: typeof item.projections?.values?.title === 'string' ? item.projections.values.title.slice(0, 160)
@@ -98,7 +116,7 @@ async function sessionFiles(fileUploads,sessionId,files,signal,valid) {
   return content
 }
 
-export function connectDshChannel(controller, fileUploads, account, id, shares, isAvailable, instance, teamDirectory, canCreate, createSession, listGroups, prepareSessionModel, getPermissions, allowLocalResources, questions) {
+export function connectDshChannel(controller, fileUploads, account, id, shares, isAvailable, instance, teamDirectory, canCreate, createSession, listGroups, prepareSessionModel, getPermissions, allowLocalResources, questions, teamControl) {
   const url = new URL('/api/v1/dsh-connector/ws', account.address)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   let socket
@@ -112,7 +130,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
   let lastCatalogue
   let publishing = Promise.resolve()
   const watches = new Map()
-  const allowed = session => shares().has(session) && isAvailable(session)
+  const allowed = session => typeof session==='string' && !session.toLowerCase().startsWith(teamSessionPrefix) && shares().has(session) && isAvailable(session)
 
   function send(msg) {
     if (socket?.readyState !== WebSocket.OPEN) return
@@ -127,11 +145,12 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       const sessions = [...shares().values()].filter(entry => allowed(entry.id))
       const canCreateNow = canCreate(ungrouped)
       const groups = listGroups()
-      const snapshot = JSON.stringify([canCreateNow,groups,sessions])
+      const teamSettings = teamControl?.read()
+      const snapshot = JSON.stringify([canCreateNow,groups,sessions,teamSettings])
       if (lastCatalogue===snapshot) return
       lastCatalogue = snapshot
       if (!supportsPages || sessions.length<=200) {
-        send({type:'catalog',canCreate:canCreateNow,groups,sessions:sessions.slice(0,200)})
+        send({type:'catalog',canCreate:canCreateNow,groups,sessions:sessions.slice(0,200),teamSettings})
         return
       }
       for (let offset=0; offset<sessions.length; offset+=200) {
@@ -141,7 +160,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
         }
         if (!online || connection!==socket) return
         send({type:'catalog',paged:true,first:offset===0,last:offset+200>=sessions.length,
-          canCreate:canCreateNow,...(offset===0 ? {groups} : {}),sessions:sessions.slice(offset,offset+200)})
+          canCreate:canCreateNow,teamSettings,...(offset===0 ? {groups} : {}),sessions:sessions.slice(offset,offset+200)})
       }
     })
     publishing = queued.catch(() => connection?.close())
@@ -252,13 +271,15 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     }
   }
 
-  async function modelRequest({id,session,selection,permission},connection) {
+  async function modelRequest({id,session,selection,permission,teamwork},connection) {
     const signal=AbortSignal.timeout(9000)
     const valid=()=>!signal.aborted && !disposed && socket===connection && online && allowed(session)
     if (!valid()) return
     let result=null
     try {
-      if (permission!==undefined) {
+      if (typeof teamwork==='boolean') {
+        result={teamwork:await sessionTeamwork(controller,session,teamwork,signal,valid)}
+      } else if (permission!==undefined) {
         const service=getPermissions()
         const preset=permission?.preset
         const permitted=()=>permission?.member!==true ||
@@ -300,7 +321,8 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           const canSwitch=typeof service?.setPreset==='function' ||
             (typeof service?.set==='function' && typeof service?.current==='function')
           const options=canSwitch ? service.catalog().options : []
-          result={current:current??null,fallback:catalogue.default??null,
+          const teamwork=await sessionTeamwork(controller,session,undefined,signal).catch(()=>undefined)
+          result={teamwork,current:current??null,fallback:catalogue.default??null,
             groups:catalogue.groups.map(group=>({id:group.id,name:group.name,models:group.models.map(model=>({
               id:model.id,name:model.name,reasoning:model.reasoning,
             }))})),
@@ -337,14 +359,15 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
   }
 
   async function executeTeam(job, connection) {
-    if (!teamDirectory || teamRun) return
-    if (!await allowLocalResources(id)) {
-      send({type:'team-result',id:job.id,status:'failed',text:''})
+    const permitted=teamDirectory && await allowLocalResources(id)
+    if (disposed || !online || socket!==connection) return
+    if (!permitted || teamRun || (teamControl && !teamControl.read().enabled)) {
+      send({type:'team-result',id:job.id,lease:job.lease,status:'failed',text:''})
       return
     }
     const abort=new AbortController()
     teamRun=abort
-    let text='', reason
+    let text='', assignments, files, reason, nativeSessionId
     let revision=0, latest='', published='', draftTimer
     const valid=()=>!abort.signal.aborted && socket===connection && online
     function draft(value) {
@@ -354,28 +377,46 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
         draftTimer=undefined
         if (valid() && latest!==published) {
           published=latest
-          send({type:'team-draft',id:job.id,revision:++revision,text:published})
+          send({type:'team-draft',id:job.id,lease:job.lease,revision:++revision,text:published})
         }
       },120)
     }
     try {
-      text=await runTeamPrompt(controller,teamDirectory,id,job,
+      const result=await runTeamPrompt(controller,teamDirectory,id,job,
         AbortSignal.any([abort.signal,AbortSignal.timeout(300_000)]),message,
         async (session,files,signal)=>{
           const attached=await sessionFiles(fileUploads,session,files,
             AbortSignal.any([signal,AbortSignal.timeout(20_000)]),valid)
           if (files.length && valid()) send({type:'team-files-received',id:job.id})
           return attached
-        },draft,prepareSessionModel)
+        },draft,prepareSessionModel,getPermissions?.(),session=>{nativeSessionId=session},
+        {registry:teamControl?.registry,preset:teamControl?.read().preset,room:await teamControl?.roomFor(job.context.roomId)})
+      if (typeof result==='string') text=result
+      else if (result.assignments) assignments=result.assignments
+      else {text=result.text;files=result.files}
     } catch (error) {
       if (error?.code==='VACP_MODEL') reason='model'
+      if (error?.code==='VACP_TEAMWORK') reason='teamwork'
+      if (error?.code==='VACP_TEAM_PERMISSION') reason=job.context?.duty==='reviewer'?'read-only':'team-permission'
     } finally {
       clearTimeout(draftTimer)
       if (teamRun===abort) teamRun=undefined
       if (!abort.signal.aborted && socket===connection) send({
-        type:'team-result', id:job.id,status:text?'completed':'failed',text,reason,
+        type:'team-result', id:job.id,lease:job.lease,status:assignments?'delegate':text?'completed':'failed',assignments,text,reason,nativeSessionId,files,
       })
     }
+  }
+
+  async function restoreImages(job,connection) {
+    const valid=()=>!disposed && online && socket===connection && teamDirectory && teamControl?.read().enabled===true
+    let files=[]
+    try {
+      if (valid() && await allowLocalResources(id)) {
+        files=await recoverTeamImages(controller,teamDirectory,id,job,message,AbortSignal.timeout(10_000))
+      }
+    } catch { /* Offline or missing original files have no recoverable attachment. */ }
+    const permitted=valid() && await allowLocalResources(id)
+    if (socket===connection && online && !disposed) send({type:'team-images',id:job.request,files:permitted && valid() ? files : []})
   }
 
   function open() {
@@ -388,7 +429,8 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     }
     renewHeartbeat()
     connection.onopen = () => send({ type: 'hello', v: 1, workspace: id, token: account.token, files: true, instance,
-      team:Boolean(teamDirectory),teamFiles:Boolean(teamDirectory),modelRouting:Boolean(prepareSessionModel),
+      team:!teamControl && Boolean(teamDirectory),teamFiles:Boolean(teamDirectory),teamMembers:Boolean(teamDirectory),
+      nativeTeamwork:true,teamDelegation:Boolean(teamDirectory),teamImageRecovery:Boolean(teamControl),modelRouting:Boolean(prepareSessionModel),
       modelPicker:typeof controller.modelCatalog==='function' && typeof controller.projections==='function' && typeof controller.selectModel==='function' })
     connection.onmessage = ({ data }) => {
       if (disposed || socket !== connection || typeof data !== 'string') return
@@ -402,6 +444,12 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
         attempts = 0
         publish()
       } else if (online && typeof msg.id === 'string') {
+        if (msg.type==='team-configure' && teamControl && typeof msg.enabled==='boolean') {
+          const valid=()=>!disposed && online && socket===connection && teamControl.read().webAllowed
+          void teamControl.setFromWeb(msg.enabled,valid).then(()=>valid()).catch(()=>false).then(ok=>{
+            if (socket===connection && !disposed) send({type:'team-configured',id:msg.id,ok,teamSettings:teamControl.read()})
+          })
+        }
         if (msg.type === 'unwatch') watches.get(msg.id)?.abort.abort()
         if (msg.type === 'watch' && !watches.has(msg.id)) {
           if (allowed(msg.session)) void follow(msg, connection)
@@ -416,6 +464,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
         if (msg.type === 'model-request') void modelRequest(msg,connection)
         if (msg.type === 'create') void create(msg, connection)
         if (msg.type === 'team-prompt') void executeTeam(msg,connection)
+        if (msg.type === 'team-image-request') void restoreImages(msg,connection).catch(()=>{})
       }
     }
     connection.onerror = () => { connection.close() }
@@ -479,7 +528,7 @@ export function mountQuestionBridge(ctx,connected) {
 
   async function present(request,next,kind,items,ownerOnly,resultOf) {
     const session=(request.agent ?? tool.getStore()?.agent)?.session?.id
-    if (!session) return next()
+    if (!session || session.startsWith(teamSessionPrefix)) return next()
     const original=request.signal
     original?.throwIfAborted()
     const lifetime=new AbortController()
@@ -545,6 +594,7 @@ export function mountQuestionBridge(ctx,connected) {
   }
 
   ctx.on('approval/request',(request,next)=>{
+    if ((request.agent??tool.getStore()?.agent)?.session?.id?.startsWith(teamSessionPrefix)) return 'rejected'
     if (typeof request.toolName!=='string') return next()
     const detail=[request.displayReason?.['zh-CN'] || request.reason || request.displayReason?.en,
       request.callId && '调用 ID · '+request.callId].filter(Boolean).join('\n')
@@ -555,6 +605,13 @@ export function mountQuestionBridge(ctx,connected) {
 
   ctx.on('user-questions/request',(request,next)=>{
     if (!Array.isArray(request.questions)) return next()
+    if ((request.agent??tool.getStore()?.agent)?.session?.id?.startsWith(teamSessionPrefix)) {
+      if (request.questions.length && request.questions.every(q=>q.intent?.kind==='approval' &&
+        q.intent.reject && q.intent.reject!==q.intent.approve && q.options?.some(o=>o.label===q.intent.reject))) {
+        return {answers:request.questions.map(q=>({id:q.id,selected:[q.intent.reject]}))}
+      }
+      throw new Error('Team 会话无法等待桌面答复，请把待确认事项发到房间。')
+    }
     if (request.questions.some(q=>q.intent && !['approval','plan-review'].includes(q.intent.kind))) {
       return present(request,next,'question',[],true)
     }
@@ -591,10 +648,16 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
   let account
   let workspaces = new Set()
   let disposed = false
-  const teamDirectory=process.env.VACP_DSH_TEAM==='1' ? ctx.profileContext.dir : undefined
+  let teamSettings = new Map()
+  const readTeam = scope => teamSettings.get(scope) ?? {enabled:false,webAllowed:false}
+  const teamRoot=join(ctx.profileContext.dir,'vacp-team')
+  let roomDirectories=new Map()
+  let roomSnapshot
+  let roomCheckAt=0
+  const chatGroups=()=>ctx.workspaceRegistry.list().filter(group=>!isTeamDirectory(teamRoot,group.path))
   const isAvailable = id => !ctx.workspaceRegistry.archivedSessionIds.includes(id)
   const originMatches = (id, scope) => !id.startsWith(chatSessionPrefix) || id.startsWith(chatSessionPrefix+scope+'-')
-  function membership(groups = ctx.workspaceRegistry.list()) {
+  function membership(groups = chatGroups()) {
     const memberships = new Map()
     for (const group of groups) {
       for (const session of group.sessionIds) {
@@ -608,7 +671,27 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
 
   async function refreshNative() {
     const catalogue = await ctx.sessionController.list({},AbortSignal.timeout(8000))
-    nativeEntries = new Map(availableSessions(catalogue.items).map(entry=>[entry.id,entry]))
+    nativeEntries = new Map(availableSessions(catalogue.items,teamRoot).map(entry=>[entry.id,entry]))
+  }
+
+  async function reconcileRooms(spaces) {
+    roomCheckAt=Date.now()
+    // An older server omits the catalogue. Only a complete response can retire registrations.
+    if (!spaces.every(space=>Array.isArray(space.teamRooms))) return
+    const rooms=spaces.flatMap(space=>space.teamRooms.filter(room=>room.instanceId===instance.instanceId)
+      .map(room=>({...room,workspace:space.id})))
+    const snapshot=JSON.stringify(rooms)
+    if (snapshot===roomSnapshot) return
+    const {items}=await ctx.sessionController.list({},AbortSignal.timeout(8000))
+    roomDirectories=await syncTeamWorkspaces(ctx.workspaceRegistry,teamRoot,rooms,items.filter(s=>isAvailable(s.sessionId)))
+    roomSnapshot=snapshot
+  }
+
+  async function refreshRooms(current) {
+    if (!current || current.token!==account?.token || disposed) return
+    roomCheckAt=Date.now()
+    const spaces=await createVacpClient(current.address).listWorkspaces(current.token)
+    await reconcileRooms(spaces)
   }
 
   async function discardGroupedGrants() {
@@ -638,6 +721,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
     refreshTimer.unref()
   }
   ctx.on('tools/pre-execute',(exec,next)=>exec.agent?.session?.id?.startsWith(teamSessionPrefix) ? remoteQuestionPolicy(exec,next) : next(),{global:true})
+  ctx.on('agent/pre-step',teamStepPolicy,{global:true,prepend:true})
   ctx.on('domain/changed', change=>{ if (change.domain==='workspace') refreshSoon() }, { global:true })
   ctx.on('workspace/session-archived', refreshSoon, { global:true })
   ctx.on('workspace/session-unarchived', refreshSoon, { global:true })
@@ -650,13 +734,22 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
   }, { global: true })
 
   async function saveScopeRecord(shares, creation, groups, includeUngrouped = shareUngrouped,
-    groupSettings = { creation:creationGroups, members:workspaceMemberGroups, permissions:memberPermissionGroups }) {
+    groupSettings = { creation:creationGroups, members:workspaceMemberGroups, permissions:memberPermissionGroups },
+    teams = teamSettings) {
     await ctx.credentials.modifyRecord(key, async () => ({
       kind:'grant', payload:{ identity, creation:[...creation], groupCreation:[...groupSettings.creation],
-        workspaceMemberGroups:[...groupSettings.members], memberPermissionGroups:[...groupSettings.permissions],
+        workspaceMemberGroups:[...groupSettings.members], memberPermissionGroups:[...groupSettings.permissions],teams:Object.fromEntries(teams),
         shareUngrouped:includeUngrouped, groupGrants:Object.fromEntries(groups), shares:Object.fromEntries(
         [...shares].map(([id, entries]) => [id,[...entries.values()]])) },
     }))
+  }
+
+  async function saveTeam(scope, change) {
+    if (scope===defaultScope || !workspaces.has(scope)) throw new Error('Team 工作空间不可用')
+    const next=new Map(teamSettings).set(scope,{...readTeam(scope),...change})
+    await saveScopeRecord(saved,creationScopes,groupGrants,shareUngrouped,undefined,next)
+    teamSettings=next
+    syncConnections()
   }
 
   async function saveScope(scope, grants, allowCreation = creationScopes.has(scope)) {
@@ -703,7 +796,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
 
   function syncConnections() {
     if (disposed) return
-    const groups = ctx.workspaceRegistry.list()
+    const groups = chatGroups()
     const memberships = membership(groups)
     const catalogues = new Map([...workspaces].map(scope=>[scope,[]]))
     for (const group of groups) {
@@ -745,24 +838,41 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
     workspaceCatalogues = catalogues
     for (const [id, link] of connected) {
       if (!workspaces.has(id) || (!catalogues.get(id)?.length &&
-        !(teamDirectory && id!==defaultScope) && !exposed.get(id)?.size)) {
+        !teamSettings.has(id) && !exposed.get(id)?.size)) {
         link.close()
         connected.delete(id)
       }
     }
     for (const id of workspaces) {
-      const team = id===defaultScope ? undefined : teamDirectory
-      if (!team && !catalogues.get(id)?.length && !exposed.get(id)?.size) continue
+      if (!teamSettings.has(id) && !catalogues.get(id)?.length && !exposed.get(id)?.size) continue
       const link = connected.get(id)
       if (link) link.refresh()
       else {
         const source=account
         connected.set(id,connectDshChannel(ctx.sessionController,ctx.fileUploads,source,id,
-        ()=>exposed.get(id)??new Map(),isAvailable,instance,team,
+        ()=>exposed.get(id)??new Map(),isAvailable,instance,id===defaultScope ? undefined : ctx.profileContext.dir,
         group=>canCreateIn(id,group),(request,group,valid)=>createInScope(id,request,group,valid),
         ()=>workspaceCatalogues.get(id)??[],prepareSessionModel &&
         ((session,model,signal)=>prepareSessionModel(ctx.sessionController,source,id,session,model,signal)),
-        ()=>ctx.get('permissionPresets'),allowLocalResources,questions))
+        ()=>ctx.get('permissionPresets'),allowLocalResources,questions,id===defaultScope ? undefined : {
+          read:()=>readTeam(id),registry:ctx.workspaceRegistry,
+          roomFor:async room=>{
+            const key=id+'/'+room
+            if (!roomDirectories.has(key)) await run(async()=>{
+              if (source.token!==account?.token || disposed) return
+              await refreshRooms(source)
+              if (roomSnapshot===undefined && workspaceId.test(room)) {
+                const added=await syncTeamWorkspaces(ctx.workspaceRegistry,teamRoot,[{workspace:id,id:room}],[],{complete:false})
+                roomDirectories.set(key,added.get(key))
+              }
+            }).catch(()=>{})
+            return roomDirectories.get(key)
+          },
+          setFromWeb:(enabled,valid)=>run(async()=>{
+            if (!valid() || source.token!==account?.token || !workspaces.has(id)) throw new Error('工作空间授权已变更')
+            await saveTeam(id,{enabled})
+          }),
+        }))
       }
     }
   }
@@ -780,10 +890,15 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
       creationGroups = new Set()
       workspaceMemberGroups = new Set()
       memberPermissionGroups = new Set()
+      teamSettings = new Map()
       shareUngrouped = false
       nativeEntries = new Map()
       if (record?.kind === 'grant' && record.payload?.identity === fingerprint) {
-        for (const [id, shares] of Object.entries(record.payload.shares)) {
+        for (const [scope,policy] of Object.entries(record.payload.teams??{})) {
+          if (workspaceId.test(scope) && typeof policy?.enabled==='boolean' && typeof policy.webAllowed==='boolean')
+            teamSettings.set(scope,{enabled:policy.enabled,webAllowed:policy.webAllowed,preset:teamPresets.includes(policy.preset)?policy.preset:'workspace-write'})
+        }
+        for (const [id, shares] of Object.entries(record.payload.shares ?? {})) {
           saved.set(id,new Map(shares.map(item=>[item.id,{...item,updatedAt:item.updatedAt??0}])))
         }
         const legacyCreation = new Set(record.payload.creation ?? [])
@@ -794,14 +909,15 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
         workspaceMemberGroups = new Set(record.payload.workspaceMemberGroups ?? [])
         memberPermissionGroups = new Set(record.payload.memberPermissionGroups ?? [])
         shareUngrouped = record.payload.shareUngrouped === true
-        if (shareUngrouped || groupGrants.size || [...saved.values()].some(shares=>shares.size)) {
-          await refreshNative().catch(()=>{})
-        }
       }
+      roomSnapshot=undefined
+      roomDirectories=new Map()
+      if (fingerprint) await refreshNative().catch(()=>{})
       identity = fingerprint
       if (fingerprint) await discardGroupedGrants()
     }
     account = current
+    if (current) await reconcileRooms(spaces).catch(error=>ctx.logger?.warn?.('VACP Team 工作区同步失败：'+error.message))
     workspaces = new Set(current ? [defaultScope,...spaces.filter(space=>space.role!=='viewer').map(space=>space.id)] : [])
     syncConnections()
   }
@@ -831,14 +947,18 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
       const shareMembers = params.get('members')
       const memberPermissions = params.get('memberPermissions')
       const memberChange = shareMembers ?? memberPermissions
+      const teamFields=['teamEnabled','teamWebAllowed','teamPreset'].filter(field=>params.has(field))
+      const teamField=teamFields[0]
+      const invalidTeamChange=teamField && (teamFields.length!==1 || req.method!=='POST' || workspace===defaultScope ||
+        !(teamField==='teamPreset'?teamPresets:['0','1']).includes(params.get(teamField)) || [...params.keys()].some(key=>key!=='workspace' && key!==teamField))
       const invalidMemberChange = memberChange!==null && (workspace===defaultScope || group===null ||
         req.method!=='POST' || !['0','1'].includes(memberChange) || creation!==null || includeUngrouped!==null ||
         (shareMembers!==null && memberPermissions!==null))
-      if ((workspace!==defaultScope && !workspaceId.test(workspace)) || (req.method !== 'GET' &&
+      if (invalidTeamChange || (workspace!==defaultScope && !workspaceId.test(workspace)) || (req.method !== 'GET' &&
         (req.headers['x-vacp-account-action'] !== '1' || invalidMemberChange ||
-          (includeUngrouped!==null ? workspace!==defaultScope || req.method!=='POST' || !['0','1'].includes(includeUngrouped) :
+          (!teamField && (includeUngrouped!==null ? workspace!==defaultScope || req.method!=='POST' || !['0','1'].includes(includeUngrouped) :
             group!==null ? !group || group.length>160 || (creation!==null && (req.method!=='POST' || !['0','1'].includes(creation))) :
-            creation===null ? !nativeId.test(id) : workspace!==defaultScope || req.method!=='POST' || !['0','1'].includes(creation))))) {
+            creation===null ? !nativeId.test(id) : workspace!==defaultScope || req.method!=='POST' || !['0','1'].includes(creation)))))) {
         return reply(res, 400, { message: '请求无效。' })
       }
       await run(async () => {
@@ -848,8 +968,8 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
           const spaces = await createVacpClient(current.address).listWorkspaces(current.token)
           await sync(current, spaces)
           if (!workspaces.has(workspace)) return reply(res, 404, { message: '工作空间不可用。' })
-          await refreshNative()
-          const groups = ctx.workspaceRegistry.list()
+          if (!teamField) await refreshNative()
+          const groups = chatGroups()
           const memberships = membership(groups)
           const entries = [...nativeEntries.values()].filter(entry=>isAvailable(entry.id) &&
             (memberships.has(entry.id) || originMatches(entry.id,workspace)))
@@ -857,7 +977,10 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
           const otherScopes = new Set([...saved].filter(([scope])=>scope!==workspace)
             .flatMap(([, sessions])=>[...sessions.keys()]))
           const grants = saved.get(workspace) ?? new Map()
-          if (req.method !== 'GET') {
+          if (teamField && req.method==='POST') {
+            await saveTeam(workspace,teamField==='teamPreset'?{preset:params.get(teamField)}:
+              {[teamField==='teamEnabled'?'enabled':'webAllowed']:params.get(teamField)==='1'})
+          } else if (req.method !== 'GET') {
             const pending = new Map(grants)
             if (group===null && creation===null && memberships.has(id)) {
               return reply(res,409,{message:'请通过 DSH 工作区统一授权。'})
@@ -933,7 +1056,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
             .map(item=>[item.id,item])]).values()].sort((a,b)=>b.updatedAt-a.updatedAt)
           syncConnections()
           return reply(res, 200, { online: connected.get(workspace)?.online() ?? false, canCreate:creationScopes.has(workspace),
-            shareUngrouped,
+            shareUngrouped,teamSettings:readTeam(workspace),
             groups: groups.map(local=>({id:local.id,title:local.title,shared:groupGrants.get(local.id)===workspace,
               workspaceShared:workspace!==defaultScope && groupGrants.get(local.id)===workspace && workspaceMemberGroups.has(local.id),
               membersCanChangePermissions:workspace!==defaultScope && groupGrants.get(local.id)===workspace &&
@@ -948,7 +1071,9 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
       })
     },
   }))
-  return { sync, connectionStatus() {
+  return { sync, async maintainRooms(current) {
+    if (Date.now()-roomCheckAt>300_000) await refreshRooms(current)
+  }, connectionStatus() {
     return {online:[...connected.values()].filter(channel=>channel.online()).length,total:connected.size}
   }, close() { disposed = true; clearTimeout(refreshTimer); disconnect() } }
 }

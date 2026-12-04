@@ -1,15 +1,18 @@
 import { PetCompanion, type PetState } from '@vacp/mobile-ui'
-import { lazy, memo, Suspense, useState, type ReactNode } from 'react'
+import { memo, useRef, useState, type ComponentRef, type ReactNode } from 'react'
 import { Avatar, Button, Flex, Typography } from 'antd'
+import { ArrowDownOutlined, LoadingOutlined, ReloadOutlined } from '@ant-design/icons'
 import {
-  Actions, Bubble, FileCard, Sources, Think, ThoughtChain,
+  Actions, Bubble, FileCard, Think, ThoughtChain,
   type ActionsFeedbackProps, type ActionsProps, type BubbleItemType, type FileCardListProps,
   type SourcesProps, type ThoughtChainProps,
 } from '@ant-design/x'
-import { XMarkdown, type ComponentProps } from '@ant-design/x-markdown'
-import '@ant-design/x-markdown/themes/light.css'
 import { useWorkbench } from '../../mobile/transport'
+import { MessageMarkdown, MessageSources } from './MessageMarkdown'
+import { TeamDeliverables, type TeamDelivery } from './TeamDeliverables'
+import { useMessageSpeech } from './useMessageSpeech'
 import './chat.css'
+import './messages.css'
 
 export type ChatFeedback = NonNullable<ActionsFeedbackProps['value']>
 type ChatFile = NonNullable<FileCardListProps['items']>[number] & {downloadUrl?:string}
@@ -28,6 +31,7 @@ export type ChatMessage = {
   steps?: ThoughtChainProps['items']
   sources?: SourcesProps['items']
   files?: ChatFile[]
+  delivery?: TeamDelivery
   feedback?: ChatFeedback
   actions?: ActionsProps['items']
 }
@@ -43,31 +47,7 @@ export type ChatTranscriptProps = {
   onRetry?: (message: ChatMessage) => void
 }
 
-const sanitizer = { FORBID_TAGS: ['img'] }
-const streaming = { hasNextChunk: true, incompleteMarkdown: 'complete', incremental: true } as const
 const bubbleListStyles = { root: { height: '100%' } }
-const CodeHighlighter = lazy(() => import('@ant-design/x/es/code-highlighter'))
-
-function MarkdownCode({ children, lang, block, streamStatus }: ComponentProps) {
-  if (!block) return <code>{children}</code>
-  const plain = <pre><code>{children}</code></pre>
-  if (streamStatus === 'loading' || typeof children !== 'string') return plain
-  return <Suspense fallback={plain}>
-    <CodeHighlighter lang={lang?.split(/\s+/)[0]}>{children}</CodeHighlighter>
-  </Suspense>
-}
-
-const markdownComponents = {
-  pre: ({ children }: ComponentProps) => <div className="vacp-chat-pre">{children}</div>,
-  code: MarkdownCode,
-}
-
-function safeSources(items: NonNullable<ChatMessage['sources']>) {
-  return items.map(item => ({
-    ...item,
-    url: item.url && /^https?:\/\//i.test(item.url) ? item.url : undefined,
-  }))
-}
 
 function accessibleAction(action: NonNullable<ActionsProps['items']>[number]) {
   if (action.actionRender) return action
@@ -93,21 +73,27 @@ function TranscriptFiles({files}:{files:ChatFile[]}) {
 
 const MessageContent = memo(function MessageContent({ message }: { message: ChatMessage }) {
   const assistant = message.role === 'assistant'
+  const [summaryExpanded, setSummaryExpanded] = useState(false)
+  const body=assistant && message.text ? <MessageMarkdown text={message.text} live={message.status==='streaming'}
+    collectLinks={!message.sources?.length} teamFiles={Boolean(message.delivery)}/> : null
   return <Flex vertical gap={8}>
     {message.quote}
-    {assistant && message.summary && <Think title="运行摘要">{message.summary}</Think>}
+    {assistant && message.summary && <Think expanded={summaryExpanded} onExpand={setSummaryExpanded}
+      title={<button type="button" className="vacp-chat-disclosure" aria-expanded={summaryExpanded}>运行摘要</button>}>
+      {message.summary}
+    </Think>}
     {assistant && Boolean(message.steps?.length) && <ThoughtChain items={message.steps} />}
-    {message.text && (assistant
-      ? <XMarkdown content={message.text} className="x-markdown-light" components={markdownComponents}
-        escapeRawHtml openLinksInNewTab dompurifyConfig={sanitizer}
-        streaming={message.status === 'streaming' ? streaming : false} />
-      : <div className="vacp-chat-plain">{message.text}</div>)}
+    {message.delivery ? <TeamDeliverables delivery={message.delivery}>{body}</TeamDeliverables> :
+      assistant ? body : message.text && <div className="vacp-chat-plain">{message.text}</div>}
     {message.files?.length ? <TranscriptFiles files={message.files} /> : null}
-    {message.sources?.length ? <Sources title="参考来源" defaultExpanded={false} items={safeSources(message.sources)} /> : null}
+    {message.sources?.length ? <MessageSources title="参考来源" items={message.sources} /> : null}
   </Flex>
 })
 
 export function ChatTranscript({ mobileStats, petState, messages, assistantName = '助手', assistantAvatarSize = 34, empty, onFeedback, onRetry }: ChatTranscriptProps) {
+  const list = useRef<ComponentRef<typeof Bubble.List>>(null)
+  const [awayFromLatest, setAwayFromLatest] = useState(false)
+  const speech = useMessageSpeech(messages)
   const items: BubbleItemType[] = messages.map(message => {
     const assistant = message.role === 'assistant'
     const author = message.author ?? (assistant ? assistantName : '你')
@@ -115,39 +101,58 @@ export function ChatTranscript({ mobileStats, petState, messages, assistantName 
     const settled = !live && message.status !== 'loading'
     const feedback = assistant && onFeedback && settled && message.status !== 'error'
     const retry = assistant && onRetry && settled
+    const audioStatus = speech.playback?.id === message.id ? speech.playback.status : 'default'
+    const audioLabel = audioStatus === 'running' ? '停止朗读' : audioStatus === 'error' ? '重试朗读' : '朗读回复'
     const actions: NonNullable<ActionsProps['items']> = [
-      ...(retry ? [{ key: 'retry', label: '重新生成', onItemClick: () => onRetry(message) }] : []),
+      ...(retry ? [{ key: 'retry', label: '重新生成', icon: <ReloadOutlined />, onItemClick: () => onRetry(message) }] : []),
       ...(settled ? message.actions ?? [] : []),
     ]
-    const footer = settled && (message.text || feedback || actions.length) ? <Flex align="center" gap={6} wrap>
+    const footer = settled && (message.text || feedback || actions.length) ? <Flex align="center" gap={4} wrap className="vacp-message-actions">
       {message.text && <Actions.Copy text={message.text} aria-label="复制消息" />}
+      {assistant && message.text && speech.available && <>
+        <button type="button" className="vacp-message-audio" title={audioLabel} aria-label={audioLabel}
+          aria-pressed={audioStatus === 'running'} onClick={() => speech.toggle(message.id, message.text)}>
+          <Actions.Audio status={audioStatus} aria-hidden="true" />
+        </button>
+        {audioStatus === 'error' && <span role="status" className="vacp-message-status">朗读失败</span>}
+      </>}
       {feedback && <Actions.Feedback value={message.feedback ?? 'default'}
         onChange={value => onFeedback(message, value)} />}
       {Boolean(actions.length) && <Actions items={actions.map(accessibleAction)} />}
     </Flex> : undefined
+    const waiting = message.status === 'loading'
+    const statusLabel = live ? '生成中' : waiting ? '正在处理' : message.status === 'error' ? '执行失败' : message.status === 'aborted' ? '已停止' : undefined
     return {
       key: message.id,
       role: message.role,
       content: <MessageContent message={message} />,
       status: message.status === 'streaming' ? 'updating' : message.status === 'aborted' ? 'abort' : message.status ?? 'success',
       streaming: live,
-      loading: message.status === 'loading',
-      loadingRender: () => <Typography.Text type="secondary" role="status">{author} · 生成中</Typography.Text>,
+      loading: waiting && !message.summary && !message.steps?.length && !message.files?.length && !message.sources?.length,
+      loadingRender: () => <div className="vacp-message-pending" role="status"><span>{author}</span><LoadingOutlined /> 正在处理</div>,
       placement: assistant || message.own===false ? 'start' : 'end',
       shape: assistant ? 'default' : 'corner',
       variant: assistant ? 'borderless' : 'filled',
       avatar: message.avatar ?? (assistant ? <Avatar size={assistantAvatarSize} className="vacp-chat-avatar">{author.slice(0, 1)}</Avatar> : undefined),
-      header: message.timestamp ? <Flex align="baseline" gap={8} wrap>
-        <span>{author}</span><Typography.Text type="secondary">
-          <time dateTime={message.timestamp}>{new Date(message.timestamp).toLocaleString('zh-CN')}</time>
-        </Typography.Text>
-      </Flex> : live ? author + ' · 生成中' : author,
+      header: <Flex align="baseline" gap={8} wrap className="vacp-message-meta">
+        <strong>{author}</strong>
+        {message.timestamp && <time dateTime={message.timestamp}>{new Date(message.timestamp).toLocaleString('zh-CN')}</time>}
+        {statusLabel && <span className="vacp-message-status" data-status={message.status} role="status">{statusLabel}</span>}
+      </Flex>,
       classNames: { content: assistant ? 'vacp-chat-assistant' : 'vacp-chat-user' },
       footer,
     }
   })
   return <div role="region" aria-label="会话消息" className="vacp-chat-transcript">
-    {items.length ? <Bubble.List items={items} autoScroll styles={bubbleListStyles} />
+    {items.length ? <div className="vacp-message-history">
+      <Bubble.List ref={list} items={items} autoScroll styles={bubbleListStyles} tabIndex={-1}
+        onScroll={event => setAwayFromLatest(-event.currentTarget.scrollTop > 96)} />
+      {awayFromLatest && <Button className="vacp-message-latest" size="small" shape="round" icon={<ArrowDownOutlined />}
+        onClick={() => {
+          list.current?.nativeElement.focus({ preventScroll: true })
+          list.current?.scrollTo({ top: 'bottom', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
+        }}>回到最新消息</Button>}
+    </div>
       : <div className="vacp-chat-empty">{empty ?? <Typography.Text type="secondary">暂无消息</Typography.Text>}</div>}
     {mobileStats}
     {petState && <div className="vacp-chat-floating-pet"><PetCompanion activity={petState} fitted /></div>}

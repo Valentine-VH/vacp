@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Card, Drawer, Form, Input, Popconfirm, Select, Space, Switch, Table, Tag } from 'antd'
+import { Alert, Button, Card, Drawer, Form, Input, Popconfirm, Select, Space, Switch, Table, Tabs, Tag } from 'antd'
+import { McpAccess } from './McpAccess'
 
 type Auth = 'none' | 'bearer' | 'header'
 type Server = { id:string;name:string;endpoint:string;auth:Auth;header:string|null;enabled:boolean;hasSecret:boolean }
@@ -7,7 +8,17 @@ type Fields = Pick<Server,'name'|'endpoint'|'auth'|'enabled'> & { header?:string
 type Api = <T>(path:string,method?:string,body?:object)=>Promise<T>
 const labels: Record<Auth,string> = {none:'无认证',bearer:'Bearer Token',header:'API Key Header'}
 
-export function McpServices({workspaceId,writable,api}:{workspaceId:string;writable:boolean;api:Api}) {
+export function McpServices({workspaceId,writable,manageAccess,api}:{
+  workspaceId:string;writable:boolean;manageAccess:boolean;api:Api
+}) {
+  if(!manageAccess) return <McpDirectory workspaceId={workspaceId} writable={writable} api={api}/>
+  return <Tabs destroyOnHidden items={[
+    {key:'servers',label:'服务目录',children:<McpDirectory workspaceId={workspaceId} writable={writable} api={api}/>},
+    {key:'access',label:'接入管理',children:<McpAccess path={'workspaces/'+workspaceId+'/mcp/access'} api={api}/>},
+  ]}/>
+}
+
+function McpDirectory({workspaceId,writable,api}:{workspaceId:string;writable:boolean;api:Api}) {
   const path = 'workspaces/' + workspaceId + '/mcp'
   const [rows,setRows] = useState<Server[]>([])
   const [edit,setEdit] = useState<Server | 'new'>()

@@ -1,41 +1,330 @@
-import { mkdir, realpath } from 'node:fs/promises'
-import { join } from 'node:path'
+import { lstat, mkdir, open, realpath } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const textLimit = 8000
 export const teamSessionPrefix = 'session-vacp-team-'
+const activeTurns=new Map()
 
-export async function runTeamPrompt(controller, directory, workspace, job, signal, readMessage, upload, onDraft, prepareSessionModel) {
+export const teamPresets = ['workspace-write','auto','danger-full-access']
+
+export function isTeamDirectory(root, path) {
+  if (!path || !isAbsolute(path)) return false
+  const suffix=relative(root,path)
+  return suffix==='' || (!isAbsolute(suffix) && suffix!=='..' && !suffix.startsWith('..'+sep))
+}
+
+// Only explicitly published files in this Team directory may be relayed.
+async function readPresented(cwd,path,remaining,asOf=Infinity) {
+  const requested=resolve(cwd,path)
+  if (!isTeamDirectory(cwd,requested)) throw new Error()
+  const actual=await realpath(requested)
+  if (!isTeamDirectory(cwd,actual) || relative(requested,actual)!=='') throw new Error()
+  const before=await lstat(actual)
+  if (!before.isFile() || before.nlink!==1 || !before.size || before.size>remaining || before.mtimeMs>asOf) throw new Error()
+  const file=await open(actual,constants.O_RDONLY | (constants.O_NOFOLLOW??0) | (constants.O_NONBLOCK??0))
+  try {
+    const stat=await file.stat()
+    if (!stat.isFile() || stat.nlink!==1 || stat.ino!==before.ino || stat.dev!==before.dev || stat.size!==before.size ||
+        relative(actual,await realpath(requested))!=='') throw new Error()
+    const buffer=Buffer.alloc(stat.size)
+    let offset=0
+    while (offset<buffer.length) {
+      const {bytesRead}=await file.read(buffer,offset,buffer.length-offset,offset)
+      if (!bytesRead) throw new Error()
+      offset+=bytesRead
+    }
+    const after=await file.stat()
+    if (after.size!==offset || after.mtimeMs!==before.mtimeMs) throw new Error()
+    return buffer
+  } finally {await file.close()}
+}
+
+async function collectPresented(cwd,paths,limits,signal,asOf) {
+  const files=[]
+  let remaining=Math.min(256,limits?.maxTotalKiB??0)*1024
+  let skipped=0
+  for (const path of paths) {
+    const name=basename(path)
+    try {
+      if (!limits?.enabled || !Number.isSafeInteger(remaining) || files.length>=Math.min(3,limits.maxFiles) ||
+          !name || name.length>160 || files.some(file=>file.name===name)) throw new Error()
+      const bytes=await readPresented(cwd,path,remaining,asOf)
+      signal.throwIfAborted()
+      remaining-=bytes.length
+      files.push({name,data:bytes.toString('base64')})
+    } catch {signal.throwIfAborted();skipped++}
+  }
+  return {files,skipped}
+}
+
+function imageBytes(file) {
+  const head=Buffer.from(file.data.slice(0,16),'base64')
+  return head.subarray(0,8).toString('hex')==='89504e470d0a1a0a' || head.subarray(0,3).toString('hex')==='ffd8ff' ||
+    /^GIF8[79]a$/.test(head.toString('ascii',0,6)) || (head.toString('ascii',0,4)==='RIFF' && head.toString('ascii',8,12)==='WEBP')
+}
+
+// Reconcile an old result from the originating Team session. Neither Markdown links
+// nor paths supplied by the server authorize reading a file on the device.
+export async function recoverTeamImages(controller,directory,workspace,job,readMessage,signal) {
+  const {id,room,member,binding,session,digest,limits}=job
+  if (![id,room,member,workspace].every(value=>uuid.test(value)) || !/^[0-9a-f]{64}$/.test(digest) ||
+      !limits?.enabled || session!==teamSessionPrefix+(binding==='task'?id:room+'-'+member)) return []
+  const {items}=await controller.list({},signal)
+  const cwd=items.find(s=>s.sessionId===session)?.cwd
+  const root=join(directory,'vacp-team'), legacy=join(root,workspace,room,member)
+  if (![roomDirectory(root,workspace,room),binding==='task'?join(legacy,id):legacy].includes(cwd)) return []
+  await checkedDirectory(root,cwd)
+  const page=await controller.page({address:{kind:'session',sessionId:session},maxMessages:100},signal)
+  let admitted=false,reply='',paths=new Set()
+  for (const frame of page.records) {
+    const e=frame.event
+    if (e?.type==='turn/start') {admitted=false;reply='';paths.clear()}
+    if (e?.type==='user/message' && ['user','retry'].includes(e.data?.source?.kind)) {
+      admitted=false
+      if (e.data.source.rpcId?.startsWith('vacp:team:')) {
+        const text=e.data.content?.find(p=>p.type==='text')?.text ?? ''
+        try {
+          const input=JSON.parse(text.split('\n',2)[1])
+          admitted=input.requestedByUserId===job.requester && typeof input.content==='string' &&
+            createHash('sha256').update(input.content).digest('hex')===job.inputDigest
+        } catch { /* Not a Team admission with matching task metadata. */ }
+      }
+      reply='';paths.clear()
+    }
+    if (!admitted) continue
+    const msg=readMessage(frame)
+    if (msg?.role==='assistant') reply=[reply,msg.text].filter(Boolean).join('\n\n').slice(0,textLimit)
+    if (e?.type==='deliverables/presented' && Array.isArray(e.data?.files)) {
+      for (const f of e.data.files) if (typeof f?.path==='string' && /\.(?:png|jpe?g|gif|webp)$/i.test(f.path) && paths.size<4) paths.add(f.path)
+    }
+    if (e?.type==='turn/end') {
+      admitted=false
+      if (e.data?.reason?.kind!=='completed' || !Number.isSafeInteger(e.time) ||
+          createHash('sha256').update(reply).digest('hex')!==digest) continue
+      const linked=[...paths].filter(path=>reply.includes(basename(path)))
+      if (linked.length) return (await collectPresented(cwd,linked,limits,signal,e.time+1)).files.filter(imageBytes)
+    }
+  }
+  return []
+}
+
+function roomDirectory(root,workspace,room) {
+  return join(root,'rooms',workspace,room)
+}
+
+async function checkedDirectory(root,path) {
+  const cwd=await realpath(path)
+  if (relative(await realpath(root),cwd)!==relative(root,path)) throw new Error('Unexpected Team workspace path')
+  return cwd
+}
+
+function pluginWorkspace(root,group) {
+  if (!isTeamDirectory(root,group.path) || group.sessionIds.some(id=>!id.startsWith(teamSessionPrefix))) return false
+  const suffix=relative(root,group.path)
+  if (!suffix) return group.title==='Team'
+  const parts=suffix.split(sep)
+  if (parts[0]==='rooms') return parts.length===3 && parts.slice(1).every(id=>uuid.test(id))
+  return parts.length>=2 && parts.length<=4 && parts.every(id=>uuid.test(id)) &&
+    (group.title.startsWith('Team · ') || group.title.startsWith('VACP Team · '))
+}
+
+// The server roster identifies live rooms. Old local headers only help attach history.
+export async function syncTeamWorkspaces(registry,root,rooms,sessions,{complete=true}={}) {
+  const keep=new Set(), directories=new Map()
+  for (const {workspace,id:room,name,soleFixedMember} of rooms) {
+    if (!uuid.test(workspace) || !uuid.test(room)) throw new Error('Invalid Team room')
+    const shared=roomDirectory(root,workspace,room)
+    const legacy=uuid.test(soleFixedMember) && join(root,workspace,room,soleFixedMember)
+    const fixedId=teamSessionPrefix+room+'-'+soleFixedMember
+    // A sole fixed member may keep its own legacy folder. Other members must never inherit it.
+    const useLegacy=legacy && sessions.some(s=>s.cwd===legacy && s.sessionId===fixedId) &&
+      !sessions.some(s=>s.cwd===shared) && !registry.list().some(g=>g.path===shared)
+    const path=useLegacy ? legacy : shared
+    await mkdir(path,{recursive:true})
+    const title='VACP Team · '+(name?.trim() || room.slice(0,8))
+    const group=await registry.create(await checkedDirectory(root,path),title)
+    if (group.title!==title) await group.setTitle(title)
+    for (const item of sessions) {
+      if (item.cwd===path && item.sessionId.startsWith(teamSessionPrefix) && !group.sessionIds.includes(item.sessionId)) {
+        await group.attachSession(item.sessionId)
+      }
+    }
+    keep.add(group.id)
+    directories.set(workspace+'/'+room,{path,soleFixedMember:useLegacy ? soleFixedMember : null})
+  }
+  for (const group of complete ? registry.list() : []) {
+    if (!keep.has(group.id) && pluginWorkspace(root,group)) await registry.delete(group.id)
+  }
+  return directories
+}
+
+export function teamStepPolicy({agent,messages,turn},next) {
+  const session=agent.session.id
+  if (!session.startsWith(teamSessionPrefix)) return next()
+  const active=activeTurns.get(session)
+  if (!active || active.signal.aborted) return {kind:'reject'}
+  const owned=message=>message.source?.kind==='user' && message.source.rpcId===active.requestId
+  if (messages.some(owned)) active.turn=turn
+  if (active.turn!==turn) return {kind:'reject'}
+  // A desktop steer can arrive in the same inbox batch as the Team request.
+  // Remove foreign input before DSH records it on the model-visible surface.
+  for (let i=messages.length-1;i>=0;i--) {
+    if (['user','retry'].includes(messages[i].source?.kind) && !owned(messages[i])) messages.splice(i,1)
+  }
+  return next()
+}
+
+function registerDelegation(agent,peers,assignments,signal) {
+  const ids=peers.map(peer=>peer.id)
+  return agent.ctx.tools.register({
+    name:'vacp_team_delegate',description:'将一项明确的子任务交给当前 Team 的指定成员。每人一项，最多四人，提交后结束本轮，稍后在原会话汇总。',
+    parameters:{type:'object',required:['targetAgentId','input'],additionalProperties:false,
+      properties:{targetAgentId:{type:'string',enum:ids},input:{type:'string',minLength:1,maxLength:2000}}},
+    output:{schema:{type:'string'},render:(_,value)=>[{type:'text',text:value}]},
+    async execute({targetAgentId,input},exec) {
+      signal.throwIfAborted()
+      if (exec.agent!==agent || !ids.includes(targetAgentId) || typeof input!=='string' || !input.trim() || input.length>2000)
+        throw new Error('无效的 Team 成员或任务')
+      if (assignments.some(item=>item.targetAgentId===targetAgentId) || assignments.length>=4)
+        throw new Error('本轮已安排该成员或已达到四人上限')
+      assignments.push({targetAgentId,input:input.trim()})
+      return '已记录分工。结束本轮后由 VACP 派发，结果将返回此会话。'
+    },
+  },{when:({agent:receiver})=>receiver===agent && !signal.aborted})
+}
+
+async function configureTeamPermissions(controller, sessionId, preset, permissions) {
+  try {
+    const {agent}=await controller.resolveAgent(sessionId)
+    await agent.runMaintenance(async()=>{
+      let applied
+      if (permissions?.setPreset) applied=permissions.setPreset({sessionId,preset}).currentValue
+      else if (permissions?.set && permissions?.current) {
+        permissions.set(agent.session,preset)
+        applied=permissions.current(agent.session)
+      }
+      if (applied!==preset) throw new Error('Preset unavailable')
+      // DSH decides "never" before dispatching to any interactive answerer.
+      // Keep the selected sandbox while denying requests for additional access.
+      const approval=agent.ctx.get('approval')
+      approval.setPolicy(agent,'never')
+      if ((approval.overrideOf(agent.session)??approval.config?.policy)!=='never') {
+        throw new Error('Cannot disable interactive Team approvals')
+      }
+    })
+  } catch (cause) {
+    throw Object.assign(new Error('Cannot apply Team permission preset '+preset,{cause}),{code:'VACP_TEAM_PERMISSION'})
+  }
+}
+
+export async function sessionTeamwork(controller, session, enabled, signal, valid = () => true) {
+  const {agent} = await controller.resolveAgent(session)
+  const service = agent?.ctx?.get?.('agentTeams')
+  if (!service?.isEnabled || !service?.setEnabled) {
+    if (enabled === true) throw Object.assign(new Error('DSH Agent Teams unavailable'), {code:'VACP_TEAMWORK'})
+    return undefined
+  }
+  if (enabled === undefined) return service.isEnabled(agent)
+  return agent.runMaintenance(async () => {
+    signal.throwIfAborted()
+    if (!valid()) throw new Error('Session unavailable')
+    await service.setEnabled(agent, enabled, signal)
+    return service.isEnabled(agent)
+  })
+}
+
+export async function runTeamPrompt(controller, directory, workspace, job, signal, readMessage, upload, onDraft, prepareSessionModel, permissions, onSession, settings={}) {
   const {id,input,context,files=[],model}=job
   if (!uuid.test(id) || context?.workspaceId!==workspace || !uuid.test(context?.roomId) ||
     !uuid.test(context?.targetAgentId) || typeof input!=='string' || input.length>2000 ||
     !Array.isArray(files) || (!input.trim() && !files.length)) throw new Error('Invalid Team task')
-  const cwd=join(directory,'vacp-team',workspace,context.roomId,context.targetAgentId)
-  await mkdir(cwd,{recursive:true})
+  const root=join(directory,'vacp-team')
+  const memberDirectory=join(root,workspace,context.roomId,context.targetAgentId)
+  const perTask=context.binding==='task'
+  const legacy=perTask ? join(memberDirectory,id) : memberDirectory
+  const room=settings.room
+  const shared=roomDirectory(root,workspace,context.roomId)
+  const roomPath=room?.soleFixedMember
+    ? (!perTask && room.soleFixedMember===context.targetAgentId ? memberDirectory : shared)
+    : shared
   signal.throwIfAborted()
-  const requested=teamSessionPrefix+context.roomId+'-'+context.targetAgentId
+  const requested=teamSessionPrefix+(perTask?id:context.roomId+'-'+context.targetAgentId)
   const {items}=await controller.list({},signal)
   const existing=items.find(item=>item.sessionId===requested)
+  const cwd=existing?.cwd===legacy ? legacy : roomPath
   if (existing) {
-    if (!existing.cwd || await realpath(existing.cwd)!==await realpath(cwd)) throw new Error('Unexpected Team session directory')
+    if (existing.cwd!==cwd) throw new Error('Unexpected Team session directory')
+    await checkedDirectory(root,cwd)
   } else {
+    await mkdir(cwd,{recursive:true})
+    await checkedDirectory(root,cwd)
     const created=await controller.create({cwd,sessionId:requested})
     if (created.sessionId!==requested) throw new Error('Unexpected Team session identity')
   }
   const sessionId=requested
+  if (settings.registry && room?.path===cwd) {
+    const group=settings.registry.list().find(g=>g.path===cwd)
+    if (group && !group.sessionIds.includes(sessionId)) await group.attachSession(sessionId)
+  }
+  onSession?.(sessionId)
+  if (activeTurns.has(sessionId)) throw new Error('Team session already running')
+  const requestId='vacp:team:'+randomUUID()
+  const active={requestId,signal}
+  const assignments=[]
+  const presented=new Set()
+  let disposeTool,disposeImageTool
   const stream=controller.follow({address:{kind:'session',sessionId},maxMessages:16,assistantStream:true},signal)[Symbol.asyncIterator]()
+  activeTurns.set(sessionId,active)
   try {
     const opening=await stream.next()
     if (opening.done || opening.value.type!=='snapshot') throw new Error('Team session unavailable')
     const lastTurn=opening.value.records.findLast(record=>['turn/start','turn/end'].includes(record.event?.type))
     if (opening.value.assistantStream?.activeAttempt || lastTurn?.event.type==='turn/start') throw new Error('Team session already running')
-    const {sender,history,quotedMessages,requestedByUserId,delegatedByAgentId}=context
+    const preset=context.duty==='reviewer'?'read-only':settings.preset??'workspace-write'
+    if (context.duty!=='reviewer' && !teamPresets.includes(preset)) throw new Error('Unknown Team permission preset')
+    await configureTeamPermissions(controller,sessionId,preset,permissions)
+    if (typeof context.dshTeamwork==='boolean') {
+      await sessionTeamwork(controller,sessionId,context.dshTeamwork,signal)
+    }
+    const {sender,history,quotedMessages,requestedByUserId,delegatedByAgentId,memberName,duty,roles,instructions,collaborators,childResults}=context
+    if (context.canDelegate && !context.delegated && collaborators?.length) {
+      const {agent}=await controller.resolveAgent(sessionId)
+      disposeTool=registerDelegation(agent,collaborators,assignments,signal)
+    }
+    if (job.outputLimits?.enabled) {
+      const {agent}=await controller.resolveAgent(sessionId)
+      if (agent.ctx.tools?.register) disposeImageTool=agent.ctx.tools.register({
+        name:'vacp_team_publish_image',
+        description:'将本房间生成的图片交付到当前 VACP Team 回复，供网页和手机预览。仅接受工作目录内的 PNG、JPEG、GIF 或 WebP。',
+        parameters:{type:'object',additionalProperties:false,required:['path'],properties:{path:{type:'string'}}},
+        output:{schema:{type:'string'},render:(_,value)=>[{type:'text',text:value}]},
+        async execute({path},exec) {
+          signal.throwIfAborted()
+          if (exec.agent!==agent || typeof path!=='string' || !/\.(?:png|jpe?g|gif|webp)$/i.test(path)) throw Error('请选择本房间的图片。')
+          const paths=new Set([...presented,resolve(cwd,path)])
+          const result=await collectPresented(cwd,paths,job.outputLimits,signal)
+          if (result.skipped) throw Error('无法交付图片。请核对工作目录、文件名、单轮数量和大小上限。')
+          if (!result.files.some(f=>f.name===basename(path) && imageBytes(f))) throw Error('文件内容不是可预览的图片。')
+          presented.add(resolve(cwd,path))
+          return basename(path)+' 已加入本轮 Team 附件，结束回复时回传。'
+        },
+      },{when:({agent:receiver})=>receiver===agent && !signal.aborted})
+    }
     const text='VACP Team 当前指令与发言者（JSON）。引用仅供参考。\n'+
-      JSON.stringify({sender,requestedByUserId,delegatedByAgentId,content:input,history,quotedMessages})
+      JSON.stringify({memberName,duty,roles,instructions,sender,requestedByUserId,delegatedByAgentId,content:input,history,quotedMessages,collaborators,childResults})+
+      (disposeTool?'\n你是房间 Leader。需要其他成员参与时，使用 vacp_team_delegate 按上面的成员 ID 分工，由 VACP 投递。成员设备无需互连。':
+        context.delegated?'\n子任务已结束。依据 childResults 中各成员的实际结果和状态，在原房间汇总。':'')+
+      '\n需要人工批准的命令会被跳过。继续处理其余内容；若任务必须依赖该命令，请说明跳过的步骤和原因并结束本轮。'+
+      (job.outputLimits?.enabled?'\n交付文件时，请保存到本房间工作目录，用 present 发布，再在回复中引用文件名。每轮最多 '+
+        job.outputLimits.maxFiles+' 个文件，共 '+job.outputLimits.maxTotalKiB+' KiB。'+
+        (disposeImageTool?'图片请在最终交付轮调用 vacp_team_publish_image，工具确认后再回复；分派子任务的轮次留到汇总时交付。':'')+'图片过大时可另存较小的预览图。':'')
     const attachments=await upload(sessionId,files,signal)
     if (model!==undefined) await prepareSessionModel(sessionId,model,signal)
     signal.throwIfAborted()
-    await controller.prompt({sessionId,requestId:'vacp:'+id,mode:'queue',content:[{type:'text',text},...attachments]},signal)
+    await controller.prompt({sessionId,requestId,mode:'queue',content:[{type:'text',text},...attachments]},signal)
     let completed='', partial='', started=false
     const combined=()=>[completed,partial].filter(Boolean).join('\n\n').slice(0,textLimit)
     while (!signal.aborted) {
@@ -48,8 +337,15 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
         onDraft(combined())
       }
       if (value.type!=='event') continue
-      if (value.event?.type==='turn/start') started=true
+      if (value.event?.type==='user/message' && value.event.data?.source?.rpcId===requestId) started=true
+      if (!started && value.event?.type==='turn/end' && active.turn!==undefined && value.event.data?.turn===active.turn)
+        throw new Error('Team request failed before admission')
       if (!started) continue
+      if (value.event?.type==='deliverables/presented' && Array.isArray(value.event.data?.files)) {
+        for (const item of value.event.data.files) {
+          if (typeof item?.path==='string' && presented.size<4) presented.add(item.path)
+        }
+      }
       const entry=readMessage(value)
       if (entry?.role==='assistant') {
         completed=[completed,entry.text].filter(Boolean).join('\n\n').slice(0,textLimit)
@@ -58,9 +354,26 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
       }
       if (value.event?.type==='turn/end') {
         if (value.event.data?.reason?.kind!=='completed') throw new Error('DSH turn failed')
-        return combined()
+        if (assignments.length) return {assignments}
+        if (!presented.size) {
+          const reply=combined()
+          if (!/\.(?:png|jpe?g|gif|webp)\]\(/i.test(reply)) return reply
+          const note=job.outputLimits?.enabled ? '本轮未收到 DSH 的 present 文件交付记录，图片尚未上传到 Team。' : '文件中转未启用，图片仅保存在生成设备。'
+          return [reply.slice(0,textLimit-note.length-2),note].join('\n\n')
+        }
+        const limits=job.outputLimits
+        const {files:exports,skipped}=await collectPresented(cwd,presented,limits,signal)
+        const note=skipped ? (limits?.enabled?'部分文件未同步。请在 Team 工作目录重新发布，每次最多 '+
+          limits.maxFiles+' 个文件，共 '+limits.maxTotalKiB+' KiB。':'文件中转未启用，请在生成文件的 DSH 设备查看。') : ''
+        const reply=combined() || (exports.length?'已发布文件。':'')
+        return {text:[reply.slice(0,textLimit-note.length-2),note].filter(Boolean).join('\n\n'),files:exports}
       }
     }
     throw new Error('Team session ended before completion')
-  } finally { await stream.return?.() }
+  } finally {
+    activeTurns.delete(sessionId)
+    disposeImageTool?.()
+    disposeTool?.()
+    await stream.return?.()
+  }
 }

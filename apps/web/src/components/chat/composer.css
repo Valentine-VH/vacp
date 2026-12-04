@@ -1,0 +1,39 @@
+.vacp-compose {
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.vacp-compose .ant-sender-main {
+  border-radius: 16px;
+  background: var(--ant-color-bg-container, #fff);
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--ant-color-text, #17223a) 5%, transparent);
+}
+
+.vacp-compose:not(.vacp-chat-input-dock) .ant-sender-content { padding: 12px 14px 3px; }
+.vacp-compose:not(.vacp-chat-input-dock) .ant-sender-footer { padding: 6px 9px 8px; }
+.vacp-compose .vacp-chat-compose-context { padding: 8px 12px 0; }
+.vacp-compose .vacp-chat-toolbar { min-width: 0; }
+.vacp-compose .vacp-chat-start-tools,
+.vacp-compose .vacp-chat-end-tools { min-width: 0; }
+.vacp-compose .vacp-chat-hint,
+.vacp-compose-count {
+  align-self: center;
+  color: var(--ant-color-text-tertiary, #68768a);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.vacp-compose-count { color: var(--ant-color-text-secondary, #53617a); }
+.vacp-compose-send { border-radius: 10px; }
+.vacp-compose-suggestions .ant-cascader-menu-item-content { padding-block: 3px; }
+.vacp-compose-suggestions .ant-suggestion-item { align-items: center; gap: 6px; }
+.vacp-compose .ant-sender-actions-btn[aria-label="语音输入"] { color: var(--ant-color-text-secondary, #53617a); }
+.vacp-compose .ant-sender-actions-btn[aria-label="语音输入"]:disabled { color: var(--ant-color-text-disabled, #8993a2); }
+
+@container (max-width: 540px) {
+  .vacp-compose .vacp-chat-hint { display: none; }
+}
+
+@media (pointer: coarse) {
+  .vacp-compose-suggestions .ant-cascader-menu-item { min-height: 44px; }
+}

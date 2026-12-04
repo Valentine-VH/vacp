@@ -1,44 +1,47 @@
 import { backendFetch } from './backendConnection'
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { Alert, Button, Card, Drawer, Empty, Form, Input, Layout, Menu, Modal, Select, Space, Spin, Table, Tag, Typography } from 'antd'
-import { AppstoreOutlined, MessageOutlined, RobotOutlined, TeamOutlined } from '@ant-design/icons'
+import { ApiOutlined, AppstoreOutlined, ClusterOutlined, FolderOpenOutlined, MessageOutlined,
+  MobileOutlined, RobotOutlined, SettingOutlined, TeamOutlined, ToolOutlined } from '@ant-design/icons'
 import { AppearanceSettings, PetCompanion, useMobileViewport } from '@vacp/mobile-ui'
 import { Skills } from './Skills'
 import { McpServices } from './McpServices'
 import { ModelGateway } from './ModelGateway'
 import { AgentPluginLogins } from './AgentPluginLogins'
+import { TeamHostSettings } from './TeamHostSettings'
 import { DshResourceDefaults } from './DshResourceDefaults'
 import { PluginMarketplace } from './PluginMarketplace'
 import { AndroidAppDownload, ConnectedApps } from './AndroidAppDownload'
 import { AgentTeams } from './AgentTeams'
+import { WorkspaceProjects } from './WorkspaceProjects'
 import { SystemAdmin, platformRoleLabel, systemSections, type PlatformRole } from './SystemAdmin'
 import { CertificateLoginNotice, SystemCertificates } from './SystemCertificates'
 import { WorkbenchContext, webApi, webTransport, type Draft } from './mobile/transport'
 import { version } from '../../../package.json'
 
-const DshConversations = lazy(() => import('./DshConversations'))
+const ChatWorkbench = lazy(() => import('./ChatWorkbench'))
 
-type User = { id: string; email: string; platformRole: PlatformRole }
+type User = { id: string; email: string; nickname?:string|null; platformRole: PlatformRole }
 type Member = { email: string; role: string }
 type Workspace = { id: string; name: string; role: string; permissions: string[] }
 type Credentials = { email: string; password: string }
 type OwnershipTransfer = { id: string; fromEmail: string | null; toEmail: string | null; transferredAt: string }
 const roleLabels: Record<string, string> = {
-  owner: '所有者', admin: '管理员', member: '成员', viewer: '只读',
+  owner: '所有者', admin: '管理员', maintainer: '维护', member: '默认用户', viewer: '只读',
 }
 const roleLabel = (role: string) => roleLabels[role] ?? role
 const sections = [
-  { key: 'workspace', label: '工作空间' },
-  { key: 'chat', label: 'Chat' },
-  { key: 'agent-teams', label: 'Team' },
-  { key: 'agent', label: 'Agent' },
-  { key: 'plugin-market', label: '插件' },
-  { key: 'apps', label: 'App' },
-  { key: 'tools', label: '工具', children: [
+  { key: 'workspace', label: '工作空间', icon:<FolderOpenOutlined /> },
+  { key: 'chat', label: 'Chat', icon:<MessageOutlined /> },
+  { key: 'agent-teams', label: 'Team', icon:<TeamOutlined /> },
+  { key: 'agent', label: 'Agent', icon:<RobotOutlined /> },
+  { key: 'plugin-market', label: '插件', icon:<ApiOutlined /> },
+  { key: 'apps', label: 'App', icon:<MobileOutlined /> },
+  { key: 'tools', label: '工具', icon:<ToolOutlined />, children: [
     { key: 'mcp', label: 'MCP' },
     { key: 'skills', label: 'Skill' },
   ] },
-  { key: 'models', label: '模型' },
+  { key: 'models', label: '模型', icon:<ClusterOutlined /> },
 ]
 const pages = sections.flatMap(item => item.children ?? [item])
 const mobilePages = [
@@ -91,14 +94,15 @@ export default function App() {
   const [modal, context] = Modal.useModal()
   const workspace = spaces.find(item => item.id === selected)
   const isSuper = user?.platformRole === 'super_admin'
+  const canCreateWorkspace = isSuper || user?.platformRole === 'admin'
   const systemPage = isSuper ? systemSections.find(item => item.key === section) : undefined
   const activeSection = section.startsWith('system-') && !systemPage ? 'workspace' : section
   const parentMenu = systemPage ? 'system' : sections.find(item => item.children?.some(child => child.key === activeSection))?.key
   const showNavigation = Boolean(user && (workspace || isSuper))
   const can = (permission: string) => workspace?.permissions.includes(permission) ?? false
   const menuItems = [...sections.filter(item => item.key !== 'models' || can('members:manage')),
-    ...(isSuper ? [{key:'system',label:'系统',children:[...systemSections]}] : [])]
-  const roles = can('admins:manage') ? ['member', 'viewer', 'admin'] : ['member', 'viewer']
+    ...(isSuper ? [{key:'system',label:'系统',icon:<SettingOutlined />,children:[...systemSections]}] : [])]
+  const roles = can('admins:manage') ? ['member', 'maintainer', 'viewer', 'admin'] : ['member', 'maintainer', 'viewer']
 
   function navigate(key: string) {
     setSection(key)
@@ -245,10 +249,10 @@ export default function App() {
           disabled={busy || !spaces.length} className="console-workspace-select"
           options={spaces.map(item => ({ value: item.id, label: item.name + ' · ' + roleLabel(item.role) }))}
           onChange={id => void run(() => selectSpace(spaces.find(item => item.id === id)))} />
-        <Button className={showNavigation ? 'console-desktop-action' : undefined} disabled={busy} onClick={() => { setError(''); setCreating(true) }}>新建工作空间</Button>
+        {canCreateWorkspace && <Button className={showNavigation ? 'console-desktop-action' : undefined} disabled={busy} onClick={() => { setError(''); setCreating(true) }}>新建工作空间</Button>}
       </Space>}
       {user && <Space wrap className={showNavigation ? 'console-desktop-action' : undefined}>{user.email}
-        {isSuper && <Tag color="purple">{platformRoleLabel(user.platformRole)}</Tag>}
+        {user.platformRole !== 'user' && <Tag color={isSuper ? 'purple' : 'blue'}>{platformRoleLabel(user.platformRole)}</Tag>}
         <Button disabled={busy} onClick={() => void logout()}>退出</Button>
       </Space>}
     </Layout.Header>
@@ -275,7 +279,7 @@ export default function App() {
       <Menu mode="inline" inlineIndent={14} selectedKeys={[activeSection]} openKeys={openMenus} onOpenChange={setOpenMenus}
         items={menuItems.filter(item => !mobilePages.some(page => page.key===item.key))} onClick={({key}) => navigate(key)} />
       <Space wrap className="console-mobile-menu-actions">
-        <Button disabled={busy} onClick={() => { setMoreOpen(false); setError(''); setCreating(true) }}>新建工作空间</Button>
+        {canCreateWorkspace && <Button disabled={busy} onClick={() => { setMoreOpen(false); setError(''); setCreating(true) }}>新建工作空间</Button>}
         <Button disabled={busy} onClick={() => { setMoreOpen(false); void logout() }}>退出</Button>
         <Typography.Text type="secondary">v{version}</Typography.Text>
       </Space>
@@ -319,18 +323,19 @@ export default function App() {
             <div className="console-hero-context">系统 <span>超管</span></div>
             <h1 id="console-page-title">{systemPage.label}</h1>
           </section>}
-          {workspace && !systemPage && <section className="console-hero" aria-labelledby="console-page-title">
-            {mobile && !['chat', 'agent-teams'].includes(activeSection) && <PetCompanion />}
+          {workspace && !systemPage && !['chat','agent-teams'].includes(activeSection) && <section className="console-hero" aria-labelledby="console-page-title">
+            {mobile && <PetCompanion />}
             <div className="console-hero-context">{workspace.name} <span>{roleLabel(workspace.role)}</span></div>
             <h1 id="console-page-title">{pages.find(item => item.key === activeSection)?.label}</h1>
             <p>{sectionDescriptions[activeSection]}</p>
           </section>}
           {!workspace && !systemPage && !busy && !['chat','apps'].includes(activeSection) && <Card><Empty description="你还没有工作空间">
             <Space>
-              <Button type="primary" onClick={() => { setError(''); setCreating(true) }}>创建第一个工作空间</Button>
+              {canCreateWorkspace && <Button type="primary" onClick={() => { setError(''); setCreating(true) }}>创建第一个工作空间</Button>}
               <Button href="#chat">打开 Chat</Button>
             </Space>
           </Empty></Card>}
+          {workspace && activeSection === 'workspace' && isSuper && <WorkspaceProjects key={workspace.id} workspaceId={workspace.id} api={api}/>}
           {workspace && activeSection === 'workspace' && <Card title={workspace.name} extra={<Space wrap>
             <Tag>{roleLabel(workspace.role)}</Tag>
             {can('ownership:history') && <Button disabled={busy} onClick={() => void showOwnershipHistory()}>交接记录</Button>}
@@ -383,27 +388,29 @@ export default function App() {
               </Form>}
             </>}
           </Card>}
-          {workspace && activeSection === 'skills' && <Skills key={workspace.id} id={workspace.id} writable={can('members:manage')} api={api} />}
+          {workspace && activeSection === 'skills' && <Skills key={workspace.id} id={workspace.id} writable={can('tools:manage')} api={api} />}
           {workspace && activeSection === 'agent' && <>
             <div className="console-desktop-action">
               <Button type="primary" href="#agent-teams">打开 Team</Button>
             </div>
             <Card title="已登录设备" extra={<Button href="#authorize">客户端授权</Button>}>
-              <AgentPluginLogins key={workspace.id} workspaceId={workspace.id} api={api} />
+              <AgentPluginLogins key={workspace.id} workspaceId={workspace.id} userId={user.id} api={api} />
             </Card>
-            {can('members:manage') && <DshResourceDefaults key={workspace.id} workspaceId={workspace.id} api={api}/>}
+            {workspace.role!=='viewer' && <TeamHostSettings key={'team-'+workspace.id} workspaceId={workspace.id} workspaceName={workspace.name} api={api}/>}
+            {can('tools:manage') && <DshResourceDefaults key={workspace.id} workspaceId={workspace.id} api={api}/>}
           </>}
           {activeSection === 'chat' && <Suspense fallback={<Card><Spin aria-label="加载 Chat" /></Card>}>
-            <WorkbenchContext.Provider value={workbench}><DshConversations api={api} /></WorkbenchContext.Provider>
+            <WorkbenchContext.Provider value={workbench}><ChatWorkbench workspace={workspace} user={user} api={api}/></WorkbenchContext.Provider>
           </Suspense>}
           {workspace && activeSection === 'plugin-market' && <PluginMarketplace key={workspace.id} workspaceId={workspace.id} writable={can('members:manage')} api={api} />}
           {activeSection === 'apps' && <ConnectedApps api={api}/>}
           {workspace && activeSection === 'apps' && <AndroidAppDownload key={workspace.id} workspaceId={workspace.id} api={api} />}
           {workspace && activeSection === 'agent-teams' && <WorkbenchContext.Provider value={workbench}>
             <AgentTeams key={workspace.id} workspaceId={workspace.id}
-              userId={user.id} userEmail={user.email} writable={workspace.role!=='viewer'} canManage={can('members:manage')} api={api} />
+              userId={user.id} userName={user.nickname??user.email} writable={workspace.role!=='viewer'} canManage={can('members:manage')} canMaintain={can('team:manage')} api={api} />
           </WorkbenchContext.Provider>}
-          {workspace && activeSection === 'mcp' && <McpServices key={workspace.id} workspaceId={workspace.id} writable={can('members:manage')} api={api} />}
+          {workspace && activeSection === 'mcp' && <McpServices key={workspace.id} workspaceId={workspace.id}
+            writable={can('tools:manage')} manageAccess={can('members:manage') || user.platformRole==='super_admin'} api={api} />}
           {workspace && activeSection === 'models' && (can('members:manage')
             ? <ModelGateway key={workspace.id} workspaceId={workspace.id} api={api} />
             : <Alert type="warning" title="需要工作空间管理员权限" showIcon />)}

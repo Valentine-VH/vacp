@@ -1,6 +1,7 @@
 {
   "name": "@vacp/dsh-vacp",
   "version": "0.0.1",
+  "vacpBuild": 13,
   "private": true,
   "bin": {"vacp-dsh":"./resources-cli.js"},
   "type": "module",
@@ -10,7 +11,7 @@
     "./client": "./client.js",
     "./account-client": "./account-client.js"
   },
-  "files": ["host.js", "client.js", "account-client.js", "encrypted-transport.js", "owner.js", "models.js", "remote-conversations.js", "session-telemetry.js", "team-run.js", "plugin-update.js", "workspace-resources.js", "resource-bindings.js", "resource-mcp.js", "resource-command.js", "resources-cli.js", "cordis.patch.yml"],
+  "files": ["host.js", "client.js", "account-client.js", "encrypted-transport.js", "desktop-startup.js", "owner.js", "models.js", "remote-conversations.js", "session-telemetry.js", "team-run.js", "plugin-update.js", "workspace-resources.js", "resource-bindings.js", "resource-mcp.js", "resource-command.js", "resources-cli.js", "cordis.patch.yml"],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {
@@ -29,6 +30,7 @@
     }
   },
   "scripts": {},
-  "dependencies": {},
+  "dependencies": {"undici": "7.30.2"},
+  "bundleDependencies": ["undici"],
   "devDependencies": {}
 }

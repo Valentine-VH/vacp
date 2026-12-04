@@ -1,10 +1,11 @@
 import { useNativeBack } from '@vacp/mobile-ui'
-import { useId, useRef, useState, type ComponentPropsWithRef, type ComponentRef, type DragEvent, type ReactNode, type Ref } from 'react'
-import { Badge, Button, Flex, Input, Typography } from 'antd'
-import { PaperClipOutlined } from '@ant-design/icons'
+import { useId, useImperativeHandle, useRef, useState, type ComponentPropsWithRef, type ComponentRef, type DragEvent, type ReactNode, type Ref } from 'react'
+import { Badge, Button, Flex, Input } from 'antd'
+import { BulbOutlined, FileTextOutlined, OrderedListOutlined, PaperClipOutlined, PartitionOutlined } from '@ant-design/icons'
 import { Attachments, Prompts, Sender, Suggestion, type AttachmentsProps, type PromptsProps,
   type SenderProps, type SuggestionProps } from '@ant-design/x'
 import './chat.css'
+import './composer.css'
 
 export type ChatSenderRef = ComponentRef<typeof Sender>
 
@@ -23,6 +24,7 @@ export type ChatComposerProps = {
   prompts?: PromptsProps
   suggestions?: Pick<SuggestionProps, 'items' | 'onSelect'>
   speech?: SenderProps['allowSpeech']
+  context?: ReactNode
   tools?: ReactNode
   endTools?: ReactNode
   senderRef?: Ref<ChatSenderRef>
@@ -34,12 +36,36 @@ function ComposerInput(props: ComponentPropsWithRef<typeof Input.TextArea>) {
 
 const composerComponents = { input: ComposerInput }
 const noDropOverlay = () => null
+const defaultSuggestions: NonNullable<ChatComposerProps['suggestions']> = {
+  items: [
+    { label: '总结对话', value: '请总结这段对话的重点。', icon: <FileTextOutlined /> },
+    { label: '提取待办', value: '请列出目前的待办事项。', icon: <OrderedListOutlined /> },
+    { label: '规划下一步', value: '根据目前的进展，下一步可以怎么做？', icon: <PartitionOutlined /> },
+  ],
+}
+
+function supportsDictation() {
+  if (typeof window === 'undefined' || !window.isSecureContext) return false
+  const browser = window as Window & {
+    SpeechRecognition?: unknown
+    webkitSpeechRecognition?: unknown
+    Capacitor?: { getPlatform?: () => string }
+  }
+  // The Android shell has no native speech service or microphone permission.
+  if (browser.Capacitor?.getPlatform?.() === 'android') return false
+  return typeof browser.SpeechRecognition === 'function' || typeof browser.webkitSpeechRecognition === 'function'
+}
 
 export function ChatComposer({ value, onChange, onSubmit, onStop, placeholder = '输入消息', maxLength,
-  disabled, submitting, generating, compact = false, attachments, prompts, suggestions, speech, tools, endTools, senderRef }: ChatComposerProps) {
+  disabled, submitting, generating, compact = false, attachments, prompts, suggestions = defaultSuggestions,
+  speech = supportsDictation(), context, tools, endTools, senderRef }: ChatComposerProps) {
+  const inputRef = useRef<ChatSenderRef>(null)
+  useImperativeHandle(senderRef, () => inputRef.current!, [])
   const attachmentsRef = useRef<ComponentRef<typeof Attachments>>(null)
-  const [attachmentOpen,setAttachmentOpen] = useState(false)
-  useNativeBack('overlay',compact && attachmentOpen,()=>setAttachmentOpen(false))
+  const [attachmentOpen, setAttachmentOpen] = useState(false)
+  const [suggestionOpen, setSuggestionOpen] = useState(false)
+  useNativeBack('overlay', compact && attachmentOpen, () => setAttachmentOpen(false))
+  useNativeBack('popup', compact && suggestionOpen, () => setSuggestionOpen(false))
   const [dragging,setDragging] = useState(false)
   const dragDepth = useRef(0)
   const detailsId = useId()
@@ -48,6 +74,16 @@ export function ChatComposer({ value, onChange, onSubmit, onStop, placeholder = 
   const count = attachments?.items?.length ?? 0
   const readyAttachments = attachments?.items?.some(file => file.status === 'done')
   const updateText = (text: string) => onChange(text.slice(0, maxLength))
+  const showSuggestions = typeof suggestions.items === 'function' || suggestions.items.length > 0
+  const nearLimit = maxLength !== undefined && value.length >= maxLength * 0.9
+  const sendDisabled = cannotSend || (!value.trim() && !readyAttachments)
+
+  const selectSuggestion: NonNullable<SuggestionProps['onSelect']> = (phrase, path) => {
+    if (cannotSend) return
+    if (suggestions.onSelect) suggestions.onSelect(phrase, path)
+    else updateText(value + (value && !/\s$/.test(value) ? '\n' : '') + phrase)
+    inputRef.current?.focus({ cursor: 'end' })
+  }
 
   function addFiles(files:File[]) {
     const input = attachmentsRef.current?.fileNativeElement
@@ -65,7 +101,7 @@ export function ChatComposer({ value, onChange, onSubmit, onStop, placeholder = 
     setDragging(false)
   }
 
-  return <Flex vertical gap={8} className={compact ? 'vacp-chat-input-dock' : undefined}>
+  return <Flex vertical gap={8} className={compact ? 'vacp-compose vacp-chat-input-dock' : 'vacp-compose'}>
     {Boolean(prompts?.items?.length) && <Prompts {...prompts} />}
     <div className="vacp-chat-composer"
       onDragEnter={event=>{
@@ -89,23 +125,32 @@ export function ChatComposer({ value, onChange, onSubmit, onStop, placeholder = 
         endDrag()
         addFiles(Array.from(event.dataTransfer.files))
       }}>
-    <Sender ref={senderRef} components={composerComponents} value={value} onChange={updateText} onSubmit={text => {
+    <Sender ref={inputRef} components={composerComponents} value={value} onChange={updateText} onSubmit={text => {
       if (!cannotSend && (text.trim() || readyAttachments)) {
         setAttachmentOpen(false)
         onSubmit(text)
       }
-    }} disabled={disabled} loading={submitting} placeholder={placeholder} autoSize={{ minRows: compact ? 1 : 2, maxRows: compact ? 4 : 6 }}
-      allowSpeech={speech} suffix={false}
+    }} disabled={disabled || undefined} loading={submitting || generating} onCancel={onStop}
+      placeholder={placeholder} autoSize={{ minRows: compact ? 1 : 2, maxRows: compact ? 4 : 6 }}
+      allowSpeech={speech} suffix={speech || nearLimit ? (_, { components: { SpeechButton } }) =>
+        <Flex align="center" gap={4}>
+          {nearLimit && <span className="vacp-compose-count" aria-label={`已输入 ${value.length} 字，上限 ${maxLength} 字`}>
+            {value.length}/{maxLength}
+          </span>}
+          {speech && <SpeechButton aria-label="语音输入" title="语音输入" disabled={cannotSend || undefined} />}
+        </Flex> : false}
       onPasteFile={attachments ? files=>addFiles(Array.from(files)) : undefined}
-      header={attachments && <Sender.Header title={count?'附件 · '+count:'附件'}
-        open={attachmentOpen} onOpenChange={setAttachmentOpen} forceRender>
-        <div id={detailsId} aria-label="附件详情">
-          <Attachments beforeUpload={attachments.customRequest || attachments.action ? undefined : () => false}
-            {...attachments} getDropContainer={noDropOverlay} ref={attachmentsRef} disabled={!canAttach} />
-        </div>
-      </Sender.Header>}
-      footer={(_, { components: { SendButton, SpeechButton } }) => <Flex vertical gap={6}>
-        {!compact && <Typography.Text type="secondary" className="vacp-chat-hint">Enter 发送 · Shift + Enter 换行</Typography.Text>}
+      header={<>
+        {context && <Flex gap={6} align="center" wrap className="vacp-chat-compose-context">{context}</Flex>}
+        {attachments && <Sender.Header title={count ? `附件 · ${count}` : '附件'}
+          open={attachmentOpen} onOpenChange={setAttachmentOpen} forceRender>
+          <div id={detailsId} aria-label="附件详情">
+            <Attachments beforeUpload={attachments.customRequest || attachments.action ? undefined : () => false}
+              {...attachments} getDropContainer={noDropOverlay} ref={attachmentsRef} disabled={!canAttach} />
+          </div>
+        </Sender.Header>}
+      </>}
+      footer={(_, { components: { SendButton, LoadingButton } }) =>
         <Flex justify="space-between" align="center" gap={compact ? 4 : 8} wrap={!compact} className="vacp-chat-toolbar">
           <Flex gap={compact ? 2 : 8} align="center" wrap={!compact} className="vacp-chat-start-tools">
             {attachments && <Badge count={count} size="small">
@@ -113,23 +158,34 @@ export function ChatComposer({ value, onChange, onSubmit, onStop, placeholder = 
                 disabled={!canAttach && !count} aria-label={count?'附件 · '+count:'附件'} title="附件"
                 aria-expanded={attachmentOpen} aria-controls={detailsId} onClick={()=>setAttachmentOpen(open=>!open)}/>
             </Badge>}
-            {suggestions && <Suggestion items={suggestions.items} onSelect={suggestions.onSelect ?? updateText}>
-              {({ onTrigger, onKeyDown, open }) => <Button size="small" type="text" disabled={disabled}
-                aria-expanded={open} onKeyDown={onKeyDown} onClick={() => onTrigger(!open)}>输入建议</Button>}
+            {showSuggestions && <Suggestion items={suggestions.items} onSelect={selectSuggestion}
+              open={suggestionOpen && !cannotSend} onOpenChange={setSuggestionOpen}
+              classNames={{ popup: 'vacp-compose-suggestions' }}>
+              {({ onTrigger, onKeyDown, open }) => <Button size="small" type={open ? 'default' : 'text'}
+                icon={<BulbOutlined />} aria-label="输入建议" title="输入建议" disabled={cannotSend}
+                aria-haspopup="menu" aria-expanded={open} onClick={() => onTrigger(!open)}
+                onKeyDown={event => {
+                  if (!open && ['Enter', ' ', 'ArrowDown'].includes(event.key)) {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    onTrigger(true)
+                  } else onKeyDown(event)
+                }}>
+                {!compact && '输入建议'}
+              </Button>}
             </Suggestion>}
             {tools}
           </Flex>
           <Flex gap={compact ? 4 : 6} align="center" justify="flex-end" wrap={!compact} className="vacp-chat-end-tools">
+            {!compact && <span className="vacp-chat-hint">Shift + Enter 换行</span>}
             {endTools}
-            {speech && <SpeechButton aria-label="语音输入" disabled={disabled} />}
-            {generating && onStop && <Button onClick={onStop}>停止生成</Button>}
-            {compact ? <SendButton aria-label="发送消息" className="vacp-chat-send-icon"
-              disabled={cannotSend || (!value.trim() && !readyAttachments)} loading={submitting} />
-              : <SendButton type="primary" shape="default" icon={null} aria-label="发送消息"
-                disabled={cannotSend || (!value.trim() && !readyAttachments)} loading={submitting}>发送消息</SendButton>}
+            {generating && onStop
+              ? <LoadingButton aria-label="停止生成" title="停止生成" disabled={false} />
+              : <SendButton aria-label="发送消息" title="发送消息" shape={compact ? 'circle' : 'default'}
+                className={compact ? 'vacp-chat-send-icon' : 'vacp-compose-send'}
+                disabled={sendDisabled} loading={submitting}>{!compact && '发送'}</SendButton>}
           </Flex>
-        </Flex>
-      </Flex>} />
+        </Flex>} />
       {canAttach && dragging && <div className="vacp-chat-file-drop">
         松开即可添加附件
       </div>}

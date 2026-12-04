@@ -16,6 +16,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(VacpMobileProbePlugin.class);
         registerPlugin(VacpWorkbenchPlugin.class);
+        registerPlugin(VacpChatNotificationsPlugin.class);
         super.onCreate(savedInstanceState);
         WebBundle.restore(this);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {

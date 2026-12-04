@@ -19,6 +19,9 @@ export function createVacpClient(serverAddress) {
     })
     if (!response.ok) {
       const details = await response.json().catch(() => null)
+      if (loopback && response.status===502 && details?.code==='vacp_handshake') {
+        throw Object.assign(new Error(details.message),{code:'vacp_handshake'})
+      }
       throw Object.assign(new Error(details?.message ?? 'VACP 请求失败'), { status: response.status })
     }
     if (raw) return response
@@ -38,7 +41,7 @@ export function createVacpClient(serverAddress) {
     listPlugins: (accountToken, workspaceId) =>
       send('/account/workspaces/' + encodeURIComponent(workspaceId) + '/plugins', { token: accountToken }),
     listPluginSources: (accountToken, workspaceId) =>
-      send('/account/workspaces/' + encodeURIComponent(workspaceId) + '/plugins/sources', { token: accountToken }),
+      send('/account/workspaces/' + encodeURIComponent(workspaceId) + '/plugins/sources?include=builtins', { token: accountToken }),
     fetchGitHubPlugin: (accountToken, workspaceId, id, host, sha256) => send(
       '/account/workspaces/' + encodeURIComponent(workspaceId) + '/plugins/sources/' + encodeURIComponent(id)
       + '/' + encodeURIComponent(host) + '/download/' + encodeURIComponent(sha256), { token: accountToken, raw: true }),

@@ -11,7 +11,13 @@
 
 已登录的工作空间成员可从 VACP 侧栏的「插件」按版本下载。打开「安装指南」时，VACP 为该工作空间、插件及版本签发十分钟有效的链接。DSH 将下载来源作为默认服务，使用其他地址时，在目标 VACP 同一页面复制服务证书指纹。已安装的 DSH 客户端可用新链接重新安装同版本。[部署与证书轮换](../../docs/operations.md#dsh-加密直连)
 
-客户端使用插件账号令牌访问 `GET /api/v1/agent-plugin-auth/account/workspaces/:workspaceId/plugins` 读取 VACP 安装包版本，使用该路径下的 `/:id/versions/:version/download` 下载。客户端的「插件仓库」通过 `/sources` 浏览工作空间的第三方插件来源。打开 DSH 的 VACP 页面时会自动检测自更新，有新版时在「版本更新」中确认。安装前校验更新包，DSH 插件管理器会报告是否需要重启。OpenCode 的安装包包含仓库工具及终端客户端，详见 [OpenCode 插件说明](../opencode/README.md)。
+客户端使用插件账号令牌访问 `GET /api/v1/agent-plugin-auth/account/workspaces/:workspaceId/plugins` 读取 VACP 安装包版本，通过同一路径下的 `/:id/versions/:version/download` 下载。客户端的「插件仓库」通过 `/sources` 浏览工作空间的第三方插件来源。OpenCode 的安装包包含仓库工具及终端客户端，详见 [OpenCode 插件说明](../opencode/README.md)。
+
+### DSH 同版本更新
+
+插件版本保留 `0.0.1`。发布新版代码时递增 `plugins/dsh/package.json` 的正整数 `vacpBuild`，再运行 `pnpm deploy:pairing`。包内构建号和按包 SHA-256 保存的发布记录来自同一份 manifest。重复部署同一构建不会触发客户端更新。
+
+已有旧版插件需用新安装链接覆盖安装一次，获得支持构建号的更新器。之后 DSH 登录 VACP 时每 30 分钟检查一次。配对包默认从预置地址自动更新，设备所有者可在「VACP → 版本更新」关闭，或登录另一个服务后明确选择该服务为更新来源。更新器使用当前账户权限下载、校验包大小和 SHA-256，并在宿主空闲时调用 DSH 安装接口。安装后核对落盘构建号。宿主需要重启时，面板会显示待生效的构建，用户可自行选择重启时间。源码链接开发方式继续由开发者自行管理。
 
 ## 插件登录接口
 

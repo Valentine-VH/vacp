@@ -21,9 +21,9 @@ export type TraceEntry = {
 }
 type TraceMessage = {seq:number;text:string}
 const clock = new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})
-const elapsed=(ms:number)=>ms<1000?Math.round(ms)+' ms':(ms/1000).toFixed(ms<10000?2:1)+' s'
+export const elapsed=(ms:number)=>ms<1000?Math.round(ms)+' ms':(ms/1000).toFixed(ms<10000?2:1)+' s'
 
-function toRows(trace:TraceEntry[],messages:TraceMessage[]) {
+export function toTraceRows(trace:TraceEntry[],messages:TraceMessage[]) {
   const messageText=new Map(messages.map(message=>[message.seq,message.text]))
   const calls=new Map<string,TraceEntry>()
   const compactions=new Map<string,TraceEntry>()
@@ -65,7 +65,7 @@ function toRows(trace:TraceEntry[],messages:TraceMessage[]) {
   })
 }
 
-type TraceRow = ReturnType<typeof toRows>[number]
+type TraceRow = ReturnType<typeof toTraceRows>[number]
 
 function timeSections(rows:TraceRow[]) {
   const sections:{turn?:number;rows:TraceRow[];start:number;end:number}[]=[]
@@ -148,7 +148,7 @@ export function DshTrajectory({trace,messages}:{trace:TraceEntry[];messages:Trac
   const [selected,setSelected]=useState<number>()
   const [view,setView]=useState<'sequence'|'time'>('time')
   const [round,setRound]=useState<number>()
-  const rows=useMemo(()=>toRows(trace,messages),[trace,messages])
+  const rows=useMemo(()=>toTraceRows(trace,messages),[trace,messages])
   const rounds=[...new Set(rows.flatMap(row=>row.turn===undefined?[]:[row.turn]))].sort((a,b)=>b-a)
   const activeRound=round!==undefined && rounds.includes(round)?round:undefined
   const scoped=view==='time' && activeRound!==undefined?rows.filter(row=>row.turn===activeRound):rows

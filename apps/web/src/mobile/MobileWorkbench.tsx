@@ -1,13 +1,20 @@
-import { Activity, useCallback, useEffect, useMemo, useState } from 'react'
-import { Alert, Button, ConfigProvider, Form, Input, Segmented, Typography, theme } from 'antd'
+import { Activity, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Alert, Button, Form, Input, Segmented, Typography, theme } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
-import { AppstoreOutlined, FolderOutlined, MessageOutlined, RobotOutlined, TeamOutlined } from '@ant-design/icons'
+import { XProvider } from '@ant-design/x'
+import xZhCN from '@ant-design/x/locale/zh_CN'
+import { AppstoreOutlined, DownOutlined, FolderOutlined, MessageOutlined, RobotOutlined, TeamOutlined } from '@ant-design/icons'
 import { AppearanceSettings, useAppearance, useNativeBack } from '@vacp/mobile-ui'
-import DshConversations from '../DshConversations'
+import ChatWorkbench from '../ChatWorkbench'
 import { CertificateLoginNotice } from '../SystemCertificates'
 import { AgentTeams } from '../AgentTeams'
 import { AgentDevices } from './MobileDevices'
-import { ServerLinkContext, type ServerLink, WorkbenchContext, type Api, type Draft, type User, type WorkbenchTransport } from './transport'
+import { TeamHostSettings } from '../TeamHostSettings'
+import { WorkspaceProjects } from '../WorkspaceProjects'
+import { TeamCompletionNotifications, type TeamCompletion } from './TeamCompletionNotifications'
+import { teamFeed } from './team-refresh'
+import { ServerLinkContext, type ServerLink, WorkbenchContext, watch, type Api, type Draft, type User, type WorkbenchTransport } from './transport'
+import { createChatCompletionStream } from './chat-completion-stream'
 import '@vacp/mobile-ui/style.css'
 import './workbench.css'
 import './chat-thread.css'
@@ -20,6 +27,7 @@ const tabs = [
 type Page = typeof tabs[number]['id']
 const reason = (e: unknown) => e instanceof Error ? e.message : '连接失败，请重试'
 const readPage = (): Page => tabs.find(tab=>tab.id===window.location.hash.slice(1))?.id ?? 'chat'
+const workbenchLocale = {...zhCN,...xZhCN}
 
 function AuthorizationCodeLogin({authorization,onLogin}: {
   authorization: NonNullable<WorkbenchTransport['authorization']>; onLogin: (user:User)=>void
@@ -65,10 +73,27 @@ function AuthorizationCodeLogin({authorization,onLogin}: {
   </Form>
 }
 
-export function MobileWorkbench({ transport, service, manage, updateSettings, serverLink }: {
+export function MobileWorkbench({ transport, service, manage, updateSettings, serverLink, notificationSettings, notifyChatCompletion, notifyTeamCompletion }: {
   transport: WorkbenchTransport; serverLink?:ServerLink; service?: string; manage?: () => void; updateSettings?: import('react').ReactNode
+  notificationSettings?: import('react').ReactNode
+  notifyChatCompletion?: () => void
+  notifyTeamCompletion?: (kind: TeamCompletion) => void
 }) {
   const {mode} = useAppearance()
+  const shell = useRef<HTMLDivElement>(null)
+  useLayoutEffect(()=>{
+    const viewport = window.visualViewport
+    const element = shell.current
+    if (!viewport || !element) return
+    // Some mobile browsers resize only the visual viewport when the keyboard opens.
+    const resize = ()=>{
+      if (viewport.scale === 1) element.style.setProperty('--mw-visible-height',viewport.height+'px')
+      else element.style.removeProperty('--mw-visible-height')
+    }
+    resize()
+    viewport.addEventListener('resize',resize)
+    return ()=>viewport.removeEventListener('resize',resize)
+  },[])
   const insecureWeb=!manage && !window.isSecureContext
   const [user,setUser] = useState<User>()
   const [busy,setBusy] = useState(true)
@@ -107,12 +132,12 @@ export function MobileWorkbench({ transport, service, manage, updateSettings, se
   }
   useNativeBack('detail',!user && loginMode==='code',()=>setLoginMode('password'))
   const night=mode==='night'
-  return <ServerLinkContext.Provider value={serverLink}><ConfigProvider locale={zhCN} theme={{algorithm:night?theme.darkAlgorithm:theme.defaultAlgorithm,
+  return <ServerLinkContext.Provider value={serverLink}><XProvider locale={workbenchLocale} theme={{algorithm:night?theme.darkAlgorithm:theme.defaultAlgorithm,
     token:{colorPrimary:night?'#77edbf':'#254ad6',borderRadius:12,controlHeight:40,
       colorText:night?'#edf7f5':'#182437',colorTextSecondary:night?'#a4bbba':'#526176',
       ...(night&&{colorBgBase:'#0c151a',colorBgContainer:'#132329',colorBgElevated:'#1a2a30'})}}}>
-    <div className="mobile-workbench" data-mode={mode}>
-      {insecureWeb ? <div className="mw-auth"><span className="mw-brand"><span className="vacp-whale" aria-hidden="true"/>VACP</span><h1>连接工作台</h1><p>请使用 HTTPS 网页登录。仅提供 HTTP 的服务可以在 VACP APK 中配对，使用证书指纹建立加密通道。</p></div> : user ? <Dashboard key={user.id} {...{user,transport,api,service,manage,logout,updateSettings}} /> :
+    <div ref={shell} className="mobile-workbench" data-mode={mode}>
+      {insecureWeb ? <div className="mw-auth"><span className="mw-brand"><span className="vacp-whale" aria-hidden="true"/>VACP</span><h1>连接工作台</h1><p>请使用 HTTPS 网页登录。仅提供 HTTP 的服务可以在 VACP APK 中配对，使用证书指纹建立加密通道。</p></div> : user ? <Dashboard key={user.id} {...{user,transport,api,service,manage,logout,updateSettings,notificationSettings,notifyChatCompletion,notifyTeamCompletion}} /> :
         <div className="mw-auth"><span className="mw-brand"><span className="vacp-whale" aria-hidden="true"/>VACP</span><div className="mw-auth-form">
           <h1>登录工作台</h1>{service && <p>{service}</p>}
           {error && <Alert type="error" title={error} action={<Button type="text" onClick={()=>setAttempt(n=>n+1)}>重试连接</Button>} />}
@@ -124,9 +149,10 @@ export function MobileWorkbench({ transport, service, manage, updateSettings, se
             <Button type="primary" block htmlType="submit" loading={busy}>登录</Button>
           </Form>}
           {manage ? <Button block type="text" onClick={manage}>管理服务连接</Button> : <a href="#workspace">注册或管理账号</a>}
+          {updateSettings}
         </div></div>}
     </div>
-  </ConfigProvider></ServerLinkContext.Provider>
+  </XProvider></ServerLinkContext.Provider>
 }
 
 function CachedTab({active,children}:{active:boolean;children:import('react').ReactNode}) {
@@ -138,8 +164,11 @@ function CachedTab({active,children}:{active:boolean;children:import('react').Re
   </Activity>
 }
 
-function Dashboard({user,transport,api,service,manage,logout,updateSettings}:{
+function Dashboard({user,transport,api,service,manage,logout,updateSettings,notificationSettings,notifyChatCompletion,notifyTeamCompletion}:{
   user:User;transport:WorkbenchTransport;api:Api;service?:string;manage?:()=>void;logout:()=>Promise<void>;updateSettings?:import('react').ReactNode
+  notificationSettings?: import('react').ReactNode
+  notifyChatCompletion?: () => void
+  notifyTeamCompletion?: (kind: TeamCompletion) => void
 }) {
   const [page,setPage]=useState<Page>(readPage)
   const [spaces,setSpaces]=useState<Space[]>([])
@@ -147,9 +176,20 @@ function Dashboard({user,transport,api,service,manage,logout,updateSettings}:{
   const [error,setError]=useState('')
   const [loading,setLoading]=useState(true)
   const [reload,setReload]=useState(0)
+  const [creatingSpace,setCreatingSpace]=useState(false)
+  const [savingSpace,setSavingSpace]=useState(false)
+  const [spaceCreationError,setSpaceCreationError]=useState('')
   const [initialDevice,setInitialDevice]=useState<{id:string;visit:number}>()
   const space=spaces.find(item=>item.id===spaceId)
-  const ctx=useMemo(()=>({transport,compact:true,drafts:new Map<string,Draft>(),navigation:new Map<string,string>()}),[transport,spaceId])
+  const canCreateSpace=user.platformRole==='super_admin' || user.platformRole==='admin'
+  const baseContext=useMemo(()=>({transport,compact:true,drafts:new Map<string,Draft>(),navigation:new Map<string,string>()}),[transport,spaceId])
+  const chatStream=useMemo(()=>notifyChatCompletion && createChatCompletionStream(
+    (path,receive,lost)=>watch(transport,path,receive,lost,true),notifyChatCompletion
+  ),[transport,spaceId,notifyChatCompletion])
+  useEffect(()=>()=>chatStream?.close(),[chatStream])
+  const backgroundTeam=Boolean(notifyTeamCompletion)
+  const roomFeed=useMemo(()=>teamFeed(transport,api,backgroundTeam),[transport,api,backgroundTeam,spaceId])
+  const ctx=useMemo(()=>({...baseContext,chatStream}),[baseContext,chatStream])
   const tabApi:Api=useMemo(()=>{
     let devices:Promise<unknown>|undefined
     let expires=0
@@ -180,26 +220,54 @@ function Dashboard({user,transport,api,service,manage,logout,updateSettings}:{
   const [returnToAgent,setReturnToAgent]=useState(false)
   useNativeBack('page',page==='chat' && returnToAgent,()=>go('agent'))
   function go(next:Page){setReturnToAgent(false);setPage(next);window.location.hash=next}
+  async function createSpace(values:{name:string}) {
+    setSavingSpace(true)
+    setSpaceCreationError('')
+    try {
+      const created=await api<Space>('workspaces','POST',values)
+      setSpaces(items=>[...items,created])
+      setSpaceId(created.id)
+      setCreatingSpace(false)
+    } catch(error) {
+      setSpaceCreationError(reason(error))
+    } finally {
+      setSavingSpace(false)
+    }
+  }
   return <WorkbenchContext.Provider value={ctx}>
+    {space && notifyTeamCompletion && <TeamCompletionNotifications workspaceId={space.id} api={api} feed={roomFeed} notify={notifyTeamCompletion}/>}
     <header className="mw-bar"><span className="mw-brand"><span className="vacp-whale" aria-hidden="true"/>VACP</span>
       <label className="mw-space"><FolderOutlined/><select aria-label="VACP 工作空间" value={spaceId} onChange={event=>{
         setInitialDevice(undefined);setSpaceId(event.target.value)
-      }}>{spaces.length ? spaces.map(item=><option key={item.id} value={item.id}>{item.name}</option>) : <option value="">无工作空间</option>}</select></label></header>
+      }}>{spaces.length ? spaces.map(item=><option key={item.id} value={item.id}>{item.name}</option>) : <option value="">无工作空间</option>}</select><DownOutlined aria-hidden="true"/></label></header>
     {!manage && user.platformRole==='super_admin' && <CertificateLoginNotice api={api}/>}
     <section key={spaceId} style={{display:'contents'}}>
       {error && <Alert type="warning" title={error} action={<Button size="small" onClick={()=>setReload(n=>n+1)}>重试</Button>}/>}
-      <CachedTab active={page==='chat'}><DshConversations key={initialDevice?.visit} api={tabApi} initialDevice={initialDevice?.id}/></CachedTab>
-      <CachedTab active={page==='agent-teams'}>{space ? <AgentTeams workspaceId={space.id} userId={user.id} userEmail={user.email}
-        writable={space.role!=='viewer'} canManage={space.permissions.includes('members:manage')} api={api}/> : <p>{loading?'正在读取工作空间…':'加入工作空间后可使用 Team。'}</p>}</CachedTab>
-      <CachedTab active={page==='agent'}><AgentDevices api={tabApi} workspaceId={spaceId} webAuthorization={!manage} open={id=>{setInitialDevice(prev=>({id,visit:(prev?.visit??0)+1}));go('chat');setReturnToAgent(true)}}/></CachedTab>
+      <CachedTab active={page==='chat'}><ChatWorkbench key={initialDevice?.visit} api={tabApi} initialDevice={initialDevice?.id} workspace={space} user={user} feed={roomFeed}/></CachedTab>
+      <CachedTab active={page==='agent-teams'}>{space ? <AgentTeams key={space.id} workspaceId={space.id} userId={user.id} userName={user.nickname??user.email}
+        writable={space.role!=='viewer'} canManage={space.permissions.includes('members:manage')} canMaintain={space.permissions.includes('team:manage')} api={api} feed={roomFeed}/> : <p>{loading?'正在读取工作空间…':'加入工作空间后可使用 Team。'}</p>}</CachedTab>
+      <CachedTab active={page==='agent'}><AgentDevices api={tabApi} workspaceId={spaceId} userId={user.id} webAuthorization={!manage} open={id=>{setInitialDevice(prev=>({id,visit:(prev?.visit??0)+1}));go('chat');setReturnToAgent(true)}}/>
+        {space && space.role!=='viewer' && <TeamHostSettings key={space.id} workspaceId={space.id} workspaceName={space.name} api={api}/>}</CachedTab>
       <CachedTab active={page==='more'}><h1>更多</h1><section className="mw-block"><strong>{user.email}</strong>{service && <p>{service}</p>}
         {manage ? <Button onClick={manage}>管理服务连接</Button> : <><a href="#workspace">工作空间管理</a>
           {space && <a href="#apps">下载 Android App</a>}</>}</section>
         <section className="mw-block"><AppearanceSettings/></section>
+        {canCreateSpace && <section className="mw-block">
+          {creatingSpace ? <Form layout="vertical" onFinish={createSpace} disabled={savingSpace}>
+            {spaceCreationError && <Alert type="error" title={spaceCreationError}/>}
+            <Form.Item name="name" label="工作空间名称" rules={[{required:true,whitespace:true}]}>
+              <Input maxLength={80}/>
+            </Form.Item>
+            <Button type="primary" htmlType="submit" loading={savingSpace}>创建工作空间</Button>
+            <Button type="link" onClick={()=>{setCreatingSpace(false);setSpaceCreationError('')}}>取消</Button>
+          </Form> : <Button onClick={()=>setCreatingSpace(true)}>新建工作空间</Button>}
+        </section>}
+        {space && user.platformRole==='super_admin' && <WorkspaceProjects key={space.id} workspaceId={space.id} api={api}/>}
+        {notificationSettings}
         {updateSettings}
         {manage && <DeviceGrants api={api}/>}<Button block danger onClick={()=>void logout()}>退出登录</Button></CachedTab>
     </section>
-    <nav className="mw-nav" aria-label="应用导航">{tabs.map(({id,label,Icon})=><button key={id} aria-current={page===id?'page':undefined} onClick={()=>go(id)}><Icon/>{label}</button>)}</nav>
+    <nav className="mw-nav" aria-label="应用导航">{tabs.map(({id,label,Icon})=><button key={id} aria-current={page===id?'page':undefined} onClick={()=>go(id)}><span className="mw-tab-icon" aria-hidden="true"><Icon/></span>{label}</button>)}</nav>
   </WorkbenchContext.Provider>
 }
 
