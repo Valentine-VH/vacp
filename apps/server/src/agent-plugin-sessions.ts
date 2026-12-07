@@ -1,13 +1,13 @@
 import { Body, Controller, Delete, ForbiddenException, Get, Header, HttpCode, NotFoundException, Param, Post, Put, Query, Req, UnauthorizedException, BadRequestException } from '@nestjs/common'
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import {agentChatEditable,agentOnline,closeConnections} from './agent-presence.js'
 import { field, uuid } from './identity.js'
+import { digest } from './crypto.js'
 import { lockClientSlots, requireClientSlot } from './client-limits.js'
 import { withClientLogin } from './client-login-codes.js'
 import { pool, inTransaction } from './database.js'
 import { requireWorkspaceAccess, type WorkspaceRequest } from './workspace-access.js'
 
-const digest = (value:string) => createHash('sha256').update(value).digest('hex')
 const token = (prefix:string) => prefix + randomBytes(32).toString('base64url')
 const codePattern = /^vacp_pair_[\w-]{43}$/
 
@@ -77,7 +77,7 @@ export class AgentPluginSessionsController {
           SELECT role FROM vacp_members WHERE workspace_id=$1 AND user_id=$2
         ) END AS role
       ), devices AS (
-        SELECT a.id,a.user_id,u.email,a.plugin,a.device,a.plugin_version,a.created_at,
+        SELECT a.id,a.user_id,u.email,u.nickname,a.plugin,a.device,a.plugin_version,a.created_at,
           GREATEST(a.last_seen,latest.last_seen) AS last_seen,a.expires_at,true AS account,latest.last_seen IS NOT NULL AS used,
           CASE WHEN blocked.account_id IS NOT NULL OR latest.revoked_at IS NOT NULL THEN 'revoked'
             WHEN a.expires_at<=now() THEN 'expired' ELSE 'active' END AS status
@@ -92,7 +92,7 @@ export class AgentPluginSessionsController {
         ) latest ON true
         WHERE a.closed_at IS NULL AND (m.role<>'viewer' OR ($3 AND $4 AND a.plugin='dsh'))
         UNION ALL
-        SELECT s.id,s.user_id,u.email,s.plugin,s.device,s.plugin_version,s.created_at,s.last_seen,s.expires_at,false,true,
+        SELECT s.id,s.user_id,u.email,u.nickname,s.plugin,s.device,s.plugin_version,s.created_at,s.last_seen,s.expires_at,false,true,
           CASE WHEN s.revoked_at IS NOT NULL OR m.user_id IS NULL THEN 'revoked'
             WHEN s.expires_at<=now() THEN 'expired' ELSE 'active' END
         FROM vacp_plugin_sessions s
@@ -100,7 +100,7 @@ export class AgentPluginSessionsController {
         LEFT JOIN vacp_members m ON m.workspace_id=s.workspace_id AND m.user_id=s.user_id
         WHERE s.workspace_id=$1 AND s.account_id IS NULL AND s.hidden_at IS NULL
       )
-      SELECT id,user_id AS "userId",email,plugin,device,plugin_version AS "pluginVersion",
+      SELECT id,user_id AS "userId",email,nickname,plugin,device,plugin_version AS "pluginVersion",
         created_at AS "createdAt",d.last_seen AS "lastSeen",expires_at AS "expiresAt",status,
         (user_id=$2 OR $3 OR (viewer.role='admin' AND (used OR EXISTS(
           SELECT 1 FROM vacp_agent_workspace_devices w

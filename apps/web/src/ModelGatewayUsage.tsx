@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import { Alert, Card, Col, Row, Segmented, Select, Space, Statistic, Table, Typography } from 'antd'
 import type { TableColumnsType } from 'antd'
+import { type Api } from './mobile/transport'
 
 type Totals = {requests:number;failed:number;cancelled:number;reported:number;inputTokens:number;outputTokens:number;totalTokens:number}
 type UsageRow = Totals & {userId?:string|null;email?:string|null;useCase?:string}
 type Usage = {total:Totals;users:UsageRow[];useCases:UsageRow[]}
-type Api = <T>(path:string,method?:string,body?:object)=>Promise<T>
 const format = new Intl.NumberFormat('zh-CN')
 const number = (value:number) => format.format(value)
 const tokens = (value:number,row:UsageRow) => row.reported ? number(value) : '—'

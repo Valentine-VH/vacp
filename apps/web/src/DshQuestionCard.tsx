@@ -42,7 +42,7 @@ export function DshQuestionCard({card,connected,submit}:{card:DshQuestion;connec
       {index>0 && <Button disabled={busy} onClick={()=>setIndex(index-1)}>上一题</Button>}
       {!item.fixed && <Button disabled={busy || !connected} onClick={()=>void advance(true)}>跳过此题</Button>}
       <Button type="primary" loading={busy} disabled={!connected || (!answer.selected.length && !answer.custom.trim())}
-        onClick={()=>void advance()}>{index+1===answers.length?(card.kind==='approval'?'提交审批决定':'提交回答'):'下一题'}</Button>
+        onClick={()=>void advance()}>{index+1!==answers.length?'下一题':card.kind==='approval'?'提交审批决定':card.kind==='plan-review'?'提交审核决定':'提交回答'}</Button>
     </Space>
   </section>
 }

@@ -1,9 +1,8 @@
 import { BadRequestException, Body, ConflictException, Controller, Delete, Get, Header, HttpCode, NotFoundException, Param, Post, Put, Req, ServiceUnavailableException } from '@nestjs/common'
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { inTransaction, pool } from './database.js'
 import { field, uuid } from './identity.js'
+import { digest, localEncryptionKey } from './crypto.js'
 import { requireWorkspaceAccess, type WorkspaceRequest } from './workspace-access.js'
 
 type Auth = 'none' | 'bearer' | 'header'
@@ -42,23 +41,8 @@ function parse(body: unknown): Config {
 }
 
 function encryptionKey() {
-  const supplied = process.env.VACP_MCP_ENCRYPTION_KEY
-  if (supplied !== undefined) {
-    if (!/^[a-f0-9]{64}$/i.test(supplied)) throw new ServiceUnavailableException('MCP 加密密钥配置无效')
-    return Buffer.from(supplied,'hex')
-  }
-  if (process.env.NODE_ENV === 'production') throw new ServiceUnavailableException('尚未配置 MCP 加密密钥')
-  const path = fileURLToPath(new URL('../../../.mcp-key',import.meta.url))
-  try {
-    try {
-      writeFileSync(path,randomBytes(32).toString('hex'),{mode:0o600,flag:'wx'})
-    } catch (error) {
-      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error
-    }
-    const saved = readFileSync(path,'utf8')
-    if (!/^[a-f0-9]{64}$/i.test(saved)) throw Error('invalid local key')
-    return Buffer.from(saved,'hex')
-  } catch { throw new ServiceUnavailableException('无法安全保存 MCP 密钥') }
+  return localEncryptionKey('VACP_MCP_ENCRYPTION_KEY','.mcp-key',
+    {env:'MCP 加密密钥配置无效',unavailable:'无法安全保存 MCP 密钥'})
 }
 
 function seal(secret: string, workspaceId: string, id: string, config: Config) {
@@ -141,7 +125,7 @@ export class McpController {
       const access=await db.query('SELECT id FROM vacp_mcp_access WHERE workspace_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE',[workspace,id])
       if(!access.rowCount) throw new NotFoundException()
       await db.query(`INSERT INTO vacp_mcp_access_keys(id,access_id,token_hash,suffix,issued_by) VALUES($1,$2,$3,$4,$5)`,
-        [randomUUID(),id,createHash('sha256').update(token).digest('hex'),token.slice(-8),user.id])
+        [randomUUID(),id,digest(token),token.slice(-8),user.id])
     })
     return {token}
   }

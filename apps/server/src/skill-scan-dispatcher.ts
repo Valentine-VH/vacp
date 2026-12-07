@@ -66,6 +66,7 @@ async function settleScan(job:Job,result:Result) {
 }
 
 async function tick() {
+  let didWork = false
   const { rows: expired } = await pool.query<Job>(`
     UPDATE vacp_skill_scan_jobs
     SET status=CASE WHEN attempts < 2 THEN 'queued' ELSE 'failed' END,
@@ -74,6 +75,7 @@ async function tick() {
     WHERE status='running' AND lease_until < now()
     RETURNING release_id,generation
   `)
+  didWork ||= expired.length > 0
   for (const job of expired) {
     const filename = job.release_id + '.' + job.generation + '.json'
     await rm(join(inbox, filename), { force:true })
@@ -82,6 +84,7 @@ async function tick() {
   const { rows: running } = await pool.query<Job>(
     "SELECT release_id,generation,digest FROM vacp_skill_scan_jobs WHERE status='running'",
   )
+  didWork ||= running.length > 0
   for (const job of running) {
     const filename = job.release_id + '.' + job.generation + '.json'
     const report = join(outbox, filename)
@@ -123,26 +126,40 @@ async function tick() {
     FROM next,vacp_skill_releases r WHERE j.release_id=next.release_id AND r.id=j.release_id
     RETURNING j.release_id,j.generation,j.digest,r.content
   `, [randomUUID()])
-  if (!job) return
+  if (!job) return didWork
+  didWork = true
   const basename = job.release_id + '.' + job.generation
   const staging = join(inbox, basename + '.tmp')
   await writeFile(staging, JSON.stringify({ content:job.content,digest:job.digest }), { flag:'wx',mode:0o644 })
   await rename(staging, join(inbox, basename + '.json'))
+  return didWork
 }
 
 export async function startSkillScanDispatcher() {
   await mkdir(inbox, {recursive:true})
   await mkdir(outbox, {recursive:true})
   if (process.platform !== 'win32') await chmod(outbox, 0o1777)
+  // 空闲时指数退避（1s→30s），有扫描任务或有运行中任务时保持 1s 轮询，
+  // 避免空闲状态下每秒固定执行多组 SQL。
+  let stopped = false
   let current: Promise<void> | undefined
-  const timer = setInterval(() => {
-    if (current) return
-    current = tick().catch(() => console.error('Skill scanner dispatcher could not process its queue'))
-      .finally(() => { current = undefined })
-  }, 1000)
-  timer.unref()
+  let delay = 1000
+  let pending: ReturnType<typeof setTimeout> | undefined
+  function run() {
+    if (stopped) return
+    current = tick()
+      .then(active => { delay = active ? 1000 : Math.min(delay * 2, 30_000) })
+      .catch(() => { console.error('Skill scanner dispatcher could not process its queue'); delay = Math.min(delay * 2, 30_000) })
+      .finally(() => {
+        current = undefined
+        if (!stopped) { pending = setTimeout(run, delay); pending.unref() }
+      })
+  }
+  pending = setTimeout(run, delay)
+  pending.unref()
   return async () => {
-    clearInterval(timer)
+    stopped = true
+    if (pending) clearTimeout(pending)
     await current
   }
 }

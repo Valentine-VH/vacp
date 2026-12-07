@@ -26,7 +26,7 @@ public class MainActivity extends BridgeActivity {
             @Override public void handleOnBackPressed() {
                 if (checkingBack) return;
                 checkingBack = true;
-                String script = "['popup','overlay','detail','page'].some(layer => " +
+                String script = "['popup','overlay','detail','list','page'].some(layer => " +
                     "!window.dispatchEvent(new Event('vacp-back-'+layer,{cancelable:true})))";
                 getBridge().getWebView().evaluateJavascript(script, handled -> {
                     checkingBack = false;

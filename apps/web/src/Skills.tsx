@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
+import { usePolling } from './usePolling'
 import { Alert, Button, Card, Drawer, Dropdown, Empty, Form, Input, Modal, Popconfirm, Select, Space, Table, Tabs, Tag, Typography, Upload } from 'antd'
 import type { MenuProps, TabsProps } from 'antd'
+import { type Api } from './mobile/transport'
 
 type Content = { name: string; description: string; content: string }
 type Origin = { kind: 'skillhub' | 'clawhub' | 'zip'; label: string; version?: string; license?: string; url?: string; digest: string }
@@ -47,7 +49,6 @@ function repositoryStatus(row:RepositoryEntry) {
   if (status) return {text:status,color:row.latestReviewStatus==='rejected'?'red':undefined}
   return row.installedVersion ? {text:'已启用',color:'green'} : {text:'可启用',color:'blue'}
 }
-type Api = <T>(path: string, method?: string, body?: object) => Promise<T>
 type Source = 'skillhub' | 'clawhub' | 'internal'
 type CountSort = 'downloads'|'stars'|'updated'
 type CatalogEntry = { id:string; slug:string; name:string; owner:string; description:string; version:string; price:string; link:string;
@@ -118,23 +119,13 @@ export function Skills({ id, writable, api }: { id: string; writable: boolean; a
 
   const installationInProgress=reviews.some(item=>item.installRequested&&item.status==='pending'&&
     (item.scanStatus==='queued'||item.scanStatus==='running'))
-  useEffect(() => {
-    if (!writable || (tab !== 'reviews' && !installationInProgress)) return
-    let active = true
-    let timer: ReturnType<typeof setTimeout>
-    async function poll() {
-      try {
-        const next = await api<Review[]>(base + '/reviews')
-        const repository=await api<Repository>(base+'/repository')
-        if (active) {setReviews(next);setRepository(repository)}
-      } catch {
-        // Explicit refresh shows request failures without interrupting a decision form.
-      }
-      if (active) timer = setTimeout(poll, 2000)
-    }
-    timer = setTimeout(poll, 2000)
-    return () => { active = false; clearTimeout(timer) }
-  }, [api, base, tab, writable, installationInProgress])
+  usePolling(async () => {
+    // 静默刷新：显式 refresh 才向用户展示请求失败，避免打断审核表单。
+    const [next, repository] = await Promise.all([
+      api<Review[]>(base + '/reviews'), api<Repository>(base + '/repository'),
+    ])
+    setReviews(next); setRepository(repository)
+  }, { interval: 2000, enabled: writable && (tab === 'reviews' || installationInProgress), backoff: 2, immediate: false })
 
   useEffect(() => {
     if (tab !== 'market' || source === 'internal') return

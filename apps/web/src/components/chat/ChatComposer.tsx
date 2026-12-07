@@ -14,6 +14,8 @@ export type ChatComposerProps = {
   onChange: (value: string) => void
   onSubmit: (value: string) => void
   onStop?: () => void
+  /** 执行中显式排队：当前回复完成后才作为下一条消息执行。提供时在发送按钮旁显示「排队发送」。 */
+  onQueue?: () => void
   placeholder?: string
   submitLabel?: string
   maxLength?: number
@@ -57,7 +59,7 @@ function supportsDictation() {
   return typeof browser.SpeechRecognition === 'function' || typeof browser.webkitSpeechRecognition === 'function'
 }
 
-export function ChatComposer({ value, onChange, onSubmit, onStop, placeholder = '输入消息', submitLabel='发送消息', maxLength,
+export function ChatComposer({ value, onChange, onSubmit, onStop, onQueue, placeholder = '输入消息', submitLabel='发送消息', maxLength,
   disabled, submitting, generating, compact = false, attachments, prompts, suggestions = defaultSuggestions,
   speech = supportsDictation(), context, tools, endTools, senderRef }: ChatComposerProps) {
   const inputRef = useRef<ChatSenderRef>(null)
@@ -70,7 +72,8 @@ export function ChatComposer({ value, onChange, onSubmit, onStop, placeholder = 
   const [dragging,setDragging] = useState(false)
   const dragDepth = useRef(0)
   const detailsId = useId()
-  const cannotSend = Boolean(disabled || submitting || generating)
+  // generating 只负责显示「停止生成」按钮，不再禁用发送：执行中仍可引导或排队。
+  const cannotSend = Boolean(disabled || submitting)
   const canAttach = Boolean(attachments && !cannotSend && !attachments.disabled)
   const count = attachments?.items?.length ?? 0
   const readyAttachments = attachments?.items?.some(file => file.status === 'done')
@@ -180,11 +183,15 @@ export function ChatComposer({ value, onChange, onSubmit, onStop, placeholder = 
           <Flex gap={compact ? 4 : 6} align="center" justify="flex-end" wrap={!compact} className="vacp-chat-end-tools">
             {!compact && <span className="vacp-chat-hint">Shift + Enter 换行</span>}
             {endTools}
+            {onQueue && <Button size="small" className="vacp-chat-queue-send"
+              title="当前回复完成后，作为下一条消息执行" disabled={sendDisabled} onClick={onQueue}>
+              {compact ? '排队' : '排队发送'}
+            </Button>}
             {generating && onStop
-              ? <LoadingButton aria-label="停止生成" title="停止生成" disabled={false} />
-              : <SendButton aria-label={submitLabel} title={submitLabel} shape={compact ? 'circle' : 'default'}
-                className={compact ? 'vacp-chat-send-icon' : 'vacp-compose-send'}
-                disabled={sendDisabled} loading={submitting}>{!compact && (submitLabel==='发送消息'?'发送':submitLabel)}</SendButton>}
+              && <LoadingButton aria-label="停止生成" title="停止生成" disabled={false} />}
+            <SendButton aria-label={submitLabel} title={submitLabel} shape={compact ? 'circle' : 'default'}
+              className={compact ? 'vacp-chat-send-icon' : 'vacp-compose-send'}
+              disabled={sendDisabled} loading={submitting}>{!compact && (submitLabel==='发送消息'?'发送':submitLabel)}</SendButton>
           </Flex>
         </Flex>} />
       {canAttach && dragging && <div className="vacp-chat-file-drop">

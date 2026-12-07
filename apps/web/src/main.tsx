@@ -34,7 +34,7 @@ function Console() {
   return <XProvider locale={locale} theme={{
     algorithm: night ? theme.darkAlgorithm : theme.defaultAlgorithm,
     token: {
-      colorPrimary: night ? '#77edbf' : mobile ? '#254ad6' : '#4f46e5',
+      colorPrimary: night ? '#77edbf' : '#254ad6',
       colorText: night ? '#edf7f5' : '#17223a', colorTextSecondary: night ? '#a1b4b7' : '#53617a',
       colorBorderSecondary: night ? '#32434a' : '#e6eaf3', borderRadius: 8, controlHeight: 36,
       ...(night && { colorBgBase: '#0c151a', colorBgContainer: '#132329', colorBgElevated: '#1a2a30' }),

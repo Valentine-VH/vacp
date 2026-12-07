@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import { createServer } from 'node:http'
+import test from 'node:test'
+import pg from 'pg'
+
+function mockReply() {
+  const raw = Object.assign(new EventEmitter(), {statusCode:200, writableFinished:true, destroyed:false})
+  let status = 200
+  let body
+  const res = {
+    raw,
+    code(value) { status = value; raw.statusCode = value; return res },
+    header() { return res },
+    send(value) { body = value; raw.emit('finish'); return value },
+  }
+  return {res, status: () => status, body: () => body}
+}
+
+test('gateway relays upstream client errors and distinguishes context overflow', {
+  skip: !process.env.VACP_TEST_DATABASE_URL,
+}, async () => {
+  const schema = 'gateway_errors_' + randomUUID().replaceAll('-', '')
+  const url = new URL(process.env.VACP_TEST_DATABASE_URL)
+  const db = new pg.Client({connectionString:url.href})
+  await db.connect()
+  await db.query('CREATE SCHEMA ' + schema)
+  url.searchParams.set('options','-c search_path='+schema)
+  process.env.DATABASE_URL=url.href
+  process.env.VACP_GATEWAY_ENCRYPTION_KEY='11'.repeat(32)
+
+  let scenario = 'context'
+  const upstream=createServer((req,res)=>{
+    assert.equal(req.method,'POST')
+    assert.equal(req.url,'/v1/chat/completions?provider=fixture')
+    if (scenario==='context') {
+      res.writeHead(400,{'Content-Type':'application/json'}).end(JSON.stringify({
+        error:{message:"This model's maximum context length is 245760 tokens. However, you requested 250000 tokens.",
+          type:'invalid_request_error',code:'context_length_exceeded'},
+      }))
+    } else if (scenario==='badrequest') {
+      res.writeHead(400,{'Content-Type':'application/json'}).end('{"error":{"message":"Invalid message format"}}')
+    } else if (scenario==='ratelimit') {
+      res.writeHead(429,{'Content-Type':'application/json'}).end('{"error":{"message":"Rate limit reached"}}')
+    } else {
+      res.writeHead(500,{'Content-Type':'text/plain'}).end('internal boom')
+    }
+  })
+  await new Promise(resolve=>upstream.listen(0,'127.0.0.1',resolve))
+  const origin='http://127.0.0.1:'+upstream.address().port
+  process.env.VACP_GATEWAY_ALLOWED_ORIGINS=origin
+  const {migrateIdentity,pool}=await import('../dist/database.js')
+  const {IdentityController}=await import('../dist/identity.js')
+  const {ModelGatewayAdminController,ModelGatewayController}=await import('../dist/model-gateway.js')
+  try {
+    await migrateIdentity()
+    const identity=new IdentityController()
+    const gateway=new ModelGatewayAdminController()
+    const credentials={email:'admin@example.test',password:'fixture-password'}
+    await identity.register(credentials)
+    let cookie
+    await identity.login(credentials,{header:(_,value)=>{cookie=value.split(';')[0]}})
+    const adminReq={headers:{cookie}}
+    const {id:workspace}=await identity.create(adminReq,{name:'GatewayErrors'})
+    const connection={baseUrl:origin+'/v1/chat/completions?provider=fixture',upstreamKey:'fixture-key'}
+    await gateway.createBatch(adminReq,workspace,{...connection,
+      models:[{alias:'flash',upstreamModel:'model-a'}],defaultAlias:'flash'})
+    const {routes}=await gateway.list(adminReq,workspace)
+    const key=await gateway.issue(adminReq,workspace,{routeId:routes[0].id,label:'test',rpm:60})
+    const gatewayChat=new ModelGatewayController()
+    const chat=async () => {
+      const reply=mockReply()
+      await gatewayChat.chat({headers:{authorization:'Bearer '+key.token}},reply.res,
+        {model:'flash',messages:[{role:'user',content:'hi'}]})
+      return reply
+    }
+
+    scenario='context'
+    {
+      const reply=await chat()
+      assert.equal(reply.status(),400)
+      assert.equal(reply.body().error.code,'context_length_exceeded')
+      assert.match(reply.body().error.message,/maximum context length/)
+    }
+
+    scenario='badrequest'
+    {
+      const reply=await chat()
+      assert.equal(reply.status(),400)
+      assert.equal(reply.body().error.code,'upstream_rejected')
+      assert.match(reply.body().error.message,/Invalid message format/)
+    }
+
+    scenario='ratelimit'
+    {
+      const reply=await chat()
+      assert.equal(reply.status(),429)
+      assert.equal(reply.body().error.code,'upstream_rate_limit')
+    }
+
+    scenario='server'
+    {
+      const reply=await chat()
+      assert.equal(reply.status(),502)
+      assert.equal(reply.body().error.code,'upstream_error')
+      assert.match(reply.body().error.message,/Upstream model request failed/)
+      assert.match(reply.body().error.message,/internal boom/)
+    }
+  } finally {
+    upstream.close()
+    await pool.end()
+    await db.query('DROP SCHEMA ' + schema + ' CASCADE')
+    await db.end()
+  }
+})

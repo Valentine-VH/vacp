@@ -240,6 +240,10 @@ export default function App() {
           { title: '交接时间', dataIndex: 'transferredAt', render: (value: string) => new Date(value).toLocaleString('zh-CN') },
         ]} />
     </Modal>
+    {showNavigation && <a className="console-skip-link" href="#console-main" onClick={event=>{
+      event.preventDefault()
+      document.getElementById('console-main')?.focus()
+    }}>跳到主要内容</a>}
     <Layout.Header className="console-header">
       {!showNavigation && <span className="console-brand"><span className="vacp-whale" aria-hidden="true" />VACP</span>}
       {mobile && !showNavigation && <details className="login-appearance"><summary>外观与角色</summary><AppearanceSettings /></details>}
@@ -251,14 +255,15 @@ export default function App() {
           onChange={id => void run(() => selectSpace(spaces.find(item => item.id === id)))} />
         {canCreateWorkspace && <Button className={showNavigation ? 'console-desktop-action' : undefined} disabled={busy} onClick={() => { setError(''); setCreating(true) }}>新建工作空间</Button>}
       </Space>}
-      {user && <Space wrap className={showNavigation ? 'console-desktop-action' : undefined}>{user.email}
+      {user && <Space wrap className={showNavigation ? 'console-desktop-action' : undefined}>
+        <span className="console-account-name" title={user.email}>{user.nickname?.trim() || user.email}</span>
         {user.platformRole !== 'user' && <Tag color={isSuper ? 'purple' : 'blue'}>{platformRoleLabel(user.platformRole)}</Tag>}
         <Button disabled={busy} onClick={() => void logout()}>退出</Button>
       </Space>}
     </Layout.Header>
     {showNavigation && <nav className="console-navigation" aria-label="工作空间导航">
       <span className="console-brand"><span className="vacp-whale" aria-hidden="true" />VACP</span>
-      <Menu mode="inline" theme="dark" inlineIndent={16} selectedKeys={[activeSection]} openKeys={openMenus} onOpenChange={setOpenMenus}
+      <Menu mode="inline" inlineIndent={16} selectedKeys={[activeSection]} openKeys={openMenus} onOpenChange={setOpenMenus}
         items={menuItems} onClick={({ key }) => navigate(key)} />
       <small className="console-version" aria-label={`VACP 版本 ${version}`}>v{version}</small>
     </nav>}
@@ -299,7 +304,7 @@ export default function App() {
         <Button type="primary" htmlType="submit" loading={busy}>创建工作空间</Button>
       </Form>
     </Modal>
-    <Layout.Content className="console-content">
+    <Layout.Content className="console-content" id="console-main" tabIndex={-1}>
       <Space orientation="vertical" size="large" className="console-page-stack">
         {error && <Alert type="error" title={error} showIcon />}
         {notice && <Alert type="success" title={notice} showIcon />}
@@ -319,13 +324,13 @@ export default function App() {
           <Typography.Paragraph style={{ marginTop: 12, marginBottom: 0 }}>新账户密码至少 8 个字符。</Typography.Paragraph>
         </Card> : <>
           {isSuper && <CertificateLoginNotice key={user.id} api={api} managing={activeSection==='system-certificates'}/>}
-          {systemPage && <section className="console-hero" aria-labelledby="console-page-title">
-            <div className="console-hero-context">系统 <span>超管</span></div>
+          {systemPage && <section className="console-page-intro" aria-labelledby="console-page-title">
+            <div className="console-page-context">系统 <span>超管</span></div>
             <h1 id="console-page-title">{systemPage.label}</h1>
           </section>}
-          {workspace && !systemPage && !['chat','agent-teams'].includes(activeSection) && <section className="console-hero" aria-labelledby="console-page-title">
+          {workspace && !systemPage && !['chat','agent-teams'].includes(activeSection) && <section className="console-page-intro" aria-labelledby="console-page-title">
             {mobile && <PetCompanion />}
-            <div className="console-hero-context">{workspace.name} <span>{roleLabel(workspace.role)}</span></div>
+            <div className="console-page-context">{workspace.name} <span>{roleLabel(workspace.role)}</span></div>
             <h1 id="console-page-title">{pages.find(item => item.key === activeSection)?.label}</h1>
             <p>{sectionDescriptions[activeSection]}</p>
           </section>}
@@ -390,9 +395,6 @@ export default function App() {
           </Card>}
           {workspace && activeSection === 'skills' && <Skills key={workspace.id} id={workspace.id} writable={can('tools:manage')} api={api} />}
           {workspace && activeSection === 'agent' && <>
-            <div className="console-desktop-action">
-              <Button type="primary" href="#agent-teams">打开 Team</Button>
-            </div>
             <Card title="已登录设备" extra={<Button href="#authorize">客户端授权</Button>}>
               <AgentPluginLogins key={workspace.id} workspaceId={workspace.id} userId={user.id} api={api} canManageTags={can('members:manage')} />
             </Card>

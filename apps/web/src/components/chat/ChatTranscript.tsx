@@ -1,5 +1,4 @@
-import { PetCompanion, type PetState } from '@vacp/mobile-ui'
-import { memo, useRef, useState, type ComponentRef, type ReactNode } from 'react'
+import { memo, useLayoutEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react'
 import { Avatar, Button, Flex, Typography } from 'antd'
 import { ArrowDownOutlined, LoadingOutlined, ReloadOutlined } from '@ant-design/icons'
 import {
@@ -31,6 +30,7 @@ export type ChatMessage = {
   summary?: ReactNode
   summaryLabel?: string
   progress?: ReactNode
+  afterBody?: ReactNode
   steps?: ThoughtChainProps['items']
   sources?: SourcesProps['items']
   files?: ChatFile[]
@@ -39,13 +39,14 @@ export type ChatMessage = {
   actions?: ActionsProps['items']
 }
 
+export type ChatLoadEarlier = { loading: boolean; available: boolean | undefined; onLoad: () => void }
+
 export type ChatTranscriptProps = {
-  mobileStats?: ReactNode
-  petState?: PetState
   messages: readonly ChatMessage[]
   assistantName?: string
   assistantAvatarSize?: number
   empty?: ReactNode
+  loadEarlier?: ChatLoadEarlier
   onFeedback?: (message: ChatMessage, value: ChatFeedback) => void
   onRetry?: (message: ChatMessage) => void
 }
@@ -93,15 +94,27 @@ const MessageContent = memo(function MessageContent({ message }: { message: Chat
     {assistant && message.progress}
     {message.delivery ? <TeamDeliverables delivery={message.delivery}>{body}</TeamDeliverables> :
       assistant ? body : message.text && <div className="vacp-chat-plain">{message.text}</div>}
+    {assistant && message.afterBody}
     {message.files?.length ? <TranscriptFiles files={message.files} /> : null}
     {message.sources?.length ? <MessageSources title="参考来源" items={message.sources} /> : null}
   </Flex>
 })
 
-export function ChatTranscript({ mobileStats, petState, messages, assistantName = '助手', assistantAvatarSize = 34, empty, onFeedback, onRetry }: ChatTranscriptProps) {
+export function ChatTranscript({ messages, assistantName = '助手', assistantAvatarSize = 34, empty, loadEarlier, onFeedback, onRetry }: ChatTranscriptProps) {
   const list = useRef<ComponentRef<typeof Bubble.List>>(null)
   const [awayFromLatest, setAwayFromLatest] = useState(false)
   const speech = useMessageSpeech(messages)
+  // 前插历史消息时保持阅读位置：记录上一次的首条消息与容器高度，
+  // 首条变化（向上插入了一页）时把 scrollTop 补上高度差。
+  const anchor = useRef<{ id: unknown; height: number } | undefined>(undefined)
+  useLayoutEffect(() => {
+    const element = list.current?.nativeElement
+    if (!element) return
+    if (anchor.current && messages.length && anchor.current.id !== messages[0]?.id && anchor.current.height) {
+      element.scrollTop += element.scrollHeight - anchor.current.height
+    }
+    anchor.current = { id: messages[0]?.id, height: element.scrollHeight }
+  }, [messages])
   const items: BubbleItemType[] = messages.map(message => {
     const assistant = message.role === 'assistant'
     const author = message.author ?? (assistant ? assistantName : '你')
@@ -153,8 +166,17 @@ export function ChatTranscript({ mobileStats, petState, messages, assistantName 
   })
   return <div role="region" aria-label="会话消息" className="vacp-chat-transcript">
     {items.length ? <div className="vacp-message-history">
+      {loadEarlier && <div className="vacp-history-loader" role="status">
+        {loadEarlier.available === false
+          ? <Typography.Text type="secondary">已加载全部消息</Typography.Text>
+          : <Button size="small" type="text" loading={loadEarlier.loading}
+              aria-label="加载更早的消息" onClick={() => { if (!loadEarlier.loading) loadEarlier.onLoad() }}>加载更早的消息</Button>}
+      </div>}
       <Bubble.List ref={list} items={items} autoScroll styles={bubbleListStyles} tabIndex={-1}
-        onScroll={event => setAwayFromLatest(-event.currentTarget.scrollTop > 96)} />
+        onScroll={event => {
+          setAwayFromLatest(-event.currentTarget.scrollTop > 96)
+          if (loadEarlier && loadEarlier.available !== false && !loadEarlier.loading && event.currentTarget.scrollTop <= 24) loadEarlier.onLoad()
+        }} />
       {awayFromLatest && <Button className="vacp-message-latest" size="small" shape="round" icon={<ArrowDownOutlined />}
         onClick={() => {
           list.current?.nativeElement.focus({ preventScroll: true })
@@ -162,7 +184,5 @@ export function ChatTranscript({ mobileStats, petState, messages, assistantName 
         }}>回到最新消息</Button>}
     </div>
       : <div className="vacp-chat-empty">{empty ?? <Typography.Text type="secondary">暂无消息</Typography.Text>}</div>}
-    {mobileStats}
-    {petState && <div className="vacp-chat-floating-pet"><PetCompanion activity={petState} fitted /></div>}
   </div>
 }

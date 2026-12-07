@@ -3,6 +3,94 @@ import { setImmediate } from 'node:timers/promises'
 import test from 'node:test'
 import { connectDshChannel, mountRemoteConversations } from '../remote-conversations.js'
 
+test('a native output limit preserves committed stream text in live and reopened Chat', async t=>{
+  const packets=[], prompts=[]
+  let socket
+  class Socket {
+    static OPEN=1
+    readyState=1
+    bufferedAmount=0
+    constructor(){socket=this}
+    send(value){packets.push(JSON.parse(value))}
+    close(){this.onclose({code:1000})}
+    receive(value){this.onmessage({data:JSON.stringify(value)})}
+  }
+  const original=globalThis.WebSocket
+  globalThis.WebSocket=Socket
+  t.after(()=>{globalThis.WebSocket=original})
+  const partial={seq:10,type:'assistant/message',data:{turn:1,message:{content:[{type:'tool-call'}]},
+    stream:[{type:'text-chunks',texts:['已有','正文']}]}}
+  const end={seq:11,type:'turn/end',data:{turn:1,reason:{kind:'max-tokens'}}}
+  const records=[{event:partial},{event:end}]
+  const controller={
+    async *follow(){
+      yield {type:'snapshot',records}
+      for (const {event} of records) yield {type:'event',event}
+    },
+    async page(){return {records}},
+    async prompt(input){prompts.push(input);return {accepted:true}},
+  }
+  const shared=new Map([['shared',{id:'shared',groups:[]}]])
+  const link=connectDshChannel(controller,null,{address:'http://localhost:3320',token:'test'},'default',()=>shared,()=>true,{},
+    undefined,()=>false,undefined,()=>[],undefined,undefined,async()=>true,new Map())
+  t.after(()=>link.close())
+  socket.onopen()
+  socket.receive({type:'welcome',v:1})
+  socket.receive({type:'watch',id:'watcher',session:'shared',owner:true})
+  socket.receive({type:'history-request',id:'older',session:'shared'})
+  await setImmediate()
+  const frames=packets.filter(packet=>packet.type==='frame').map(packet=>packet.frame)
+  const snapshot=frames.find(frame=>frame.type==='snapshot')
+  assert.equal(snapshot.result,'max-tokens')
+  assert.equal(snapshot.messages[0].text,'已有正文')
+  assert.deepEqual(snapshot.messages[1],{seq:11,role:'assistant',turn:1,text:'',outputLimited:true})
+  assert.deepEqual(frames.filter(frame=>frame.type==='message').map(frame=>frame.message),snapshot.messages)
+  assert.deepEqual(packets.find(packet=>packet.type==='history-response')?.messages,snapshot.messages)
+  socket.receive({type:'prompt',id:'continue1',session:'shared',mode:'queue',text:'继续'})
+  await setImmediate()
+  assert.deepEqual(prompts,[{sessionId:'shared',requestId:'vacp:continue1',mode:'queue',content:[{type:'text',text:'继续'}]}])
+})
+
+test('a cancel request interrupts the shared session and answers with a receipt', async t=>{
+  const packets=[], cancelled=[]
+  let socket
+  class Socket {
+    static OPEN=1
+    readyState=1
+    bufferedAmount=0
+    constructor(){socket=this}
+    send(value){packets.push(JSON.parse(value))}
+    close(){this.onclose({code:1000})}
+    receive(value){this.onmessage({data:JSON.stringify(value)})}
+  }
+  const original=globalThis.WebSocket
+  globalThis.WebSocket=Socket
+  t.after(()=>{globalThis.WebSocket=original})
+  const controller={
+    async *follow(){},
+    async page(){return {records:[]}},
+    async prompt(){return {accepted:true}},
+    async cancel(request){cancelled.push(request);return {accepted:true}},
+  }
+  const shared=new Map([['shared',{id:'shared',groups:[]}]])
+  const link=connectDshChannel(controller,null,{address:'http://localhost:3320',token:'test'},'default',()=>shared,()=>true,{},
+    undefined,()=>false,undefined,()=>[],undefined,undefined,async()=>true,new Map())
+  t.after(()=>link.close())
+  socket.onopen()
+  socket.receive({type:'welcome',v:1})
+  const hello=packets.find(packet=>packet.type==='hello')
+  assert.equal(hello.interrupt,true)
+  socket.receive({type:'cancel',id:'stop1',session:'shared'})
+  await setImmediate()
+  assert.deepEqual(cancelled,[{sessionId:'shared'}])
+  assert.deepEqual(packets.at(-1),{type:'receipt',id:'stop1',status:'accepted'})
+  // 未共享的会话一律拒绝，不做宿主调用。
+  socket.receive({type:'cancel',id:'stop2',session:'private'})
+  await setImmediate()
+  assert.equal(cancelled.length,1)
+  assert.deepEqual(packets.at(-1),{type:'receipt',id:'stop2',status:'rejected'})
+})
+
 test('steering targets the original shared session and image requests resolve through its recorded message', async t=>{
   const pixel='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8fkAAAAASUVORK5CYII='
   const ref={attachmentId:'reference',mediaType:'image/png',bytes:Buffer.from(pixel,'base64').length}

@@ -157,22 +157,15 @@
 .dsh-stat-details dt { color: var(--ant-color-text-secondary); }
 .dsh-stat-details dd { margin: 0; font-weight: 600; }
 
-.vacp-chat-transcript:has(> .dsh-telemetry-summary) {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr) auto;
-}
-.vacp-chat-transcript > .dsh-telemetry-summary {
-  justify-self: stretch;
+.vacp-chat-thread-footer > .dsh-telemetry-summary {
+  flex: 0 1 auto;
   min-width: 0;
   flex-wrap: nowrap;
   justify-content: flex-start;
   text-align: start;
   column-gap: 5px;
   row-gap: 0;
-}
-.vacp-chat-transcript:has(.vacp-chat-floating-pet > :first-child) > .dsh-telemetry-summary {
-  margin-inline-end: calc(var(--floating-pet-width) + 2px);
+  margin-inline: 0;
 }
 @media (max-width: 390px) {
   .dsh-telemetry-summary .dsh-context-label { display: none; }
@@ -180,6 +173,6 @@
 .dsh-telemetry-summary > span { white-space: nowrap; }
 
 /* Let the character rest on the sender while the stats retain their own padding. */
-.mw-page .vacp-chat-transcript:has(.vacp-chat-floating-pet .vacp-pet) + .vacp-chat-input-dock {
+.mw-page .vacp-chat-thread-footer:has(.vacp-pet) + .vacp-chat-input-dock {
   padding-top: 0;
 }

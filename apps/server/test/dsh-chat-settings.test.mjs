@@ -9,7 +9,7 @@ test('Chat settings require an authorized managing role and a live acknowledgeme
   const account='a2222222-2222-2222-2222-222222222222'
   const instance='a3333333-3333-3333-3333-333333333333'
   const route=account+'~'+instance
-  const req={headers:{cookie:'vacp_session='+'a'.repeat(43)}}
+  const req=()=>({headers:{cookie:'vacp_session='+'a'.repeat(43)}})
   let role='member'
   t.mock.method(pool,'query',async sql=>{
     if (sql.includes('FROM vacp_sessions s')) return {rows:[{id:'operator',platformRole:'user'}]}
@@ -30,8 +30,8 @@ test('Chat settings require an authorized managing role and a live acknowledgeme
   devices.set(key,device)
   t.after(()=>devices.delete(key))
   const controller=new DshConversationsController()
-  const get=()=>controller.getChatSettings(req,workspace,route)
-  const put=(group,enabled)=>controller.setChatSettings(req,workspace,route,{group,enabled})
+  const get=()=>controller.getChatSettings(req(),workspace,route)
+  const put=(group,enabled)=>controller.setChatSettings(req(),workspace,route,{group,enabled})
   await assert.rejects(get(),{status:403})
   await assert.rejects(put('main',true),{status:403})
   role='maintainer'
@@ -49,7 +49,7 @@ test('Chat settings require an authorized managing role and a live acknowledgeme
 test('Chat titles use the DSH rename capability and workspace maintain permissions',async t=>{
   const workspace='a1111111-1111-1111-1111-111111111111'
   const account='a2222222-2222-2222-2222-222222222222'
-  const req={headers:{cookie:'vacp_session='+'a'.repeat(43)}}
+  const req=()=>({headers:{cookie:'vacp_session='+'a'.repeat(43)}})
   let role='member'
   t.mock.method(pool,'query',async sql=>{
     if (sql.includes('FROM vacp_sessions s')) return {rows:[{id:'operator',platformRole:'user'}]}
@@ -70,7 +70,7 @@ test('Chat titles use the DSH rename capability and workspace maintain permissio
   devices.set(key,device)
   t.after(()=>devices.delete(key))
   const controller=new DshConversationsController()
-  const rename=(title,session='session')=>controller.renameSession(req,workspace,account,session,{title})
+  const rename=(title,session='session')=>controller.renameSession(req(),workspace,account,session,{title})
   await assert.rejects(rename('标题'),{status:403})
   role='maintainer'
   await assert.rejects(rename('标题','private'),{status:404})
@@ -83,7 +83,7 @@ test('Chat titles use the DSH rename capability and workspace maintain permissio
 test('Read-only sharing allows listing but blocks writes even for a workspace admin',async t=>{
   const workspace='a1111111-1111-1111-1111-111111111111'
   const account='a2222222-2222-2222-2222-222222222222'
-  const req={headers:{cookie:'vacp_session='+'a'.repeat(43)}}
+  const req=()=>({headers:{cookie:'vacp_session='+'a'.repeat(43)}})
   let viewer='operator'
   t.mock.method(pool,'query',async sql=>{
     if (sql.includes('FROM vacp_sessions s')) return {rows:[{id:viewer,platformRole:'user'}]}
@@ -99,15 +99,15 @@ test('Read-only sharing allows listing but blocks writes even for a workspace ad
   devices.set(key,device)
   t.after(()=>devices.delete(key))
   const controller=new DshConversationsController()
-  const catalogue=()=>controller.catalogue(req,workspace,account,group.id)
+  const catalogue=()=>controller.catalogue(req(),workspace,account,group.id)
   const read=await catalogue()
   assert.equal(read.sessions[0].writable,false)
   assert.equal(read.sessions[0].canRename,false)
   assert.equal(read.sessions[0].modelPicker,false)
   assert.equal(read.createScope,undefined)
-  await assert.rejects(controller.create(req,workspace,account,{id:account,group:group.id}),{status:403})
-  await assert.rejects(controller.prompt(req,workspace,account,'session',{text:'test'}),{status:403})
-  await assert.rejects(controller.renameSession(req,workspace,account,'session',{title:'test'}),{status:403})
+  await assert.rejects(controller.create(req(),workspace,account,{id:account,group:group.id}),{status:403})
+  await assert.rejects(controller.prompt(req(),workspace,account,'session',{text:'test'}),{status:403})
+  await assert.rejects(controller.renameSession(req(),workspace,account,'session',{title:'test'}),{status:403})
   group.memberAccess='operate'
   assert.equal((await catalogue()).createScope,workspace)
   assert.equal((await catalogue()).sessions[0].writable,true)
@@ -121,7 +121,7 @@ test('Read-only sharing allows listing but blocks writes even for a workspace ad
 test('DSH archive requires confirmation and a device owner acknowledgement',async t=>{
   const workspace='a1111111-1111-1111-1111-111111111111'
   const account='a2222222-2222-2222-2222-222222222222'
-  const req={headers:{cookie:'vacp_session='+'a'.repeat(43)}}
+  const req=()=>({headers:{cookie:'vacp_session='+'a'.repeat(43)}})
   let userId='admin',accepted=false
   t.mock.method(pool,'query',async sql=>{
     if(sql.includes('FROM vacp_sessions s'))return {rows:[{id:userId}]}
@@ -141,7 +141,7 @@ test('DSH archive requires confirmation and a device owner acknowledgement',asyn
   devices.set(key,device)
   t.after(()=>devices.delete(key))
   const controller=new DshConversationsController()
-  const archive=confirmed=>controller.archiveSession(req,workspace,account,'session',{confirmed})
+  const archive=confirmed=>controller.archiveSession(req(),workspace,account,'session',{confirmed})
   await assert.rejects(archive(false),{status:400})
   await assert.rejects(archive(true),{status:403})
   userId='owner'

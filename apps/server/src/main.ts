@@ -1,30 +1,15 @@
 import 'reflect-metadata'
-import { Controller, Get, Module, ServiceUnavailableException } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
 import { FastifyAdapter } from '@nestjs/platform-fastify'
 import { migrateIdentity, pool } from './database.js'
-import { IdentityController } from './identity.js'
-import { MockTaskController } from './mock-tasks.js'
-import { SkillsController } from './skills.js'
-import { SkillCatalogController } from './skill-catalog.js'
-import { SkillImportController } from './skill-imports.js'
-import { SystemController } from './system.js'
-import { McpController } from './mcp.js'
-import { AndroidUpdatesController, AgentPluginRepositoryController, AgentPluginsController, DshCertificateController } from './agent-plugins.js'
+import { AppModule, bindHealthProbe, bindShutdownHooks } from './app.module.js'
 import { publicOrigin } from './deployment-pairing.js'
 import { startCertificateHousekeeping } from './system-certificates.js'
-import { AgentPluginGitHubController } from './agent-plugin-github.js'
-import { AgentPluginAccountController, AgentPluginAuthController, AgentPluginSessionsController } from './agent-plugin-sessions.js'
-import { AgentPluginConfigController, AgentPluginProfilesController } from './agent-plugin-config.js'
-import { AgentTeamsController } from './agent-teams.js'
-import { AgentPluginModelsController, ModelGatewayAdminController, ModelGatewayController } from './model-gateway.js'
 import { startSkillScanDispatcher } from './skill-scan-dispatcher.js'
-import { DshConversationsController, installDshConnector } from './dsh-conversations.js'
+import { installDshConnector } from './dsh-conversations.js'
 import { encryptedDshPath, installEncryptedDshTransport } from './dsh-encrypted-transport.js'
 import { encryptedMobilePath, installEncryptedMobileProbe } from './mobile-encrypted-probe.js'
 import { isMobileRequest, rewriteMobileUrl } from './mobile-access.js'
-import { AppConnectionsController, MobileAuthController } from './mobile-auth.js'
-import { ClientLoginCodesController } from './client-login-codes.js'
 
 let cacheCleanup: ReturnType<typeof setInterval> | undefined
 let stopSkillScan: (() => Promise<void>) | undefined
@@ -41,36 +26,20 @@ async function databaseReady() {
     return false
   }
 }
-
-@Controller()
-class HealthController {
-  @Get('health/live')
-  live() {
-    return { status: 'ok' }
-  }
-
-  @Get('health/ready')
-  async ready() {
-    if (!await databaseReady()) throw new ServiceUnavailableException('Database unavailable')
-    return { status: 'ok' }
-  }
-
-  async beforeApplicationShutdown() {
+bindHealthProbe(databaseReady)
+bindShutdownHooks({
+  beforeApplicationShutdown() {
     clearInterval(cacheCleanup)
     stopCertificateHousekeeping?.()
     stopDshConnector?.()
     stopEncryptedDsh?.()
     stopEncryptedMobile?.()
-  }
-
+  },
   async onApplicationShutdown() {
     await stopSkillScan?.()
     await pool.end()
-  }
-}
-
-@Module({ controllers: [AppConnectionsController, AndroidUpdatesController, HealthController, IdentityController, MobileAuthController, ClientLoginCodesController, MockTaskController, SkillsController, SkillCatalogController, SkillImportController, SystemController, McpController, AgentPluginsController, AgentPluginRepositoryController, DshCertificateController, AgentPluginGitHubController, AgentTeamsController, AgentPluginModelsController, ModelGatewayAdminController, ModelGatewayController, AgentPluginAccountController, AgentPluginAuthController, AgentPluginSessionsController, AgentPluginConfigController, AgentPluginProfilesController, DshConversationsController] })
-class AppModule {}
+  },
+})
 
 const adapter = new FastifyAdapter({ rewriteUrl: rewriteMobileUrl })
 const app = await NestFactory.create(AppModule, adapter)
@@ -79,8 +48,14 @@ let sweeping=false
 async function sweepFileCache() {
   if (sweeping) return
   sweeping=true
-  try { await pool.query('DELETE FROM vacp_team_file_cache WHERE expires_at<=now()') }
-  catch { console.error('Team attachment cache cleanup failed') }
+  try {
+    await pool.query('DELETE FROM vacp_team_file_cache WHERE expires_at<=now()')
+    // 过期会话与移动会话此前从不清理，长期运行会无限增长；
+    // 登录码经外键级联一并删除。
+    await pool.query('DELETE FROM vacp_sessions WHERE expires_at<=now()')
+    await pool.query('DELETE FROM vacp_mobile_sessions WHERE expires_at<=now()')
+  }
+  catch { console.error('Expired session and attachment cache cleanup failed') }
   finally { sweeping=false }
 }
 void sweepFileCache()

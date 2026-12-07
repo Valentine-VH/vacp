@@ -2,7 +2,7 @@ import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Card, Drawer, Dropdown, Form, Input, List, Modal, Popconfirm, Select, Space, Switch, Tag, Typography } from 'antd'
 import { DownOutlined, PlusOutlined, TeamOutlined, UserOutlined } from '@ant-design/icons'
 import { agentOption, IdentityOptionRow, IdentitySelect, type IdentityOption } from './components/IdentitySelect'
-import { ServerLinkContext, chatRequestId, useWorkbench, useWorkbenchSelection, saveDraft, useThreadBack } from './mobile/transport'
+import { ServerLinkContext, chatRequestId, useWorkbench, useWorkbenchSelection, saveDraft, useThreadBack, type Api } from './mobile/transport'
 import { refreshWhenVisible, teamFeed } from './mobile/team-refresh'
 import type { TeamRoomFeed, TeamMessage as Message, TeamProcess } from './mobile/team-room-feed'
 import { MessageMarkdown } from './components/chat/MessageMarkdown'
@@ -10,6 +10,7 @@ import { playPetCompletion, useNativeBack, type PetState } from '@vacp/mobile-ui
 import { ChatHeading, ChatPanel, RecentConversations, useConversationList, useChatAttachments, type ChatFileLimits, type ChatMessage, type ChatSenderRef } from './components/chat'
 import { ConversationActionDialog,type ConversationAction } from './components/chat/ConversationList'
 import { AgentDeviceViewSwitch,type AgentDeviceView } from './AgentPluginLogins'
+import { ChatReconnect } from './components/chat/ChatPanel'
 import { ThoughtChain } from '@ant-design/x'
 import { deviceLabel } from './components/device-label'
 import { useConversationSearch } from './components/chat/ConversationSearch'
@@ -19,12 +20,11 @@ import './agent-teams.css'
 
 type TeamRole = {id:string;name:string}
 type Participant = { id:string; name:string; kind:'human'|'agent'; online:boolean; runtime?:'mock'|'dsh'|null; canInvite?:boolean; canInvoke?:boolean; roles?:TeamRole[];
-  email?:string;instanceId?:string;sharedDevice?:boolean; memberName?:string;
+  email?:string;nickname?:string|null;instanceId?:string;sharedDevice?:boolean; memberName?:string;
   sessionMembers?:boolean; nodeId?:string; hostName?:string; serviceAlias?:string; duty?:'worker'|'reviewer'; binding?:'fixed'|'task'; instructions?:string; version?:number; configVersion?:number }
 type MemberFields = {displayName:string;nodeId:string;duty:'worker'|'reviewer';binding:'fixed'|'task';instructions?:string;roles?:string[]}
 type RoomSettings = { dshTeamwork:boolean; name:string|null; createdBy:string|null; replyMode:'mention'|'leader'; leaderId:string|null }
 type Room = RoomSettings & { memberChat:boolean; canDissolve?:boolean; canRename?:boolean; personalLabel?:string|null; id:string; kind:'group'|'direct'; updatedAt?:string; participants:Participant[];roles?:TeamRole[] }
-type Api = <T>(path:string,method?:string,body?:object)=>Promise<T>
 type Group = { name:string; userIds?:string[]; agentIds?:string[] }
 type Enrollment = { id:string; name:string; token:string }
 
@@ -49,8 +49,10 @@ function participantOption(item:Participant):IdentityOption {
     const option=agentOption({...item,client:item.runtime==='dsh'?'DeepSeek Harness':'Mock Agent'})
     return item.canInvite===false ? {...option,disabled:true,detail:option.detail+' · 无邀请权限'} : option
   }
-  return {value:item.id,kind:'human',name:item.name,label:item.name,
-    detail:item.email!==item.name && item.email || '工作空间成员'}
+  // The directory already promotes the nickname to name on older servers.
+  const name=item.nickname?.trim() || item.name.trim() || item.email || '工作空间成员'
+  return {value:item.id,kind:'human',name,label:name,
+    detail:item.email && item.email!==name ? item.email : '工作空间成员'}
 }
 
 function TeamMentions({room,leader,busy,compact,onMention}:{
@@ -123,7 +125,8 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
   const [messageError,setMessageError] = useState('')
   const [fileLimits,setFileLimits] = useState<ChatFileLimits>()
   const {transport,compact,drafts}=useWorkbench()
-  const roomFeed=useMemo(()=>feed ?? teamFeed(transport,api,false),[feed,transport,api,workspaceId,userId])
+  // teamFeed 只依赖 transport/api；多余的 workspaceId/userId 依赖会导致无谓的 feed 重建与 SSE 重连。
+  const roomFeed=useMemo(()=>feed ?? teamFeed(transport,api,false),[feed,transport,api])
   const limitsCache=useMemo(()=>({expires:0}),[base,userId,api])
   const {visible,footer:conversationFooter,rememberPosition}=useConversationList(roomList,visibleRooms.length,!mobileThreadOpen)
   useNativeBack('popup',Boolean(dissolvingRoom),()=>{if(!busy)setDissolvingRoom(undefined)})
@@ -499,8 +502,10 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
       window.dispatchEvent(new CustomEvent('vacp-dm-hidden',{detail:prefix+id}))
     } catch {setError('无法保存本机删除记录，请检查设备存储。')}
   }
-  const messagesById=new Map(visibleMessagesInRoom.map(message=>[message.id,message]))
-  const transcript:ChatMessage[]=visibleMessagesInRoom.flatMap(msg=>{
+  // 任何 state（busy/输入框文字等）变化都会重渲组件，transcript 重建成本高，必须记忆化。
+  const transcript:ChatMessage[]=useMemo(()=>{
+    const messagesById=new Map(visibleMessagesInRoom.map(message=>[message.id,message]))
+    return visibleMessagesInRoom.flatMap(msg=>{
     const reference=msg.replyToMessageId ? messagesById.get(msg.replyToMessageId) : undefined
     const items:ChatMessage[]=[{id:msg.id,role:'user',text:msg.body,author:msg.sender,timestamp:msg.createdAt,own:msg.senderId===userId,
       quote:msg.replyToMessageId && <blockquote className="agent-teams-quote">
@@ -531,6 +536,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
     }
     return items
   })
+  },[visibleMessagesInRoom,writable,base,selected,current,userId,drafts,draftKey])
   function openRoom(id:string) {
     rememberPosition()
     setError('')
@@ -653,8 +659,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
               } : undefined}/>
               : <Typography.Text type="secondary">{current && !messageError && loadedRoom!==draftKey?'正在读取消息…':'暂无消息'}</Typography.Text>}
             petState={petState} assistantAvatarSize={compact ? 26 : undefined}
-            status={streamAttempt>0 ? <Alert type="info" title={streamAttempt>3 ? '自动重连已停止' : `正在重连（${streamAttempt}/3）…`}
-              action={streamAttempt>3 && <Button onClick={()=>roomFeed.reconnect(draftKey)}>重新连接</Button>}/>
+            status={streamAttempt>0 ? <ChatReconnect attempt={streamAttempt} onRetry={()=>roomFeed.reconnect(draftKey)}/>
               : messageError && <Alert type="warning" title={messageError} showIcon/>}
               composer={current && writable ? { value:text, onChange:edit, onSubmit:value=>void send(value),
               senderRef:composer, submitting:busy, disabled:busy, maxLength:2000, compact,

@@ -1,4 +1,4 @@
-export type RoundMessage = {seq:number;role:'user'|'assistant';text:string;turn?:number;tools?:boolean;thinking?:boolean}
+export type RoundMessage = {seq:number;role:'user'|'assistant';text:string;turn?:number;tools?:boolean;thinking?:boolean;outputLimited?:boolean}
 type RoundEvent = {seq:number;type:string;turn?:number}
 type ProgressEvent = RoundEvent & {callId?:string;name?:string;duration?:number;result?:string}
 type ProgressItem = {kind:'note';seq:number;text:string} |
@@ -39,7 +39,9 @@ export function groupDshRounds<T extends RoundMessage>(messages:readonly T[], tr
     }
   }
   function round(turn:number|undefined) {
-    const id=turn===undefined?'after-'+lastUser:'turn-'+turn
+    // 回合键由回合号和最近一条用户消息共同构成：执行中的引导（steer）会在同一回合内
+    // 切分出新的一组气泡，让引导消息和其后的处理过程独立成一段对话。
+    const id=turn===undefined?'after-'+lastUser:'turn-'+turn+'@'+lastUser
     const existing=rounds.get(id)
     if (existing) return existing
     const next={id,turn,after:lastUser,replies:[] as T[],active:false,position:0}
@@ -63,7 +65,8 @@ export function groupDshRounds<T extends RoundMessage>(messages:readonly T[], tr
   }
   return [...rounds.values()].map(({replies,...group})=>{
     const candidate=replies.filter(message=>message.text.trim()).at(-1)
-    const answer=candidate && !candidate.tools ? candidate : undefined
-    return {...group,replies,answer,progress:replies.filter(message=>message!==answer && message.text.trim())}
+    const outputLimited=replies.some(message=>message.outputLimited)
+    const answer=candidate && (!candidate.tools || outputLimited) ? candidate : undefined
+    return {...group,replies,answer,outputLimited,progress:replies.filter(message=>message!==answer && message.text.trim())}
   })
 }

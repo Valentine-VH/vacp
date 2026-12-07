@@ -1,13 +1,14 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put, Req, Res, BadRequestException, ConflictException, ForbiddenException, NotFoundException, UnauthorizedException } from '@nestjs/common'
-import { randomBytes, randomUUID, scrypt, timingSafeEqual, createHash } from 'node:crypto'
+import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
 type FastifyRequest = { headers: { cookie?: string } }
 type FastifyReply = { header(name: string, value: string): unknown }
 import { pool } from './database.js'
+import { digest as hash } from './crypto.js'
 import { isMobileRequest, mobileActor } from './mobile-access.js'
+import { assertLoginAllowed, recordLoginFailure, recordLoginSuccess } from './login-throttle.js'
 
 const derive = promisify(scrypt)
-const hash = (token: string) => createHash('sha256').update(token).digest('hex')
 const ttl = 60 * 60 * 24
 const roles = ['owner', 'admin', 'maintainer', 'member', 'viewer'] as const
 type Role = typeof roles[number]
@@ -45,16 +46,28 @@ export function browserSessionHash(req: FastifyRequest) {
 
 export type PlatformRole = 'super_admin' | 'admin' | 'user'
 
-export async function actor(req: FastifyRequest): Promise<{id: string, email: string, nickname: string|null, platformRole: PlatformRole}> {
+// actor() 是所有 API 与 SSE 心跳的鉴权入口，短 TTL 缓存避免每个在线客户端
+// 每 5 秒重复一次会话联表查询。logout 时主动失效；会话过期/撤销最迟 TTL 后生效。
+const actorTTL = 8_000
+const actorCache = new Map<string, { expires: number, value: { id: string, email: string, nickname: string | null, platformRole: PlatformRole } }>()
+
+export async function actor(req: FastifyRequest, allowCache=false): Promise<{id: string, email: string, nickname: string|null, platformRole: PlatformRole}> {
   if (isMobileRequest(req)) {
     const {id,email,nickname,platformRole} = await mobileActor(req)
     return {id,email,nickname,platformRole}
   }
   const token = cookie(req)
   if (!token) throw new UnauthorizedException()
-  const { rows } = await pool.query('SELECT u.id,u.email,u.nickname,u.platform_role AS "platformRole" FROM vacp_sessions s JOIN vacp_users u ON u.id=s.user_id WHERE s.token=$1 AND s.expires_at > now()', [hash(token)])
+  const key = hash(token)
+  if (allowCache) {
+    const cached = actorCache.get(key)
+    if (cached && cached.expires > Date.now()) return cached.value
+  }
+  const { rows } = await pool.query('SELECT u.id,u.email,u.nickname,u.platform_role AS "platformRole" FROM vacp_sessions s JOIN vacp_users u ON u.id=s.user_id WHERE s.token=$1 AND s.expires_at > now()', [key])
   if (!rows[0]) throw new UnauthorizedException()
-  return rows[0]
+  const value = { id: rows[0].id, email: rows[0].email, nickname: rows[0].nickname, platformRole: rows[0].platformRole }
+  if (allowCache) actorCache.set(key, { expires: Date.now() + actorTTL, value })
+  return value
 }
 
 function sessionCookie(res: FastifyReply, value: string, age: number) {
@@ -65,9 +78,14 @@ function sessionCookie(res: FastifyReply, value: string, age: number) {
 export async function authenticateCredentials(body: unknown): Promise<{id:string;email:string;nickname:string|null;platformRole:PlatformRole}> {
   const address = email(body)
   const password = field(body, 'password', 1, 128, false)
+  assertLoginAllowed(address)
   const { rows: [user] } = await pool.query('SELECT id,email,nickname,salt,secret,platform_role AS "platformRole" FROM vacp_users WHERE email=$1', [address])
   const secret = await derive(password, user?.salt ?? 'vacp-invalid-user', 64) as Buffer
-  if (!user || !timingSafeEqual(secret, user.secret)) throw new UnauthorizedException('Invalid credentials')
+  if (!user || !timingSafeEqual(secret, user.secret)) {
+    recordLoginFailure(address)
+    throw new UnauthorizedException('Invalid credentials')
+  }
+  recordLoginSuccess(address)
   return { id: user.id, email: user.email, nickname:user.nickname, platformRole: user.platformRole }
 }
 
@@ -132,6 +150,7 @@ export class IdentityController {
   async logout(@Req() req: FastifyRequest, @Res({passthrough:true}) res: FastifyReply) {
     const token = cookie(req)
     if (token) await pool.query('DELETE FROM vacp_sessions WHERE token=$1', [hash(token)])
+    if (token) actorCache.delete(hash(token))
     sessionCookie(res, '', 0)
   }
 

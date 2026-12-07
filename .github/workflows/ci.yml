@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: vacp
+          POSTGRES_PASSWORD: vacp-ci
+          POSTGRES_DB: vacp
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U vacp -d vacp"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Build
+        run: pnpm build
+      - name: Server tests
+        env:
+          VACP_TEST_DATABASE_URL: postgres://vacp:vacp-ci@127.0.0.1:5432/vacp
+        run: node --test "apps/server/test/*.test.mjs"
+      - name: Web tests
+        run: node --test "apps/web/test/*.test.mjs"
+      - name: DSH plugin tests
+        run: node --test "plugins/dsh/test/*.test.mjs"

@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import { Alert, Button, Card, Drawer, Form, Input, Popconfirm, Select, Space, Switch, Table, Tabs, Tag } from 'antd'
 import { McpAccess } from './McpAccess'
+import { type Api } from './mobile/transport'
 
 type Auth = 'none' | 'bearer' | 'header'
 type Server = { id:string;name:string;endpoint:string;auth:Auth;header:string|null;enabled:boolean;hasSecret:boolean }
 type Fields = Pick<Server,'name'|'endpoint'|'auth'|'enabled'> & { header?:string; secret?:string }
-type Api = <T>(path:string,method?:string,body?:object)=>Promise<T>
 const labels: Record<Auth,string> = {none:'无认证',bearer:'Bearer Token',header:'API Key Header'}
 
 export function McpServices({workspaceId,writable,manageAccess,api}:{

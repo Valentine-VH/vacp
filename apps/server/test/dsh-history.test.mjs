@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { setTimeout as delay } from 'node:timers/promises'
+import test from 'node:test'
+import pg from 'pg'
+import { connectDshChannel } from '../../../plugins/dsh/remote-conversations.js'
+
+// The DSH snapshot only carries the newest screen of a conversation; the history
+// endpoint pages older messages through the live connector on demand.
+test('history pagination relays one backwards page per request', {
+  skip: !process.env.VACP_TEST_DATABASE_URL, timeout:20000,
+}, async t=>{
+  const url=new URL(process.env.VACP_TEST_DATABASE_URL)
+  const admin=new pg.Client({connectionString:url.href})
+  await admin.connect()
+  const schema='dsh_history_'+randomUUID().replaceAll('-','')
+  await admin.query('CREATE SCHEMA '+schema)
+  url.searchParams.set('options','-c search_path='+schema)
+  process.env.DATABASE_URL=url.href
+  const {pool,migrateIdentity}=await import('../dist/database.js')
+  const {IdentityController}=await import('../dist/identity.js')
+  const {DshConversationsController,installDshConnector}=await import('../dist/dsh-conversations.js')
+  t.after(async()=>{
+    await pool.end()
+    await admin.query('DROP SCHEMA '+schema+' CASCADE')
+    await admin.end()
+  })
+  await migrateIdentity()
+  const auth=new IdentityController(), chat=new DshConversationsController()
+  const credentials={email:'owner@example.test',password:'fixture-password'}
+  const user=await auth.register(credentials)
+  let cookie
+  await auth.login(credentials,{header:(_,v)=>{cookie=v.split(';')[0]}})
+  const req={headers:{cookie}}
+  const {id:space}=await auth.create(req,{name:'History'})
+  const token='vacp_account_'+randomBytes(32).toString('base64url'), device=randomUUID()
+  await pool.query(`INSERT INTO vacp_plugin_accounts(id,user_id,plugin,device,plugin_version,token_hash)
+    VALUES($1,$2,'dsh','test','0.0.1',$3)`,[device,user.id,createHash('sha256').update(token).digest('hex')])
+  const record=(seq,text)=>({event:{type:'assistant/message',seq,data:{content:[{type:'text',text}]}}})
+  // A short five-message log; pages are cut at the exclusive beforeSeq bound.
+  const log=[1,2,3,4,5].map(seq=>record(seq,'消息 '+seq))
+  const paged=async request=>{
+    const before=request.beforeSeq
+    const end=before===undefined ? log.length : log.findIndex(item=>item.event.seq>=before)
+    const records=log.slice(0,end===-1?log.length:end).slice(-2)
+    return {records,hasMore:records.length>0 && records[0].event.seq>1,cursor:records.at(-1)?.event.seq??0}
+  }
+  const controller={
+    page:paged,
+    async *follow(_request,signal) {
+      yield {type:'snapshot',records:log.slice(-2)}
+      if (!signal.aborted) await once(signal,'abort')
+    },
+  }
+  const legacyController={...controller,page:undefined}
+  const legacyToken='vacp_account_'+randomBytes(32).toString('base64url'), legacyDevice=randomUUID()
+  await pool.query(`INSERT INTO vacp_plugin_accounts(id,user_id,plugin,device,plugin_version,token_hash)
+    VALUES($1,$2,'dsh','legacy','0.0.1',$3)`,[legacyDevice,user.id,createHash('sha256').update(legacyToken).digest('hex')])
+  const server=createServer().listen(0,'127.0.0.1')
+  await once(server,'listening')
+  const origin='http://127.0.0.1:'+server.address().port
+  const stop=installDshConnector(server)
+  const sessions=()=>new Map([['one',{id:'one',title:'One',groups:['shared']}]])
+  const groups=()=>[{id:'shared',name:'Shared',workspaceShared:true,membersCanChangePermissions:true}]
+  const link=connectDshChannel(controller,{},{address:origin,token},space,sessions,()=>true,
+    undefined,undefined,()=>false,undefined,groups,undefined,undefined,async()=>true,new Map())
+  const legacy=connectDshChannel(legacyController,{},{address:origin,token:legacyToken},space,sessions,()=>true,
+    undefined,undefined,()=>false,undefined,groups,undefined,undefined,async()=>true,new Map())
+  try {
+    for(let i=0;i<100 && (await chat.discover(req,space)).length<2;i++) await delay(20)
+    assert.equal((await chat.discover(req,space)).length,2)
+    // First pull-up pages from the log end without a cursor.
+    const latest=await chat.history(req,space,device,'one')
+    assert.deepEqual(latest.messages.map(item=>[item.seq,item.text]),[[4,'消息 4'],[5,'消息 5']])
+    assert.equal(latest.hasMore,true)
+    assert.equal(latest.before,4)
+    // The returned cursor pages further back and reports the exhausted tail.
+    const older=await chat.history(req,space,device,'one',String(latest.before))
+    assert.deepEqual(older.messages.map(item=>[item.seq,item.text]),[[2,'消息 2'],[3,'消息 3']])
+    assert.equal(older.hasMore,true)
+    assert.equal(older.before,2)
+    const oldest=await chat.history(req,space,device,'one',String(older.before))
+    assert.deepEqual(oldest.messages.map(item=>[item.seq,item.text]),[[1,'消息 1']])
+    assert.equal(oldest.hasMore,false)
+    // Hosts that predate the capability keep a clear upgrade hint instead of empty pages.
+    await assert.rejects(chat.history(req,space,legacyDevice,'one'),{status:409})
+    // A malformed cursor is rejected before reaching the device.
+    await assert.rejects(chat.history(req,space,device,'one','not-a-seq'),{status:400})
+  } finally {link.close();legacy.close();stop();server.closeAllConnections();server.close()}
+})

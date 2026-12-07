@@ -7,8 +7,10 @@ window.__ModuleLoader__.load({
     const panelId = 'vacp-account'
 
     async function request(method, body, signal, url = path) {
+      const timeoutSignal = AbortSignal.timeout(15000)
+      const effectiveSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
       const options = {
-        method, signal,
+        method, signal: effectiveSignal,
         headers: { 'Content-Type': 'application/json', 'X-VACP-Account-Action': '1' },
         body: body && JSON.stringify(body),
       }
@@ -23,7 +25,7 @@ window.__ModuleLoader__.load({
           await new Promise(resolve => setTimeout(resolve, 180))
         }
       }
-      if (!response) throw new Error('无法连接 DSH 插件，请重试。')
+      if (!response) throw new Error(timeoutSignal.aborted ? '请求超时，请重试。' : '无法连接 DSH 插件，请重试。')
       const data = await response.json().catch(() => null)
       if (!response.ok || !data) throw new Error(data?.message ?? '无法访问 VACP 插件。')
       return data

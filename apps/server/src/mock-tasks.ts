@@ -1,11 +1,11 @@
 import { Body, Controller, Get, Param, Post, Req, UnauthorizedException, ForbiddenException, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common'
-import { randomBytes, randomUUID, createHash } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { actor, field, uuid } from './identity.js'
+import { digest } from './crypto.js'
 import { pool } from './database.js'
 import type { PoolClient } from 'pg'
 
 type Request = { headers: { cookie?: string; authorization?: string } }
-const digest = (token: string) => createHash('sha256').update(token).digest('hex')
 
 async function workspace(req: Request, id: string, write = false) {
   const user = await actor(req)

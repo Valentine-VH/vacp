@@ -3,6 +3,10 @@ import pg from 'pg'
 export const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
   connectionTimeoutMillis: 2000,
+  max: Number(process.env.VACP_DB_POOL_MAX ?? 20),
+  idleTimeoutMillis: 30_000,
+  statement_timeout: 15_000,
+  query_timeout: 30_000,
 })
 
 export async function inTransaction<T>(action:(db:pg.PoolClient)=>Promise<T>) {
@@ -13,7 +17,14 @@ export async function inTransaction<T>(action:(db:pg.PoolClient)=>Promise<T>) {
     await db.query('COMMIT')
     return result
   } catch (error) {
-    await db.query('ROLLBACK')
+    // ROLLBACK 失败（如连接已断）时保留原始错误，避免掩盖真实异常。
+    try {
+      await db.query('ROLLBACK')
+    } catch (rollbackError) {
+      if (rollbackError instanceof Error && error instanceof Error) {
+        error.message = `${error.message} (rollback failed: ${rollbackError.message})`
+      }
+    }
     throw error
   } finally { db.release() }
 }
@@ -48,6 +59,7 @@ export async function migrateIdentity() {
       token text PRIMARY KEY, user_id uuid NOT NULL REFERENCES vacp_users(id) ON DELETE CASCADE,
       expires_at timestamptz NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS vacp_sessions_expiry ON vacp_sessions(expires_at);
     CREATE TABLE IF NOT EXISTS vacp_client_login_codes (
       code_hash text PRIMARY KEY, client text NOT NULL CHECK (client IN ('android','dsh')),
       challenge text NOT NULL, browser_session text NOT NULL REFERENCES vacp_sessions(token) ON DELETE CASCADE,
@@ -62,6 +74,7 @@ export async function migrateIdentity() {
     ALTER TABLE vacp_mobile_sessions ADD COLUMN IF NOT EXISTS connected_at timestamptz;
     CREATE INDEX IF NOT EXISTS vacp_mobile_online ON vacp_mobile_sessions(connected_at) WHERE connected_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS vacp_mobile_user ON vacp_mobile_sessions(user_id);
+    CREATE INDEX IF NOT EXISTS vacp_mobile_sessions_expiry ON vacp_mobile_sessions(expires_at);
     CREATE OR REPLACE FUNCTION vacp_clear_mobile_on_password_change() RETURNS trigger LANGUAGE plpgsql AS $fn$
     BEGIN
       DELETE FROM vacp_mobile_sessions WHERE user_id=NEW.id;
@@ -196,13 +209,21 @@ export async function migrateIdentity() {
       report jsonb, error text, created_at timestamptz NOT NULL DEFAULT now(), finished_at timestamptz
     );
     ALTER TABLE vacp_skill_scan_jobs ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 0;
+    -- 一次性数据回填：以迁移标记保证只在首次启动执行，避免每次启动全表扫描。
+    WITH skill_review_reset_v1 AS (
+      INSERT INTO vacp_identity_migrations VALUES ('skill-review-reset-v1') ON CONFLICT DO NOTHING RETURNING name
+    )
     UPDATE vacp_skill_releases r SET review_status='pending'
-      WHERE r.review_status='approved' AND NOT EXISTS (
+      WHERE EXISTS (SELECT 1 FROM skill_review_reset_v1)
+        AND r.review_status='approved' AND NOT EXISTS (
         SELECT 1 FROM vacp_skill_scan_jobs j WHERE j.release_id=r.id
       );
+    WITH skill_scan_backfill_v1 AS (
+      INSERT INTO vacp_identity_migrations VALUES ('skill-scan-backfill-v1') ON CONFLICT DO NOTHING RETURNING name
+    )
     INSERT INTO vacp_skill_scan_jobs(release_id,digest)
       SELECT id,encode(sha256(convert_to(content,'UTF8')),'hex') FROM vacp_skill_releases
-      WHERE review_status='pending' ON CONFLICT(release_id) DO NOTHING;
+      WHERE EXISTS (SELECT 1 FROM skill_scan_backfill_v1) AND review_status='pending' ON CONFLICT(release_id) DO NOTHING;
     CREATE TABLE IF NOT EXISTS vacp_mcp_servers (
       id uuid PRIMARY KEY, workspace_id uuid NOT NULL REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
       name text NOT NULL, endpoint text NOT NULL, auth text NOT NULL CHECK(auth IN ('none','bearer','header')),
@@ -251,8 +272,12 @@ export async function migrateIdentity() {
       PRIMARY KEY(room_id,user_id),
       FOREIGN KEY (room_id,user_id) REFERENCES vacp_chat_people(room_id,user_id) ON DELETE CASCADE
     );
+    WITH chat_room_creators_v1 AS (
+      INSERT INTO vacp_identity_migrations VALUES ('chat-room-creators-v1') ON CONFLICT DO NOTHING RETURNING name
+    )
     UPDATE vacp_chat_rooms r SET created_by=p.user_id
-      FROM vacp_chat_people p WHERE p.room_id=r.id AND r.kind='direct' AND r.created_by IS NULL
+      FROM vacp_chat_people p WHERE EXISTS (SELECT 1 FROM chat_room_creators_v1)
+        AND p.room_id=r.id AND r.kind='direct' AND r.created_by IS NULL
         AND r.direct_key LIKE 'agent:%' AND split_part(r.direct_key,':',2)=p.user_id::text;
     CREATE TABLE IF NOT EXISTS vacp_chat_agents (
       room_id uuid REFERENCES vacp_chat_rooms(id) ON DELETE CASCADE,
@@ -298,6 +323,7 @@ export async function migrateIdentity() {
       task_id uuid UNIQUE REFERENCES vacp_mock_tasks(id) ON DELETE SET NULL, created_at timestamptz NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS vacp_chat_messages_recent ON vacp_chat_messages(room_id,created_at DESC,id DESC);
+    CREATE INDEX IF NOT EXISTS vacp_chat_messages_sequence ON vacp_chat_messages(room_id,sequence);
     CREATE TABLE IF NOT EXISTS vacp_team_files (
       id uuid PRIMARY KEY,
       message_id uuid NOT NULL REFERENCES vacp_chat_messages(id) ON DELETE CASCADE,
@@ -313,9 +339,13 @@ export async function migrateIdentity() {
       expires_at timestamptz NOT NULL, payload bytea NOT NULL
     );
     ALTER TABLE vacp_team_file_cache ADD COLUMN IF NOT EXISTS workspace_id uuid REFERENCES vacp_workspaces(id) ON DELETE CASCADE;
+    WITH team_file_cache_workspace_v1 AS (
+      INSERT INTO vacp_identity_migrations VALUES ('team-file-cache-workspace-v1') ON CONFLICT DO NOTHING RETURNING name
+    )
     UPDATE vacp_team_file_cache c SET workspace_id=r.workspace_id
       FROM vacp_team_files f JOIN vacp_chat_messages m ON m.id=f.message_id JOIN vacp_chat_rooms r ON r.id=m.room_id
-      WHERE c.file_id=f.id AND c.workspace_id IS NULL;
+      WHERE EXISTS (SELECT 1 FROM team_file_cache_workspace_v1)
+        AND c.file_id=f.id AND c.workspace_id IS NULL;
     ALTER TABLE vacp_team_file_cache ALTER COLUMN workspace_id SET NOT NULL;
     CREATE INDEX IF NOT EXISTS vacp_team_file_cache_workspace ON vacp_team_file_cache(workspace_id,expires_at);
     CREATE TABLE IF NOT EXISTS vacp_workspace_cache_policy(
@@ -346,6 +376,7 @@ export async function migrateIdentity() {
       ADD COLUMN IF NOT EXISTS team_process jsonb;
     ALTER TABLE vacp_mock_nodes ADD COLUMN IF NOT EXISTS dsh_team_files boolean NOT NULL DEFAULT false;
     CREATE INDEX IF NOT EXISTS vacp_team_tasks_room ON vacp_mock_tasks ((team_context->>'roomId')) WHERE team_context IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS vacp_team_dispatch_queue ON vacp_mock_tasks(node_id,dispatch_until) WHERE status='queued';
     CREATE UNIQUE INDEX IF NOT EXISTS vacp_team_delegation_key ON vacp_mock_tasks(parent_task_id,delegation_key)
       WHERE parent_task_id IS NOT NULL;
     CREATE TABLE IF NOT EXISTS vacp_gateway_routes (
@@ -406,10 +437,14 @@ export async function migrateIdentity() {
     );
     ALTER TABLE vacp_plugin_accounts ADD COLUMN IF NOT EXISTS created_at timestamptz;
     ALTER TABLE vacp_plugin_accounts ADD COLUMN IF NOT EXISTS last_seen timestamptz;
+    WITH plugin_account_timestamps_v1 AS (
+      INSERT INTO vacp_identity_migrations VALUES ('plugin-account-timestamps-v1') ON CONFLICT DO NOTHING RETURNING name
+    )
     UPDATE vacp_plugin_accounts
       SET created_at=COALESCE(created_at,expires_at-interval '30 days'),
           last_seen=COALESCE(last_seen,created_at,expires_at-interval '30 days')
-      WHERE created_at IS NULL OR last_seen IS NULL;
+      WHERE EXISTS (SELECT 1 FROM plugin_account_timestamps_v1)
+        AND (created_at IS NULL OR last_seen IS NULL);
     ALTER TABLE vacp_plugin_accounts ALTER COLUMN created_at SET DEFAULT now(), ALTER COLUMN created_at SET NOT NULL,
       ALTER COLUMN last_seen SET DEFAULT now(), ALTER COLUMN last_seen SET NOT NULL;
     CREATE INDEX IF NOT EXISTS vacp_plugin_accounts_user ON vacp_plugin_accounts(user_id);
@@ -464,9 +499,13 @@ export async function migrateIdentity() {
       PRIMARY KEY(account_id,workspace_id)
     );
     ALTER TABLE vacp_mock_nodes ADD COLUMN IF NOT EXISTS dsh_team_shared boolean NOT NULL DEFAULT false;
+    WITH agent_workspace_devices_v1 AS (
+      INSERT INTO vacp_identity_migrations VALUES ('agent-workspace-devices-v1') ON CONFLICT DO NOTHING RETURNING name
+    )
     INSERT INTO vacp_agent_workspace_devices(workspace_id,account_id,instance_id)
       SELECT workspace_id,dsh_account_id,dsh_instance_id FROM vacp_mock_nodes
-      WHERE dsh_account_id IS NOT NULL AND dsh_instance_id IS NOT NULL ON CONFLICT DO NOTHING;
+      WHERE EXISTS (SELECT 1 FROM agent_workspace_devices_v1)
+        AND dsh_account_id IS NOT NULL AND dsh_instance_id IS NOT NULL ON CONFLICT DO NOTHING;
     CREATE OR REPLACE VIEW vacp_available_team_nodes AS
       SELECT n.id,n.workspace_id,n.name,n.last_seen,n.dsh_account_id,n.dsh_instance_id,n.dsh_team_files,
         n.dsh_team_members,n.dsh_team_shared,a.user_id AS owner_id,u.email AS owner_email,i.host_name,i.service_alias
@@ -477,12 +516,15 @@ export async function migrateIdentity() {
         AND NOT EXISTS(SELECT 1 FROM vacp_agent_workspace_devices d WHERE d.workspace_id=n.workspace_id AND d.account_id=a.id AND d.instance_id=n.dsh_instance_id AND d.closed_at IS NOT NULL)
         AND EXISTS(SELECT 1 FROM vacp_members m WHERE m.user_id=a.user_id AND m.workspace_id=n.workspace_id AND m.role<>'viewer')
         AND NOT EXISTS(SELECT 1 FROM vacp_plugin_workspace_revocations v WHERE v.account_id=a.id AND v.workspace_id=n.workspace_id));
+    WITH plugin_revocations_v1 AS (
+      INSERT INTO vacp_identity_migrations VALUES ('plugin-revocations-v1') ON CONFLICT DO NOTHING RETURNING name
+    )
     INSERT INTO vacp_plugin_workspace_revocations(account_id,workspace_id)
       SELECT account_id,workspace_id FROM (
         SELECT DISTINCT ON (account_id,workspace_id) account_id,workspace_id,revoked_at
         FROM vacp_plugin_sessions WHERE account_id IS NOT NULL
         ORDER BY account_id,workspace_id,created_at DESC,id DESC
-      ) latest WHERE revoked_at IS NOT NULL ON CONFLICT DO NOTHING;
+      ) latest WHERE EXISTS (SELECT 1 FROM plugin_revocations_v1) AND revoked_at IS NOT NULL ON CONFLICT DO NOTHING;
     CREATE OR REPLACE FUNCTION vacp_revoke_plugin_password_sessions() RETURNS trigger LANGUAGE plpgsql AS $fn$
     BEGIN
       DELETE FROM vacp_plugin_accounts WHERE user_id=NEW.id;
@@ -536,6 +578,8 @@ export async function migrateIdentity() {
       FOREIGN KEY(workspace_id,repo_id,host)
         REFERENCES vacp_plugin_github_sources(workspace_id,repo_id,host) ON DELETE CASCADE
     );
+    -- 安装包正文已外置到文件系统（plugin-release-assets/），content 仅保留给存量 bytea 懒迁移。
+    ALTER TABLE vacp_plugin_github_releases ALTER COLUMN content DROP NOT NULL;
     CREATE TABLE IF NOT EXISTS vacp_remote_prompts (
       workspace_id uuid NOT NULL REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
       user_id uuid NOT NULL REFERENCES vacp_users(id) ON DELETE CASCADE,

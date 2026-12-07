@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VACP · 白纸 App 页面骨架</title>
+<style>
+:root{color-scheme:light;--ink:#17243a;--muted:#54657d;--line:#dce4ef;--blue:#2646c4;--tint:#edf2ff;--paper:#fff;--background:#f2f5fb;--green:#19704e;--amber:#885107;font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--background);color:var(--ink)}button,input,textarea,select{font:inherit;color:inherit}button,a,input,select,textarea,summary{outline-offset:3px}button,a{touch-action:manipulation}a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
+h1,h2,h3,p{margin:0}h2{font-size:23px}h3{font-size:14px}small,.muted{color:var(--muted)}small{font-size:12px}.online{color:var(--green)}
+.layout{display:grid;grid-template-columns:minmax(0,400px) minmax(0,480px);gap:clamp(24px,5vw,64px);width:min(calc(100% - 32px),944px);margin:32px auto;align-items:start}
+.phone{position:sticky;top:16px;min-width:0;height:min(760px,calc(100dvh - 32px));min-height:460px;display:flex;flex-direction:column;background:var(--paper);border:1px solid var(--line);border-radius:24px;overflow:hidden;box-shadow:0 16px 36px #192b4b10}
+.top,.bottom{padding:11px 16px;display:flex;align-items:center;gap:10px}.top{border-bottom:1px solid var(--line);display:block}.heading{display:flex;align-items:flex-start;gap:8px}.heading .back{margin-inline-start:-8px}.title{min-width:0;flex:1}.title h2{font-size:18px;line-height:1.35;overflow-wrap:anywhere}.root .title h2{font-size:23px}.context{display:inline-block;color:var(--muted);font-size:12px;margin-top:3px}.context .action{padding:2px 7px;min-height:25px;text-align:left}.top-links{display:flex;flex-wrap:wrap;gap:6px;padding-top:8px}.top-links .action{font-size:12px;min-height:32px}.bottom{justify-content:space-around;border-top:1px solid var(--line)}.bottom a{flex:1;text-align:center;color:var(--muted);padding:7px 4px;border-radius:9px;font-weight:600}.bottom a[aria-current]{background:var(--tint);color:var(--blue)}
+.screen{overflow:auto;overscroll-behavior:contain;flex:1;min-height:0;padding:18px 16px}.screen>*+*{margin-top:13px}.bar,.row,.controls,.notice{display:flex;align-items:center;justify-content:space-between;gap:8px}.wrap{flex-wrap:wrap}.bar>h3{flex:1}
+.action,button{display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:5px 10px;border:1px solid var(--line);border-radius:9px;color:var(--blue);background:var(--paper);cursor:pointer;white-space:normal;text-align:center}.primary{background:var(--blue);color:white;border-color:var(--blue)}.danger{color:#a12b36}.action svg{width:18px}.back{border:0;padding:4px;font-size:21px;min-width:36px}.action[aria-current]{background:var(--tint);border-color:#bdc9f6}.wide{width:100%}
+.list{border:1px solid var(--line);border-radius:13px;overflow:hidden}.row{min-height:54px;padding:9px 11px;color:var(--ink)}.row+.row{border-top:1px solid var(--line)}.row strong,.row small{display:block}.row span:first-child{min-width:0;overflow-wrap:anywhere}.row:has(a){gap:10px}.row[aria-current]{background:var(--tint)}a.row:hover{background:var(--tint);text-decoration:none}.chevron{flex:none;color:var(--muted);font-size:18px}
+label.field{display:grid;gap:5px;color:var(--muted);font-size:13px}input:not([type=checkbox]),select,textarea{min-width:0;width:100%;border:1px solid var(--line);background:var(--paper);border-radius:9px;padding:8px 10px}.two{display:grid;grid-template-columns:1fr 1fr;gap:9px;align-items:end}.toggle{accent-color:var(--blue);width:19px;height:19px}.pill{padding:2px 6px;background:var(--tint);border-radius:6px;font-size:12px;color:var(--blue)}
+.user{margin-left:auto;width:fit-content;max-width:90%;border-radius:14px 14px 4px 14px;background:var(--tint);padding:8px 12px}.reply{padding:6px 0 0}.reply h3,.reply p{margin-bottom:9px}.notice{flex-wrap:wrap;padding:8px 10px;color:var(--amber);background:#fff8eb;border-radius:9px}.notice b,.notice small{display:block}details{border:1px solid var(--line);border-radius:9px;padding:8px 10px;color:var(--muted);font-size:13px}summary{cursor:pointer}details p{margin-top:8px}.composer{padding:10px 16px 14px;border-top:1px solid var(--line)}.composer textarea{display:block;resize:vertical;min-height:41px;margin:5px 0 8px}.controls{flex-wrap:wrap;font-size:12px}.hint{font-size:12px;color:var(--muted)}.decision{border:1px solid #c9d6f9;border-radius:11px;padding:11px;background:#f7f9ff}.decision>*+*{margin-top:6px}
+.notes h1{font-size:29px;line-height:1.16;margin-bottom:10px}.notes>p{color:var(--muted);margin-bottom:16px}.guide{border-top:1px solid var(--line);padding:12px 0}.guide h2{font-size:15px;margin-bottom:8px}.guide .wrap{display:flex;gap:6px}.guide .action{min-height:31px;font-size:13px}.explain{border-left:3px solid #a2b6f7;padding:8px 12px;margin:7px 0 18px;background:#eaf0ff}.explain h2{font-size:15px;margin-bottom:4px}.explain p{font-size:13px;color:var(--muted)}.path{display:block;margin-top:5px}
+.directory{display:grid;gap:8px}.directory+.directory{margin-top:19px}.directory h3{font-size:15px}.directory-actions,.subnav{display:flex;justify-content:flex-start;align-items:center;flex-wrap:wrap;gap:7px}.subnav .action[aria-current]{font-weight:650}.directory-secondary{padding:0 8px}.directory-secondary .row{padding-inline:2px;min-height:40px}.scope select{font-size:14px}.row .status{font-size:12px;flex:none}.list>button{text-align:left}.notice{justify-content:flex-start}.notice>span{width:100%}.screen>.wide{display:flex;width:fit-content}
+.guide{background:transparent;border:0;border-top:1px solid var(--line);border-radius:0;margin:0;padding:9px 0}.guide summary{font-size:15px;font-weight:650;color:var(--ink)}.guide ol{margin:6px 0 0 6px;padding:0 0 0 12px;list-style:none;border-inline-start:1px solid var(--line)}.guide a{display:block;border-radius:6px;padding:5px 8px;color:var(--muted)}.guide a[aria-current]{background:var(--tint);color:var(--blue);font-weight:650}
+.chat-create:empty{display:none}
+@media(max-width:720px){.layout{grid-template-columns:1fr;max-width:435px;gap:24px;margin:12px auto 26px}.phone{position:static;height:clamp(460px,calc(100dvh - 24px),730px)}}
+</style>
+</head>
+<body>
+<main class="layout">
+  <section class="phone" id="preview" aria-label="App 交互示意"></section>
+  <aside class="notes">
+    <h1>白纸 App 页面骨架</h1>
+    <p>从左上读页名和范围，再看当前操作，沿左侧扫列表。点手机里的入口或展开页面目录体验。</p>
+    <section class="explain" aria-live="polite" id="explain"></section>
+    <nav id="catalog" aria-label="页面索引"></nav>
+  </aside>
+</main>
+<script>
+const link = (route, text, style = '') => `<a class="action ${style}" href="#${route}">${text}</a>`
+const row = (title, sub = '', target = '', status = '', data = {}) => {
+  const text = `<span><strong>${title}</strong>${sub ? `<small>${sub}</small>` : ''}</span>`
+  const trailing = status ? `<span class="status ${status==='在线'?'online':'muted'}">${status}</span>` : '<span class="chevron" aria-hidden="true">›</span>'
+  const attributes = Object.entries(data).map(([key,value])=>`data-${key}="${value}"`).join(' ')
+  return target ? `<a class="row" href="#${target}" ${attributes}>${text}${trailing}</a>` : `<div class="row">${text}</div>`
+}
+const list = (...items) => `<div class="list">${items.join('')}</div>`
+const filteredList = (...items) => `<div class="list results">${items.join('')}<p class="row no-results" hidden>当前范围没有可显示的条目。</p></div>`
+const directory = (title, entries, primary='', secondary='') =>
+  `<section class="directory"><h3>${title}</h3>${primary ? `<div class="directory-actions">${primary}</div>` : ''}${entries}
+  ${secondary ? `<div class="directory-secondary">${secondary}</div>` : ''}</section>`
+const subnav = (label,current,entries) => `<nav class="subnav" aria-label="${label}">${entries.map(([id,text])=>
+  `<a class="action" href="#${id}" ${current===id?'aria-current="page"':''}>${text}</a>`).join('')}</nav>`
+const chatTabs = current => subnav('Chat 类型',current,[['chat','DSH 会话'],['direct','成员私聊']])
+const loginTabs = current => subnav('登录方式',current,[['login','账号密码'],['auth-code','授权码']])
+const field = (name, control) => `<label class="field">${name}${control}</label>`
+const input = (name, value = '', type = 'text', autocomplete = 'off') =>
+  field(name, `<input type="${type}" value="${value}" autocomplete="${autocomplete}">`)
+const pick = (name, ...options) => field(name, `<select name="${name}">${options.map(text => `<option>${text}</option>`).join('')}</select>`)
+const toggle = (name, checked = false) => `<label class="row"><span><strong>${name}</strong></span><input class="toggle" type="checkbox" ${checked ? 'checked' : ''}></label>`
+const scope = area => `<div class="two scope">${pick('查看范围','我的','空间')}${area==='Team' ? '' : pick('标签','全部标签','办公','开发')}</div>`
+const chatAgents = [
+  {id:'xing',name:'办公机 · Xing',owner:'我',instance:'fa14c163',tag:'办公',own:true,online:true,groups:[
+    {name:'vacp',sessions:[{title:'模型是否支持图片输入',time:'今天 00:50'},{title:'测试附件预览',time:'昨天 21:08'}],
+      archived:[{title:'早期联调记录',time:'已归档'}]},
+    {name:'未分组',sessions:[{title:'重连测试',time:'昨天 14:32'}]},
+  ]},
+  {id:'laptop',name:'开发机 · Laptop',owner:'林晓',instance:'3d8e5a0a',tag:'开发',own:false,online:false,groups:[
+    {name:'vacp',sessions:[{title:'模型是否支持图片输入',time:'昨天 16:10'}]},
+    {name:'开发联调',sessions:[{title:'重连测试',time:'昨天 11:05'}]},
+  ]},
+]
+function chatRoute(page,agent,group,session,from){
+  const params=new URLSearchParams({agent:agent.id})
+  if (group) params.set('group',group.name)
+  if (session) params.set('session',session.title)
+  if (from) params.set('from',from)
+  return page+'?'+params
+}
+function sessionRow(agent,group,session,from){
+  return row(session.title,'',chatRoute(agent.online?'chat-thread':'chat-offline',agent,group,session,from),session.time)
+}
+function chatDirectory(agents){
+  return list(...agents.map(agent=>row(agent.name,[agent.owner,agent.instance,'DSH Desktop',agent.tag].join(' · '),
+    chatRoute('chat-sessions',agent),agent.online?'在线':'离线')))
+}
+const roomSettings = name => input('房间名称',name) + pick('回复模式','点名回复','Leader 自动回复') +
+  pick('Leader','办公机 · Xing','开发机 · Laptop') + link('team-thread','保存设置','primary wide') +
+  directory('会话管理',list(row('归档会话','从列表移除，可回看历史','team-archive-confirm'),
+    row('<span class="danger">解散房间</span>','成员无法继续发消息','team-confirm')))
+const composer = (area, meta = '') => `<footer class="composer">${meta}<textarea rows="1" aria-label="消息" placeholder="输入消息…"></textarea>
+  <div class="controls">${area==='Team' ? link('team-members','@ 成员') : ''}${area!=='私聊' ? '<button type="button" data-feedback="预览中的附件入口">附件</button>' : ''}
+  ${area==='Chat' ? link('chat-options','权限 · 模型 · 推理') : ''}
+  <button class="primary" type="button" data-feedback="预览中的消息发送">发送</button></div><div class="hint" role="status"></div></footer>`
+const partial = `<section class="reply"><h3>DSH</h3><p>网络变化或从后台返回时，先检查现有连接。连接失效时再重连，并保留当前会话和输入草稿。</p>
+<div class="notice"><span><b>已达到输出 token 上限</b><small>已保留本轮输出</small></span><button type="button" data-feedback="已向原 DSH 会话发送「继续」（示意）">继续生成</button></div></section>
+<details><summary>执行过程 · 工具 3 次 · 整理失败 3 次</summary><p>按发生顺序显示工具、上下文整理状态和耗时。</p></details>`
+const pages = {
+  connect:['服务连接','','已有服务直接进入登录。新设备可以导入配对配置，或手动填写服务地址和指纹。',
+    directory('已保存的服务',list(row('生产环境','stars.valhalla.space','login','已配对'),row('本地开发','开发环境','service-edit','已配对')))+
+    directory('连接其他服务',list(row('手动添加服务','','service-edit'),row('检查更新','','updates')),link('pair','导入配对配置','primary'))],
+  pair:['导入配对配置','connect','粘贴配对配置后确认服务地址和 SHA-256 指纹。',
+    field('配对配置','<textarea rows="5" placeholder="粘贴配对配置"></textarea>')+link('service-edit','核对配置','primary wide')],
+  'service-edit':['服务配置','connect','地址、别名和指纹属于单个连接。切换服务后进入该服务自己的登录和工作区。',
+    input('显示名称','生产环境')+input('服务地址','http://stars.valhalla.space:5777','url')+input('证书 SHA-256')+
+    link('connect','保存服务','primary wide')],
+  login:['账号密码','connect','登录表单才允许凭据自动填充。登录失败时保留服务信息和切换入口。',
+    loginTabs('login')+input('邮箱','','email','username')+input('密码','','password','current-password')+link('chat','登录','primary wide'),
+    '', '生产环境'],
+  'auth-code':['授权码登录','connect','在可信网页完成授权，再将签发的授权码带回 App。',
+    loginTabs('auth-code')+'<button data-feedback="授权页将在系统浏览器打开（示意）">打开授权页 ↗</button>'+input('授权码')+link('chat','验证并登录','primary wide'),
+    '', '生产环境'],
+  workspace:['切换工作空间','chat','切换范围会更新 Chat、Team 和 Agent，各空间保留此前的选择。',
+    list('<button class="row wide" data-space="通用工作空间">通用工作空间</button>',
+      '<button class="row wide" data-space="开发空间">开发空间</button>')+link('workspace-new','新建工作空间')],
+  'workspace-new':['新建工作空间','workspace','具备创建权限时，从工作空间选择页进入。',
+    input('工作空间名称')+link('workspace','创建','primary wide')],
+  chat:['Chat','','首页只列 Agent。点击设备直接进入它的会话列表。',
+    chatTabs('chat')+scope('Agent')+
+    directory('Agent 列表','<div class="chat-agents"></div>')],
+  'chat-sessions':['会话列表','chat','直接浏览该 Agent 的会话。工作区是列表分组，输入标题关键词可在设备内查找。',
+    '<div class="chat-create"></div>'+field('会话标题','<input type="search" name="session-search" placeholder="搜索此 Agent 的会话">')+
+    '<div class="chat-session-list"></div><div class="chat-history"></div>'],
+  'chat-new':['新建 Chat 会话','chat-sessions','从当前 Agent 和 DSH 工作区创建。共享只读或设备离线时禁用创建。',
+    '<div class="create-workspace"></div>'+link('chat-thread','开始会话','primary wide')],
+  'chat-thread':['模型是否支持图片输入','chat-sessions','聊天正文置顶，过程按轮折叠。达到上限时，继续请求发送到同一个 DSH 会话。',
+    '<p class="user">优化 App 的重连体验</p>'+partial,
+    composer('Chat','<small>10 轮 · 上下文 97%</small>'), '● 已连接 · vacp', [['chat-trace','轨迹'],['chat-actions','会话管理']]],
+  'chat-approval':['模型是否支持图片输入','chat-thread','审批和多页提问按 DSH 原请求渲染。处理后原轮次继续，卡片随请求状态更新。',
+    '<p class="user">检查工作区的配置</p><div class="decision"><h3>等待权限审批</h3><p>DSH 请求在当前工作区修改配置。</p><div class="bar wrap"><button data-feedback="已拒绝（示意）">拒绝</button><button class="primary" data-feedback="本次已允许（示意）">允许本次</button></div></div>'+
+    '<div class="decision"><h3>DSH 提问 · 第 1 / 2 题</h3>'+pick('选择配置环境','开发','生产')+input('其他说明')+'<button data-feedback="进入下一题（示意）">下一题</button></div>',
+    composer('Chat')],
+  'chat-offline':['设备离线','chat-sessions','保留最近一次同步的正文与草稿。连接恢复前暂停新消息和继续生成。',
+    '<div class="notice offline-label">Agent 当前离线</div><p class="user">优化 App 的重连体验</p><p>已有消息仍可阅读。</p>'],
+  'chat-options':['会话设置','chat-thread','模型与推理等级联动。权限变更保留原会话的确认流程。',
+    pick('权限','工作区内修改','仅可查看','完全权限')+pick('模型','glm-5.3','qwen3.8-flash-next')+
+    pick('推理等级','默认','Medium','High')+toggle('DSH 智能体团队协作')+link('chat-thread','完成','primary wide')],
+  'chat-trace':['执行轨迹','chat-thread','默认按时间呈现；泳道宽度随耗时变化。打开详情查看轮次和耗时。',
+    pick('查看方式','按耗时','按事件')+pick('泳道','全部泳道','模型','工具','上下文')+
+    list(...[['模型','8.2 s',82],['工具','1.6 s',16],['上下文','3.4 s',34]].map(([name,time,width])=>
+      `<div class="row"><span><strong>${name}</strong><progress value="${width}" max="100" aria-label="${name}耗时"></progress></span><small>${time}</small></div>`))],
+  'chat-actions':['会话操作','chat-thread','列表左划可直达重命名和归档。归档需要确认，可从历史打开。',
+    input('会话名称','模型是否支持图片输入')+link('chat-thread','保存名称','primary wide')+
+    directory('会话管理',list(row('归档会话','从列表移除，可回看历史','chat-confirm')))],
+  'chat-confirm':['归档会话','chat-actions','归档移出近期列表，历史仍可查看。',
+    '<p>归档「模型是否支持图片输入」？</p>'+link('chat-archive','确认归档','danger wide')+link('chat-actions','取消','wide')],
+  'chat-archive':['已归档 Chat','chat-sessions','在当前 Agent 下查看归档会话。',
+    '<div class="chat-archived-list"></div>'],
+  direct:['成员私聊','','从 Chat 发起工作空间成员私聊。会话内单条删除只影响本机。',
+    chatTabs('direct')+directory('近期私聊',list(row('林晓','收到，我来确认','direct-thread','09:32')),link('direct-new','＋ 发起私聊','primary'))],
+  'direct-new':['发起成员私聊','direct','从当前工作空间选一个成员。',
+    pick('工作空间成员','林晓','陈言')+link('direct-thread','开始聊天','primary wide')],
+  'direct-thread':['林晓','direct','共享会话组件。长按消息可复制或从本机删除。',
+    '<p class="user">帮我确认测试时间</p><p>收到，我来确认。</p>'+
+    '<details><summary>消息操作</summary><button data-feedback="仅本机删除（示意）">从本机删除</button></details>',composer('私聊')],
+  team:['Team','','「我的 / 空间」与 Chat 保持同样位置。列表分组、归档和会话操作沿用 Chat。',
+    scope('Team')+directory('群聊与私聊',filteredList(row('移动端联调','点名回复 · 4 位成员','team-thread'),
+      row('开发排期','Team 私聊 · 2 位成员','team-private-thread'),
+      row('发布验收','空间群聊 · 3 位成员','team-thread','',{scope:'空间'})),
+      link('team-new','＋ 新建群聊','primary')+link('team-private','发起私聊'),row('已归档会话','','team-archive'))],
+  'team-new':['新建群聊','team','默认加入创建者。选择工作空间人员和有权加入的 Agent，再设置 Leader。',
+    input('房间名称','移动端联调')+pick('工作空间成员','林晓','陈言')+pick('Agent','办公机 · Xing','开发机 · Laptop')+
+    pick('回复模式','点名回复','Leader 自动回复')+pick('Leader','办公机 · Xing')+link('team-thread','创建群聊','primary wide')],
+  'team-private':['发起 Team 私聊','team','发起方式与成员私聊共用选人样式；Team 列表保留自己的历史。',
+    pick('成员','林晓','陈言')+link('team-private-thread','开始私聊','primary wide')],
+  'team-private-thread':['开发排期','team','Team 私聊使用同一会话布局。保留附件和成员入口。',
+    '<p class="user">今天方便一起验收吗？</p><p>可以，我下午有空。</p>',composer('Team'),'Team 私聊 · 2 位成员'],
+  'team-archive':['已归档 Team','team','集中查看从列表归档的 Team 会话。',
+    list(row('发布验收','已归档 · 3 位成员','team-thread'))],
+  'team-thread':['移动端联调','team','正文、文件和输入区复用 Chat。点名模式可在输入区快速 @Leader，普通成员从名单选择。',
+    '<p class="user">@办公机 请确认联调结果</p><section class="reply"><h3>办公机 · Leader</h3><p>已汇总验证结果，发布前还需要确认手机端通知。</p>'+
+    list(row('验证报告.png','图片附件 · 226 KB','team-file'))+'</section>',
+    composer('Team','<button type="button" data-mention="办公机">@Leader</button>'),'点名回复 · 1 位 Agent 离线',
+    [['team-members','群成员 · 4'],['team-settings','房间设置']]],
+  'team-file':['附件预览','team-thread','图片直接在会话内预览。已过期或未同步的文件显示明确状态。',
+    '<div class="decision"><h3>验证报告.png</h3><p>示意预览 · 226 KB</p><progress value="8" max="10" aria-label="报告示意图"></progress></div>'],
+  'team-members':['群成员','team-thread','同一列表显示人和 Agent。角色、在线状态与可管理操作遵循房间权限。',
+    directory('人员与 Agent',list(row('林晓','成员'),row('我','创建者'),row('办公机 · Xing','Leader · 在线'),
+      row('开发机 · Laptop','执行 · 离线')),link('team-roster','管理成员','primary'))],
+  'team-roster':['管理成员','team-members','有权限时可添加和移除成员，并设置 Agent 角色。',
+    pick('添加人员','陈言')+pick('添加 Agent','开发机 · Laptop')+pick('Agent 角色','执行','Leader','观察')+
+    link('team-members','保存','primary wide')],
+  'team-settings':['房间设置','team-thread','管理房间名称、回复方式和 Leader。解散入口集中在设置底部。',
+    roomSettings('移动端联调')],
+  'team-archive-confirm':['归档 Team 会话','team-settings','归档后从当前列表隐藏。解散房间由房间设置单独处理。',
+    '<p>归档「移动端联调」？</p>'+link('team-archive','确认归档','danger wide')+link('team-settings','取消','wide')],
+  'team-confirm':['解散房间','team-settings','二次确认后解散。创建者和有权限的管理员才能看到入口。',
+    '<p>解散后，成员将无法继续在这个房间发消息。</p>'+link('team','确认解散','danger wide')+link('team-settings','取消','wide')],
+  agent:['Agent','','快速切换个人和空间设备，设备名优先，同时展示实例、账号和插件类型。',
+    scope('Agent')+directory('设备',filteredList(row('办公机 · Xing <span class="pill">办公</span>','我 · DSH Desktop · fa14c163','agent-detail','在线',{tag:'办公'}),
+      row('开发机 · Laptop <span class="pill">开发</span>','林晓 · DSH Desktop · 3d8e5a0a','agent-offline','离线',{tag:'开发',scope:'空间'})))+
+    directory('工作空间设置',list(row('Team 执行','任务接入与审批','agent-team')))],
+  'agent-detail':['设备详情','agent','把连接状态和实例信息放在顶部。编辑与关闭记录按权限显示。',
+    directory('访问',list(row('编辑 Chat 工作区','按 DSH 工作区配置访问','agent-chat')),link(chatRoute('chat-sessions',chatAgents[0]),'查看设备会话','primary'))+
+    directory('设备信息',list(row('用户','我'),row('插件类型','DSH Desktop'),row('实例识别号','fa14c163')))+
+    directory('设备管理',list(row('<span class="danger">关闭设备记录</span>','设备将断开连接','agent-confirm'))),'','办公机 · Xing · 在线'],
+  'agent-offline':['设备详情','agent','沿用在线设备的阅读顺序。离线状态下没有打开远程会话的操作。',
+    directory('访问',list(row('查看已同步内容','连接恢复后可继续会话','chat-offline')))+
+    directory('设备信息',list(row('用户','林晓'),row('插件类型','DSH Desktop'),row('实例识别号','3d8e5a0a'))),'','开发机 · Laptop · 离线'],
+  'agent-confirm':['关闭设备记录','agent-detail','显示影响范围并二次确认；关闭在线设备会使它下线。',
+    '<p>关闭「办公机 · Xing」记录？此设备将断开当前连接。</p>'+link('agent','确认关闭','danger wide')+link('agent-detail','取消','wide')],
+  'agent-chat':['编辑 Chat 工作区','agent-detail','仅在插件允许远程配置且当前角色有权限时提供。按 DSH 工作区调整启停。',
+    list(toggle('vacp',true),toggle('未分组'))+link('agent-detail','保存','primary wide')],
+  'agent-team':['Team 执行','agent','按授权设备控制 Team 执行。审批策略放在执行开关下方。',
+    list(toggle('允许此设备执行 Team 任务',true))+pick('命令审批','关闭时拒绝需审批操作','自动审批','Leader 审批')+link('agent','完成','primary wide')],
+  more:['更多','','按连接与设备、体验、关于三组放置设置；「退出登录」留在页面底部。',
+    directory('连接与设备',list(row('服务连接','生产环境','connect-settings'),row('移动端登录设备','','app-devices')))+
+    directory('体验',list(row('外观与虚拟形象','白纸','appearance'),row('通知','Chat、Team 成员和 Leader','notifications')))+
+    directory('关于',list(row('版本更新','','updates')))+directory('账号',list(row('<span class="danger">退出登录</span>','','sign-out')))],
+  'connect-settings':['服务连接','more','从已登录的工作台进入时，返回「更多」。连接详情用于诊断，编辑与导入沿用连接页。',
+    list(row('生产环境','当前服务 · 指纹校验已连接','connection-detail'),row('本地开发','切换此服务','login'))+
+    link('connect','管理和添加服务')],
+  'connection-detail':['连接详情','connect-settings','展示当前服务地址、加密方式和状态，重连过程中保留会话内容。',
+    list(row('连接状态','已连接'),row('加密方式','固定证书指纹'),row('服务地址','http://stars.valhalla.space:5777'))+
+    '<button type="button" data-feedback="正在检查连接（示意）">检测连接</button>'],
+  'app-devices':['移动端登录设备','more','当前设备单独标记。管理同一账号授权过的 App。',
+    list(row('本机','Android · 此设备'),row('测试手机','Android · 之前登录'))+
+    '<button type="button" data-feedback="进入撤销确认（示意）">撤销其他设备</button>'],
+  appearance:['外观与虚拟形象','more','默认白纸。虚拟形象关闭后收起形象选择和音效设置。',
+    pick('外观','白纸','夜航','跟随系统')+list(toggle('启用虚拟形象',true))+
+    '<div id="avatar-settings">'+pick('虚拟形象','Deepy','鲸娘')+list(toggle('启用虚拟形象音效'))+'</div>'],
+  notifications:['通知','more','用三个独立开关控制完成通知。系统通知权限由 Android 管理。',
+    list(toggle('Chat 回复完成',true),toggle('Team 成员任务完成'),toggle('Team Leader 任务完成',true))],
+  updates:['版本更新','more','检查热更新和 APK 更新。登录前也可从服务连接进入，返回原入口。',
+    list(row('已安装版本','0.0.1 · 构建号见正式包'),row('更新来源','当前已配对服务'))+
+    '<button class="primary wide" type="button" data-feedback="当前已是最新版本（示意）">检查更新</button>'],
+  'sign-out':['退出登录','more','退出后回到当前服务的登录页。',
+    '<p>退出生产环境上的当前账号？</p>'+link('login','确认退出','danger wide')+link('more','取消','wide')],
+}
+const groups = [
+  ['连接与登录',['connect','pair','service-edit','login','auth-code','workspace','workspace-new']],
+  ['Chat',['chat','chat-sessions','chat-new','chat-thread','chat-trace','chat-options','chat-approval','chat-offline','chat-actions','chat-archive','direct','direct-new','direct-thread']],
+  ['Team',['team','team-new','team-private','team-thread','team-file','team-members','team-roster','team-settings','team-archive']],
+  ['Agent',['agent','agent-detail','agent-offline','agent-chat','agent-team']],
+  ['更多',['more','connect-settings','connection-detail','app-devices','appearance','notifications','updates']],
+]
+const tabs=['chat','team','agent','more']
+const indexLabels={'chat-thread':'会话详情','chat-approval':'审批与提问','chat-offline':'设备离线','team-thread':'房间对话',
+  'direct-thread':'私聊详情','agent-offline':'离线设备详情'}
+const preview=document.querySelector('#preview')
+const explain=document.querySelector('#explain')
+const catalog=document.querySelector('#catalog')
+let lastRoute
+let workspaceSource='chat'
+let currentSpace='通用工作空间'
+let fromSettings=false
+let updatesSource='more'
+let chatSource='chat'
+const selections=new Map()
+const sessionQueries=new Map()
+function renderChatDirectory(){
+  const scope=preview.querySelector('select[name="查看范围"]').value
+  const tag=preview.querySelector('select[name="标签"]').value
+  const agents=chatAgents.filter(agent=>(scope==='空间' || agent.own) && (tag==='全部标签' || agent.tag===tag))
+  preview.querySelector('.chat-agents').innerHTML=agents.length ? chatDirectory(agents) : '<p class="hint">当前范围没有可用的 Agent。</p>'
+}
+function renderSessionList(agent,search){
+  const query=search.trim().toLocaleLowerCase()
+  const sections=agent.groups.map(group=>{
+    const sessions=group.sessions.filter(session=>session.title.toLocaleLowerCase().includes(query))
+    return sessions.length ? directory(group.name,list(...sessions.map(session=>sessionRow(agent,group,session)))) : ''
+  }).join('')
+  preview.querySelector('.chat-session-list').innerHTML=sections || '<p class="hint" role="status">没有匹配的会话。</p>'
+}
+function filterDirectory(){
+  const results=preview.querySelector('.results')
+  if (!results) return
+  const select=name=>preview.querySelector(`select[name="${name}"]`)
+  const scope=select('查看范围').value
+  const tag=select('标签')?.value
+  const entries=[...results.querySelectorAll('a')]
+  for (const entry of entries) {
+    const data=entry.dataset
+    entry.hidden=(scope==='我的' && data.scope==='空间') || (Boolean(data.tag) && tag!=='全部标签' && data.tag!==tag)
+  }
+  results.querySelector('.no-results').hidden=entries.some(entry=>!entry.hidden)
+}
+function render(){
+  const [route,query]=location.hash.slice(1).split('?')
+  const params=new URLSearchParams(query)
+  const id=route==='team-actions' ? 'team-settings' : route==='chat-search' ? 'chat-sessions' : Object.hasOwn(pages,route) ? route : 'chat-thread'
+  const [title,parent,note,body,footer='',sub='',tools=[]]=pages[id]
+  const sessionPage=['chat-thread','chat-offline','chat-new','chat-sessions','chat-archive','chat-trace','chat-options','chat-approval','chat-actions','chat-confirm'].includes(id)
+  const agent=chatAgents.find(agent=>agent.id===params.get('agent'))??chatAgents[id==='chat-offline'?1:0]
+  const group=agent.groups.find(group=>group.name===params.get('group'))??agent.groups[0]
+  const session=[...group.sessions,...(group.archived??[])].find(session=>session.title===params.get('session'))
+  const from=params.get('from')==='chat-archive'?'chat-archive':undefined
+  const localRoute=page=>chatRoute(page,agent,group,session,from)
+  if (id==='workspace' && (tabs.includes(lastRoute) || lastRoute==='direct')) workspaceSource=lastRoute
+  if (id==='connect' && lastRoute==='connect-settings') fromSettings=true
+  if (id==='updates' && lastRoute) updatesSource=lastRoute==='connect' ? 'connect' : 'more'
+  if (id==='chat-sessions' && lastRoute==='agent-detail') chatSource='agent-detail'
+  if (tabs.includes(id)) chatSource='chat'
+  const back=id==='workspace' ? workspaceSource : id==='updates' ? updatesSource :
+    id==='connect' && fromSettings ? 'connect-settings' : id==='chat-sessions' ? chatSource :
+    ['chat-thread','chat-offline'].includes(id) && from ? from : parent
+  const backRoute=back==='chat-sessions' || back==='chat-archive' ? chatRoute(back,agent) :
+    sessionPage && ['chat-thread','chat-actions'].includes(back) ? localRoute(back) : back
+  const tab=id==='direct'?'chat':id
+  const root=tabs.includes(tab)
+  const context=root ? link('workspace',currentSpace+' ⌄') : sessionPage
+    ? [agent.name,...(['chat-sessions','chat-archive','chat-new'].includes(id)?[]:[group.name]),agent.online?'已连接':'离线'].join(' · ') : sub
+  const heading=['chat-thread','chat-offline'].includes(id) && session ? session.title : title
+  const header=`<div class="heading">${back ? `<a class="action back" href="#${backRoute}" aria-label="返回${pages[back][0]}">←</a>` : ''}
+    <div class="title"><h2>${root ? pages[tab][0] : heading}</h2>${context ? `<div class="context">${context}</div>` : ''}</div></div>
+    ${tools.length ? `<nav class="top-links" aria-label="会话相关操作">${tools.map(([route,text])=>link(route,text)).join('')}</nav>` : ''}`
+  const navigation=root ? `<nav class="bottom" aria-label="应用导航">${tabs.map(tab =>
+    `<a href="#${tab}" ${(id===tab || id==='direct' && tab==='chat') ? 'aria-current="page"' : ''}>${pages[tab][0]}</a>`).join('')}</nav>` : ''
+  preview.innerHTML=`<header class="top ${root?'root':''}">${header}</header><div class="screen" tabindex="-1">${body}</div>${footer}${navigation}`
+  const cached=selections.get(currentSpace+'/'+id)
+  if (cached) for (const select of preview.querySelectorAll('select')) {
+    if ([...select.options].some(option=>option.value===cached[select.name])) select.value=cached[select.name]
+  }
+  if (id==='chat') renderChatDirectory()
+  else filterDirectory()
+  if (sessionPage) {
+    for (const anchor of preview.querySelectorAll('a[href^="#chat-"]')) {
+      if (anchor.classList.contains('back')) continue
+      const child=anchor.getAttribute('href').slice(1)
+      if (['chat-thread','chat-trace','chat-options','chat-actions','chat-confirm','chat-archive'].includes(child)) anchor.href='#'+localRoute(child)
+    }
+  }
+  if (id==='chat-sessions') {
+    const search=preview.querySelector('input[name="session-search"]')
+    search.value=sessionQueries.get(currentSpace+'/'+agent.id)??''
+    preview.dataset.sessionAgent=agent.id
+    renderSessionList(agent,search.value)
+    if (agent.online) preview.querySelector('.chat-create').innerHTML=link(chatRoute('chat-new',agent),'＋ 新建会话','primary')
+    preview.querySelector('.chat-history').innerHTML=link(chatRoute('chat-archive',agent),'已归档会话')
+  }
+  if (id==='chat-new') {
+    preview.dataset.sessionAgent=agent.id
+    preview.querySelector('.create-workspace').innerHTML=pick('DSH 工作区',...agent.groups.map(group=>group.name))
+  }
+  if (id==='chat-archive') {
+    const archived=agent.groups.flatMap(group=>(group.archived??[]).map(session=>sessionRow(agent,group,session,'chat-archive')))
+    preview.querySelector('.chat-archived-list').innerHTML=archived.length ? list(...archived) : '<p class="hint">此设备没有已归档会话。</p>'
+  }
+  if (id==='chat-offline') preview.querySelector('.offline-label').textContent=agent.name+' 当前离线'
+  explain.innerHTML=`<h2>${indexLabels[id]??title}</h2><p>${note}</p><small class="path">${back ? '返回 ' + pages[back][0] : root ? '底部导航' : '应用启动'}</small>`
+  catalog.innerHTML=groups.map(([name,items])=>`<details class="guide" ${items.includes(id)?'open':''}><summary>${name}</summary><ol>${items.map(item=>
+    `<li><a href="#${item}" ${id===item ? 'aria-current="page"' : ''}>${indexLabels[item]??pages[item][0]}</a></li>`).join('')}</ol></details>`).join('')
+  lastRoute=id
+}
+preview.addEventListener('click',event=>{
+  const space=event.target.closest('[data-space]')
+  if (space) {
+    currentSpace=space.dataset.space
+    location.hash=workspaceSource
+    return
+  }
+  const mention=event.target.closest('[data-mention]')
+  if (mention) {
+    const draft=preview.querySelector('.composer textarea')
+    draft.value+='@'+mention.dataset.mention+' '
+    draft.focus()
+    return
+  }
+  const button=event.target.closest('button[data-feedback]')
+  if (!button) return
+  let status=preview.querySelector('[role=status]')
+  if (!status) {
+    status=document.createElement('p')
+    status.className='hint'
+    status.setAttribute('role','status')
+    preview.querySelector('.screen').append(status)
+  }
+  status.textContent=button.dataset.feedback
+})
+preview.addEventListener('change',event=>{
+  const chat=lastRoute==='chat'
+  if (event.target.matches('select') && (chat || preview.querySelector('.results'))) {
+    if (chat) renderChatDirectory()
+    else filterDirectory()
+    selections.set(currentSpace+'/'+lastRoute,Object.fromEntries([...preview.querySelectorAll('select')].map(select=>[select.name,select.value])))
+  }
+  if (lastRoute==='chat-new' && event.target.name==='DSH 工作区') {
+    const agent=chatAgents.find(agent=>agent.id===preview.dataset.sessionAgent)
+    const group=agent.groups.find(group=>group.name===event.target.value)
+    preview.querySelector('.screen a').href='#'+chatRoute('chat-thread',agent,group)
+  }
+  if (lastRoute==='appearance' && event.target.matches('input[type=checkbox]') && event.target.closest('label').textContent.includes('启用虚拟形象') &&
+      !event.target.closest('label').textContent.includes('音效')) {
+    preview.querySelector('#avatar-settings').hidden=!event.target.checked
+  }
+})
+preview.addEventListener('input',event=>{
+  if (event.target.name!=='session-search') return
+  const agent=chatAgents.find(agent=>agent.id===preview.dataset.sessionAgent)
+  sessionQueries.set(currentSpace+'/'+agent.id,event.target.value)
+  renderSessionList(agent,event.target.value)
+})
+window.addEventListener('hashchange',()=>{
+  render()
+  preview.querySelector('.screen').focus({preventScroll:true})
+})
+render()
+</script>
+</body>
+</html>

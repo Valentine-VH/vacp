@@ -85,19 +85,19 @@ export function useWorkbenchSelection(userId:string,workspaceId?:string) {
 import { useNativeBack } from '@vacp/mobile-ui'
 
 // Add an actual history entry so the Android back gesture and the in-page arrow agree.
-export function useThreadBack(open:boolean, key:string, back:()=>void) {
+export function useThreadBack(open:boolean, key:string, back:()=>void, layer:'detail'|'list'='detail') {
   const {compact}=useWorkbench()
   const onBack=useRef(back)
   onBack.current=back
   useEffect(()=>{
     if(!compact || !open || !key) return
     if(history.state?.vacpThread!==key) history.pushState({...history.state,vacpThread:key},'')
-    const pop=()=>onBack.current()
+    const pop=(event:PopStateEvent)=>{if(event.state?.vacpThread!==key)onBack.current()}
     window.addEventListener('popstate',pop)
     return ()=>window.removeEventListener('popstate',pop)
   },[compact,open,key])
   const close=()=>{if(compact && history.state?.vacpThread===key) history.back();else onBack.current()}
-  useNativeBack('detail',compact && open,close)
+  useNativeBack(layer,compact && open,close)
   return close
 }
 
@@ -121,12 +121,11 @@ export function watch(transport: WorkbenchTransport, path: string, data: (text: 
       if (stopped || current!==epoch) return
       clearTimeout(timer)
       lost(++failures)
-      if(failures>3)return
-      const backoff = 1000 * 2 ** (failures-1)
+      const backoff = Math.min(1000 * 2 ** (failures-1), 30000)
       timer = setTimeout(connect, backoff)
     })
   }
-  const resume = () => { if(failures>3)return; lost(0); connect() }
+  const resume = () => { failures=0; lost(0); connect() }
   const restart = () => { failures=0;resume() }
   connect()
   if (!keepInBackground) document.addEventListener('visibilitychange', resume)

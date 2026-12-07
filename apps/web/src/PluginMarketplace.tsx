@@ -2,11 +2,11 @@ import { useEffect, useState } from 'react'
 import { Alert, Button, Card, List, Modal, Space, Spin, Tabs, Tag, Typography } from 'antd'
 import { GitHubPluginSources } from './GitHubPluginSources'
 import { ServicePairing } from './ServicePairing'
+import { type Api } from './mobile/transport'
 
 type PluginRelease = { version:string; build?:number; filename:string; bytes:number; sha256:string; presetOrigin?:string }
 type Certificate = { fingerprint:string; validTo:string }
 type Plugin = { id:string; name:string; kind?:'builtin'; description?:string; filename:string; available:boolean; releases?:PluginRelease[]; origin?:string; certificate?:Certificate|null }
-type Api = <T>(path:string, method?:string, body?:object) => Promise<T>
 type InstallLink = { path:string; expiresAt:string; origin?:string }
 type Guide = { workspaceId:string; plugin:Plugin; release:PluginRelease } & (
   { status:'loading' } | { status:'ready'; url:string; expiresAt:string } | { status:'error'; error:string }

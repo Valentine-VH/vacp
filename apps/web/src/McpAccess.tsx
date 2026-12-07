@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Alert, Button, Card, Form, Input, Modal, Popconfirm, Space, Table, Tag, Typography } from 'antd'
+import { type Api } from './mobile/transport'
 
-type Api = <T>(path:string,method?:string,body?:object)=>Promise<T>
 type Key = { id:string; suffix:string; createdAt:string; lastUsedAt:string|null; revokedAt:string|null }
 type Access = { id:string; name:string; applicant:string; createdAt:string; keys:Key[] }
 const date = (value:string|null) => value ? new Date(value).toLocaleString() : '—'

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Alert, Button, Card, Form, Select } from 'antd'
+import { type Api } from './mobile/transport'
 
 type Profile = {plugin:string;routeId:string|null;skillIds:string[];mcpIds:string[];rpm:number}
 type Values = Pick<Profile,'skillIds'|'mcpIds'>
@@ -8,7 +9,6 @@ type Catalogue = {
   skills:{id:string;name:string;version:string}[]
   mcps:{id:string;name:string;available:boolean}[]
 }
-type Api = <T>(path:string,method?:string,body?:object)=>Promise<T>
 
 export function DshResourceDefaults({workspaceId,api}:{workspaceId:string;api:Api}) {
   const path='workspaces/'+workspaceId+'/agent-plugin-profiles'

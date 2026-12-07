@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import { Alert, Button, Card, Checkbox, Drawer, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Table, Tabs, Tag, Typography } from 'antd'
 import { ModelGatewayUsage } from './ModelGatewayUsage'
+import { type Api } from './mobile/transport'
 
 type ModelLimits = { contextWindow:number;maxOutputTokens:number;compactionHeadroomTokens:number;reasoningEfforts:string[] }
 type Route = ModelLimits & { id:string;alias:string;baseUrl:string;upstreamModel:string;enabled:boolean;isDefault:boolean }
 type Key = { id:string;routeId:string;label:string;useCase:string|null;shared:boolean;prefix:string;rpm:number;createdAt:string;revokedAt:string|null }
-type Api = <T>(path:string,method?:string,body?:object)=>Promise<T>
 type Dialog = { kind:'route'; source?:Route } | { kind:'issue' } | { kind:'edit'; route:Route } | { kind:'useCase'; key:Key }
 type TokenField = 'contextWindow' | 'maxOutputTokens' | 'compactionHeadroomTokens'
 type LimitFieldsValue = Record<TokenField,number|string> & Pick<ModelLimits,'reasoningEfforts'>

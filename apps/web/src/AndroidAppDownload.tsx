@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { usePolling } from './usePolling'
 import { Alert, Button, Card, Flex, Space, Spin, Tag, Typography } from 'antd'
 import { AndroidOutlined, DownloadOutlined } from '@ant-design/icons'
 import { ServicePairing, type PairingConfig } from './ServicePairing'
@@ -53,19 +54,10 @@ export function AndroidAppDownload({workspaceId,api}:{
 export function ConnectedApps({api}:{api:<T>(path:string)=>Promise<T>}) {
   const [rows,setRows]=useState<{id:string;device:string;email:string;lastSeen:string}[]>()
   const [error,setError]=useState(false)
-  useEffect(()=>{
-    let active=true
-    let timer:ReturnType<typeof setTimeout>
-    async function refresh(){
-      try {
-        const result=await api<NonNullable<typeof rows>>('app-connections')
-        if(active){setRows(result);setError(false)}
-      } catch {if(active)setError(true)}
-      finally {if(active)timer=setTimeout(refresh,15000)}
-    }
-    void refresh()
-    return ()=>{active=false;clearTimeout(timer)}
-  },[api])
+  usePolling(async () => {
+    const result=await api<NonNullable<typeof rows>>('app-connections')
+    setRows(result);setError(false)
+  },{interval:15000,backoff:2,onError:()=>setError(true)})
   return <Card title="已连接的 App">
     {error ? <Alert type="warning" title="暂时无法读取在线设备"/> : !rows ? <Spin/> :
       rows.length ? rows.map(row=><p key={row.id}><strong>{row.device}</strong> · {row.email} · {new Date(row.lastSeen).toLocaleTimeString()}</p>) : '暂无在线设备'}

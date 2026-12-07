@@ -1,9 +1,10 @@
-import { useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Alert, Button, Input, Modal } from 'antd'
 import { Conversations, Welcome } from '@ant-design/x'
 import { EditOutlined, InboxOutlined, MessageOutlined, RollbackOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons'
 import { useNativeBack } from '@vacp/mobile-ui'
 import { useWorkbench } from '../../mobile/transport'
+import { SwipeActions } from '../SwipeActions'
 
 const pageSize = 5
 
@@ -36,66 +37,6 @@ export type ConversationAction =
   | {kind:'archive'|'restore';detail:string;run:()=>Promise<void>}
 const actionLabels={rename:'重命名会话',archive:'归档会话',restore:'恢复会话'}
 const actionIcons={rename:EditOutlined,archive:InboxOutlined,restore:RollbackOutlined}
-
-function ConversationSwipe({actions,open,onToggle,onAction,children}:{
-  actions:ConversationAction[];open:boolean;onToggle:(open:boolean)=>void;onAction:(action:ConversationAction)=>void;children:ReactNode
-}) {
-  const touch=useRef<{id:number;x:number;y:number;horizontal:boolean;offset:number}|undefined>(undefined)
-  const hideClick=useRef(false)
-  const [offset,setOffset]=useState<number>()
-  const width=actions.length*48
-  function move(event:PointerEvent<HTMLDivElement>) {
-    const state=touch.current
-    if(!state || state.id!==event.pointerId)return
-    const dx=event.clientX-state.x,dy=event.clientY-state.y
-    if (!state.horizontal) {
-      if(Math.abs(dy)>8 && Math.abs(dy)>=Math.abs(dx)){touch.current=undefined;return}
-      if(Math.abs(dx)<9 || (!open && dx>0))return
-      state.horizontal=true
-      hideClick.current=true
-      event.currentTarget.setPointerCapture(event.pointerId)
-    }
-    state.offset=Math.min(width,Math.max(0,(open?width:0)-dx))
-    setOffset(state.offset)
-  }
-  function finish(event:PointerEvent<HTMLDivElement>,cancelled=false) {
-    const state=touch.current
-    if(state?.id!==event.pointerId)return
-    touch.current=undefined
-    setOffset(undefined)
-    if (state.horizontal && !cancelled) onToggle(open ? state.offset>width-24 : state.offset>=28)
-  }
-  return <div className="mw-conversation-swipe" onPointerDown={event=>{
-    hideClick.current=false
-    if(event.isPrimary && event.button===0 && !(event.target as HTMLElement).closest('.mw-conversation-controls')) {
-      touch.current={id:event.pointerId,x:event.clientX,y:event.clientY,horizontal:false,offset:0}
-    }
-  }} onPointerMove={move} onPointerUp={event=>finish(event)} onPointerCancel={event=>finish(event,true)}
-    onLostPointerCapture={event=>{if(event.target===event.currentTarget)finish(event,true)}}
-    onClickCapture={event=>{
-      if ((event.target as HTMLElement).closest('.mw-conversation-controls')) {hideClick.current=false;return}
-      if (hideClick.current){hideClick.current=false;event.preventDefault();event.stopPropagation()}
-      else if(open) {
-        event.preventDefault();event.stopPropagation();onToggle(false)
-      }
-    }}
-    onKeyDown={event=>{
-      if(['ArrowLeft','ArrowRight','Escape'].includes(event.key)) {
-        event.preventDefault();event.stopPropagation();onToggle(event.key==='ArrowLeft')
-      }
-    }}>
-    <div className="mw-conversation-controls" aria-hidden={!open}>
-      {actions.map(action=>{
-        const Icon=actionIcons[action.kind]
-        return <button key={action.kind} type="button" tabIndex={open?0:-1} data-kind={action.kind}
-          aria-label={actionLabels[action.kind]} title={actionLabels[action.kind]}
-          onClick={event=>{event.stopPropagation();onAction(action);onToggle(false)}}><Icon/></button>
-      })}
-    </div>
-    <div className="mw-conversation-foreground" data-dragging={offset!==undefined}
-      style={{transform:`translateX(-${offset??(open?width:0)}px)`}}>{children}</div>
-  </div>
-}
 
 export function ConversationActionDialog({item,action,onClose}:{item:RecentConversation;action:ConversationAction;onClose:()=>void}) {
   const [title,setTitle]=useState(item.title)
@@ -140,10 +81,10 @@ export function conversationDateGroup(value?:string|number,today = new Date()):s
   return age < 0 ? '其他日期' : '更早'
 }
 
-export function RecentConversations({title,items,listKey,visible,actions,notice,footer,empty,onSelect,disabled,rowActions}:{
+export function RecentConversations({title,items,listKey,visible,actions,notice,footer,empty,onSelect,disabled,rowActions,searchable=true}:{
   title:string;items:RecentConversation[];listKey:string;visible:number;actions?:ReactNode;notice?:ReactNode;footer?:ReactNode
   empty:{title:string;description?:string};onSelect:(id:string)=>void;disabled?:boolean
-  rowActions?:(id:string)=>ConversationAction[]
+  rowActions?:(id:string)=>ConversationAction[];searchable?:boolean
 }) {
   const {navigation} = useWorkbench()
   const searchKey = listKey+'/search'
@@ -151,7 +92,7 @@ export function RecentConversations({title,items,listKey,visible,actions,notice,
   const [opened,setOpened]=useState<string>()
   const [pending,setPending]=useState<{item:RecentConversation;action:ConversationAction}>()
   useNativeBack('popup',Boolean(opened),()=>setOpened(undefined))
-  const term = query.trim().toLocaleLowerCase()
+  const term = searchable?query.trim().toLocaleLowerCase():''
   const matches = items.filter(item=>item.title.toLocaleLowerCase().includes(term))
   const today = new Date()
   const results = matches.slice(0,visible).map(item=>{
@@ -168,14 +109,15 @@ export function RecentConversations({title,items,listKey,visible,actions,notice,
       </button>
     return {
       key:item.id,group,disabled,
-      label:available.length?<ConversationSwipe actions={available} open={opened===item.id}
-        onToggle={open=>setOpened(open?item.id:undefined)} onAction={action=>setPending({item,action})}>{row}</ConversationSwipe>:row,
+      label:available.length?<SwipeActions actions={available.map(action=>({kind:action.kind,label:actionLabels[action.kind],icon:actionIcons[action.kind],
+        onSelect:()=>setPending({item,action})}))} open={opened===item.id}
+        onToggle={open=>setOpened(open?item.id:undefined)}>{row}</SwipeActions>:row,
     }
   })
   return <section className="mw-recents" aria-label={title}>
     <div className="mw-section"><h2>{title}</h2>{actions}</div>
     {notice}
-    {(items.length > pageSize || query) && <Input type="search" allowClear prefix={<SearchOutlined/>}
+    {searchable && (items.length > pageSize || query) && <Input type="search" allowClear prefix={<SearchOutlined/>}
       className="mw-conversation-search" aria-label="搜索会话标题" placeholder="搜索会话标题" value={query}
       onChange={event=>{
         const next = event.target.value

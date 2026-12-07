@@ -5,6 +5,12 @@
   min-block-size: 0;
 }
 
+.vacp-history-loader {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 8px;
+}
+
 .vacp-message-history .ant-bubble-list-scroll-box { overscroll-behavior-y: contain; }
 .vacp-message-history .ant-bubble-list:focus { outline: none; }
 .vacp-message-history .ant-bubble-body { min-inline-size: 0; }

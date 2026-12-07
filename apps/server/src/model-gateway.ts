@@ -1,10 +1,8 @@
 import { probeModel } from './gateway-probe.js'
 import { BadGatewayException, BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Header, HttpCode, Logger, NotFoundException, Param, Patch, Post, Put, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common'
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
-import { fileURLToPath } from 'node:url'
 import { pool } from './database.js'
 import type { PoolClient } from 'pg'
 import { field, uuid } from './identity.js'
@@ -12,8 +10,7 @@ import { requireWorkspaceAccess, type WorkspaceRequest } from './workspace-acces
 import { accountHash, type PluginRequest } from './agent-plugin-sessions.js'
 import { configureUpstream, upstreamRequest, type UpstreamSecret } from './gateway-target.js'
 import { gatewayUsage, trackGatewayUsage } from './gateway-usage.js'
-
-const digest = (value: string) => createHash('sha256').update(value).digest('hex')
+import { digest, localEncryptionKey } from './crypto.js'
 const gatewayLogger = new Logger('ModelGateway')
 
 function upstreamErrorCode(error: unknown): string {
@@ -40,24 +37,8 @@ type GatewayRequest = {headers:{authorization?:string}}
 type GatewayReply = {raw:ServerResponse; code(status:number):GatewayReply; header(name:string,value:string):GatewayReply; send(body:unknown):unknown}
 
 function masterKey(create: boolean) {
-  const supplied = process.env.VACP_GATEWAY_ENCRYPTION_KEY
-  if (supplied !== undefined) {
-    if (!/^[a-f0-9]{64}$/i.test(supplied)) throw new ServiceUnavailableException('模型网关加密密钥配置无效')
-    return Buffer.from(supplied,'hex')
-  }
-  if (process.env.NODE_ENV === 'production') throw new ServiceUnavailableException('尚未配置模型网关加密密钥')
-  const path = fileURLToPath(new URL('../../../.gateway-key',import.meta.url))
-  try {
-    if (create) {
-      try { writeFileSync(path,randomBytes(32).toString('hex'),{mode:0o600,flag:'wx'}) }
-      catch (error) {
-        if (!(error instanceof Error && 'code' in error && error.code==='EEXIST')) throw error
-      }
-    }
-    const saved = readFileSync(path,'utf8')
-    if (!/^[a-f0-9]{64}$/i.test(saved)) throw Error('Invalid key')
-    return Buffer.from(saved,'hex')
-  } catch { throw new ServiceUnavailableException('模型网关加密密钥不可用') }
+  return localEncryptionKey('VACP_GATEWAY_ENCRYPTION_KEY','.gateway-key',
+    {env:'模型网关加密密钥配置无效',unavailable:'模型网关加密密钥不可用',create})
 }
 
 function secretField(value: unknown) {
@@ -628,11 +609,19 @@ export class ModelGatewayController {
       const upstream = await fetch(url,request)
       stage = 'response'
       if (!upstream.ok || !upstream.body) {
-        await upstream.body?.cancel()
-        gatewayLogger.warn(`route=${route.id} upstream_status=${upstream.status}`)
-        return upstream.status===429
-          ? sendError(res,429,'Upstream provider rate limit reached','upstream_rate_limit')
-          : sendError(res,502,'Upstream model request failed','upstream_error')
+        let detail = ''
+        try { detail = (await upstream.text()).trim() } catch { detail = '' }
+        detail = detail.replace(/\s+/g,' ').slice(0,300)
+        gatewayLogger.warn(`route=${route.id} upstream_status=${upstream.status}${detail ? ' upstream_detail='+detail.slice(0,200) : ''}`)
+        if (upstream.status===429)
+          return sendError(res,429,'Upstream provider rate limit reached','upstream_rate_limit')
+        if (upstream.status>=400 && upstream.status<500) {
+          const contextExceeded = /context[_ ]length|maximum context|context window|too many (input )?tokens|input.*too long|requested.*tokens.*exceed/i.test(detail)
+          return sendError(res,upstream.status,
+            (detail || `Upstream rejected the request with HTTP ${upstream.status}`),
+            contextExceeded ? 'context_length_exceeded' : 'upstream_rejected')
+        }
+        return sendError(res,502,'Upstream model request failed'+(detail ? ': '+detail : ''),'upstream_error')
       }
       const contentType = upstream.headers.get('content-type')?.split(';')[0]
       const expected = input.stream ? 'text/event-stream' : 'application/json'

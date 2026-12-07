@@ -1,5 +1,5 @@
 import { WebSocket } from 'ws'
-import type { Device } from './dsh-conversations.js'
+import type { Device } from './dsh-session-access.js'
 
 export const devices = new Map<string,Device>()
 export const deviceKey = (workspace:string, routeId:string) => workspace+'/'+routeId

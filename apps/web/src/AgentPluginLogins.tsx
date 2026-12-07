@@ -1,20 +1,29 @@
 import { usePageVisible } from './usePageVisible'
-import { useEffect, useState } from 'react'
+import { usePolling } from './usePolling'
+import { useState } from 'react'
 import {deviceLabel} from './components/device-label'
 import {AgentChatSettings,type AgentChatTarget} from './AgentChatSettings'
 import {AgentTagLabel,AgentTagManager,type AgentTag} from './AgentTags'
-import { Alert, Button, Empty, Popconfirm, Segmented, Select, Space, Spin, Table, Tag, Typography } from 'antd'
+import {agentOption,IdentityOptionRow} from './components/IdentitySelect'
+import { Alert, Button, Descriptions, Drawer, Empty, Popconfirm, Segmented, Select, Space, Spin, Table, Typography } from 'antd'
+import { type Api } from './mobile/transport'
 
 type Plugin = 'dsh' | 'opencode'
 const names:Record<Plugin,string> = {dsh:'DeepSeek Harness',opencode:'OpenCode'}
 export const statuses:Record<string,string> = {active:'已登录',expired:'已过期',revoked:'已撤销'}
 export type PluginLogin = {
-  canManage:boolean; canEditChat?:boolean; closeScope:'workspace'|'all'; online?:boolean; id:string; userId:string; email:string; plugin:Plugin; device:string; pluginVersion:string
+  canManage:boolean; canEditChat?:boolean; closeScope:'workspace'|'all'; online?:boolean; id:string; userId:string; email:string; nickname?:string|null; plugin:Plugin; device:string; pluginVersion:string
   createdAt:string; lastSeen:string; expiresAt:string; status:string
   instances?: {online?:boolean;canManage?:boolean;canEditChat?:boolean;inventoryOnly?:boolean;id:string;hostName:string;serviceAlias?:string;pluginVersion:string;lastSeen:string;tags?:AgentTag[]}[]
 }
 type DeviceRow = PluginLogin & { instanceId:string; hostName?:string; serviceAlias?:string; inventoryOnly?:boolean; tags?:AgentTag[] }
-type Api = <T>(path:string,method?:string,body?:object)=>Promise<T>
+
+export function deviceIdentity(row:DeviceRow) {
+  const connected=row.status==='active' && row.plugin==='dsh' && !row.inventoryOnly
+  return agentOption({...row,name:row.device,memberName:row.nickname,client:row.device || names[row.plugin],
+    online:connected ? Boolean(row.online) : undefined,
+    status:row.status==='active' && row.inventoryOnly?'未接入此空间':connected?undefined:statuses[row.status]})
+}
 
 const date = (value:string) => new Date(value).toLocaleString('zh-CN')
 
@@ -39,7 +48,7 @@ export function closeDeviceDescription(row:DeviceRow) {
 
 export type AgentDeviceView = 'mine'|'space'
 
-export function AgentDeviceViewSwitch({value,onChange,mineLabel='个人',size,ariaLabel='设备查看范围'}:{
+export function AgentDeviceViewSwitch({value,onChange,mineLabel='我的',size,ariaLabel='设备查看范围'}:{
   value:AgentDeviceView;onChange:(value:AgentDeviceView)=>void;mineLabel?:string;size?:'small'|'middle';ariaLabel?:string
 }) {
   return <Segmented<AgentDeviceView> aria-label={ariaLabel} value={value} onChange={onChange} size={size}
@@ -57,6 +66,7 @@ export function AgentPluginLogins({workspaceId,userId,api,canManageTags}:{
   const [view,setView]=useState<AgentDeviceView>('space')
   const [editing,setEditing]=useState<AgentChatTarget>()
   const [managingTags,setManagingTags]=useState(false)
+  const [detailKey,setDetailKey]=useState<string>()
 
   async function refresh() { setSessions(await api<PluginLogin[]>(base+'?inventory=members')) }
   async function run(action:()=>Promise<void>) {
@@ -68,29 +78,17 @@ export function AgentPluginLogins({workspaceId,userId,api,canManageTags}:{
   }
 
   const visible=usePageVisible()
-  useEffect(()=>{
-    if(!visible)return
-    let active=true,timer:ReturnType<typeof setTimeout>
-    async function poll(){
-      try{const next=await api<PluginLogin[]>(base+'?inventory=members');if(active){setSessions(next);setError('')}}
-      catch(e){if(active)setError(e instanceof Error?e.message:'设备状态刷新失败')}
-      finally{if(active)timer=setTimeout(poll,15000)}
-    }
-    void poll()
-    return ()=>{active=false;clearTimeout(timer)}
-  },[base,api,visible])
+  usePolling(async () => {
+    const next=await api<PluginLogin[]>(base+'?inventory=members')
+    setSessions(next);setError('')
+  },{interval:15000,enabled:visible,backoff:2,onError:e=>setError(e instanceof Error?e.message:'设备状态刷新失败')})
   const rows = loginDevices(sessions.filter(row=>(view==='space' || row.userId===userId) && (!filter || row.plugin===filter)))
+  const detail=rows.find(row=>row.id+'/'+row.instanceId===detailKey)
   const empty = view==='mine'?'暂无自己的插件登录设备。':'暂无可见的插件登录设备。'
 
   function instance(row:DeviceRow) {
     return <Typography.Text code title={row.instanceId}
       copyable={{text:row.instanceId,tooltips:['复制完整识别号','已复制']}}>{row.instanceId.slice(0,8)}</Typography.Text>
-  }
-
-  function status(row:DeviceRow) {
-    if(row.inventoryOnly && row.status==='active')return <Tag>未接入此空间</Tag>
-    if(row.status==='active' && row.plugin==='dsh')return <Tag color={row.online?'green':undefined}>{row.online?'在线':'离线'}</Tag>
-    return <Tag>{statuses[row.status]}</Tag>
   }
 
   function revoke(row:DeviceRow) {
@@ -106,6 +104,7 @@ export function AgentPluginLogins({workspaceId,userId,api,canManageTags}:{
   }
   function actions(row:DeviceRow) {
     return <Space wrap>
+      <Button type="link" onClick={()=>setDetailKey(row.id+'/'+row.instanceId)}>详情</Button>
       {row.canEditChat && <Button type="link" onClick={()=>setEditing({
         id:row.id,instanceId:row.instanceId,label:deviceLabel(row,row.device),
       })}>编辑</Button>}
@@ -122,36 +121,33 @@ export function AgentPluginLogins({workspaceId,userId,api,canManageTags}:{
       {canManageTags && <Button onClick={()=>setManagingTags(true)}>管理标签</Button>}
     </Space>
     {error && <Alert type="error" title={error} showIcon />}
-    <Table<DeviceRow> className="agent-device-table" rowKey={row=>row.id+'/'+row.instanceId} size="small" loading={busy} dataSource={rows} scroll={{x:1160}}
+    <Table<DeviceRow> className="agent-device-table" rowKey={row=>row.id+'/'+row.instanceId} size="small" loading={busy} dataSource={rows}
       locale={{emptyText:empty}}
       columns={[
-        {title:'用户',dataIndex:'email'},
-        {title:'插件',dataIndex:'plugin',render:(value:Plugin)=><Tag color={value==='dsh'?'blue':'purple'}>{names[value]}</Tag>},
-        {title:'客户端 / 版本',render:(_,row)=>row.device+' · '+row.pluginVersion},
-        {title:'服务商 / 设备名',render:(_,row)=>deviceLabel(row,'未上报')},
-        {title:'实例识别号',render:(_,row)=>instance(row)},
-        {title:'状态',render:(_,row)=>status(row)},
-        {title:'标签',render:(_,row)=>row.tags?.length ? <Space wrap>{row.tags.map(tag=><AgentTagLabel key={tag.id} tag={tag}/>)}</Space> : '—'},
-        {title:'登录时间',dataIndex:'createdAt',render:date},
-        {title:'最近活跃',dataIndex:'lastSeen',render:date},
-        {title:'操作',render:(_,row)=>actions(row)},
+        {title:'设备',render:(_,row)=><IdentityOptionRow option={deviceIdentity(row)} statusAtEnd/>},
+        {title:'操作',width:300,render:(_,row)=>actions(row)},
       ]} />
     <div className="agent-device-mobile">
       <Spin spinning={busy}>
         {rows.length ? <ul className="agent-device-list">{rows.map(row=>
           <li key={row.id+'/'+row.instanceId}>
-            <div className="agent-device-heading"><strong>{deviceLabel(row,row.device)}</strong>{status(row)}</div>
-            <div className="agent-device-subtitle">{names[row.plugin]} · {row.device} · {row.pluginVersion}</div>
-            {Boolean(row.tags?.length) && <Space wrap>{row.tags?.map(tag=><AgentTagLabel key={tag.id} tag={tag}/>)}</Space>}
-            <dl>
-              <dt>账号</dt><dd>{row.email}</dd>
-              <dt>实例识别号</dt><dd>{instance(row)}</dd>
-              <dt>最近活跃</dt><dd>{date(row.lastSeen)}</dd>
-            </dl>
+            <IdentityOptionRow option={deviceIdentity(row)} statusAtEnd/>
             {actions(row)}
           </li>)}</ul> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={busy ? '正在加载设备' : empty} />}
       </Spin>
     </div>
+    <Drawer title={detail && deviceLabel(detail,detail.device)} open={Boolean(detail)} onClose={()=>setDetailKey(undefined)}>
+      {detail && <Descriptions column={1} size="small" items={[
+        {label:'用户',children:[detail.nickname,detail.email].filter(Boolean).join(' · ')},
+        {label:'插件',children:names[detail.plugin]},
+        {label:'客户端版本',children:detail.pluginVersion},
+        {label:'实例识别号',children:instance(detail)},
+        {label:'登录状态',children:statuses[detail.status]},
+        {label:'登录时间',children:date(detail.createdAt)},
+        {label:'最近活跃',children:date(detail.lastSeen)},
+        {label:'标签',children:detail.tags?.map(tag=><AgentTagLabel key={tag.id} tag={tag}/>)},
+      ]}/>}
+    </Drawer>
     {editing && <AgentChatSettings workspaceId={workspaceId} target={editing} api={api} onClose={()=>setEditing(undefined)}/>}
     {managingTags && <AgentTagManager base={base} api={api} onClose={()=>setManagingTags(false)} onChange={()=>void run(refresh)}/>}
   </>

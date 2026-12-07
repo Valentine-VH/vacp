@@ -23,6 +23,9 @@ test('mobile Chat, Team and device requests use existing workspace handlers', ()
     ['PUT', 'workspaces/' + workspace + '/dsh-conversations/client/chat-settings'],
     ['PUT', 'workspaces/' + workspace + '/dsh-conversations/client/team-execution'],
     ['GET', 'dsh-conversations/client/session/stream'],
+    ['GET', 'dsh-conversations/client/session/history'],
+    ['GET', 'dsh-conversations/client~instance/session/history?before=246'],
+    ['GET', 'workspaces/' + workspace + '/dsh-conversations/client/session/history?before=246'],
     ['GET', 'dsh-conversations/client/session/images/42/0/preview'],
     ['GET', 'workspaces/' + workspace + '/dsh-conversations/client/session/images/42/0/preview'],
     ['GET', 'workspaces/' + workspace + '/agent-teams/rooms?kind=member'],
@@ -63,6 +66,9 @@ test('mobile operations expose only their declared methods and resources', () =>
     ['DELETE', 'app/workspaces'], ['DELETE', 'app/workspaces/' + workspace + '/agent-plugin-sessions'],
     ['DELETE', 'app/workspaces/' + workspace + '/agent-plugin-sessions/not-a-login'],
     ['GET', 'app/workspaces/' + workspace + '/agent-plugin-sessions?inventory=members&extra=1'],
+    ['POST', 'app/dsh-conversations/client/session/history'],
+    ['GET', 'app/dsh-conversations/client/session/history?before=-1'],
+    ['GET', 'app/dsh-conversations/client/session/history?before=10&before=1'],
   ]) assert.equal(mobileRoute(method, mobilePrefix + path), undefined)
 })
 

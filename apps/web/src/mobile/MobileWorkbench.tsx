@@ -1,5 +1,5 @@
 import { Activity, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Button, Form, Input, Segmented, Typography, theme } from 'antd'
+import { Alert, Button, Flex, Form, Input, Segmented, Typography, theme } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import { XProvider } from '@ant-design/x'
 import xZhCN from '@ant-design/x/locale/zh_CN'
@@ -259,11 +259,16 @@ function Dashboard({user,transport,api,service,manage,logout,updateSettings,noti
         setInitialDevice(prev=>({id,view,workspaceId:spaceId,visit:(prev?.visit??0)+1}));go('chat');setReturnToAgent(true)
       }}/>
         {space && space.role!=='viewer' && <TeamHostSettings key={space.id} workspaceId={space.id} workspaceName={space.name} api={api}/>}</CachedTab>
-      <CachedTab active={page==='more'}><h1>更多</h1><section className="mw-block"><strong>{user.email}</strong>{service && <p>{service}</p>}
-        {manage ? <Button onClick={manage}>管理服务连接</Button> : <><a href="#workspace">工作空间管理</a>
-          {space && <a href="#apps">下载 Android App</a>}</>}</section>
-        <section className="mw-block"><AppearanceSettings/></section>
-        {canCreateSpace && <section className="mw-block">
+      <CachedTab active={page==='more'}><h1>更多</h1>
+        <section className="mw-settings-group" aria-labelledby="mw-connection-settings">
+          <h2 id="mw-connection-settings">连接与工作空间</h2>
+          <div className="mw-block mw-settings-card">
+            {service && <strong>{service}</strong>}
+            <Flex gap={8} wrap>{manage ? <Button onClick={manage}>管理服务连接</Button> : <>
+              <Button href="#workspace">工作空间管理</Button>{space && <Button href="#apps">下载 Android App</Button>}
+            </>}</Flex>
+          </div>
+        {canCreateSpace && <div className="mw-block">
           {creatingSpace ? <Form layout="vertical" onFinish={createSpace} disabled={savingSpace}>
             {spaceCreationError && <Alert type="error" title={spaceCreationError}/>}
             <Form.Item name="name" label="工作空间名称" rules={[{required:true,whitespace:true}]}>
@@ -272,10 +277,26 @@ function Dashboard({user,transport,api,service,manage,logout,updateSettings,noti
             <Button type="primary" htmlType="submit" loading={savingSpace}>创建工作空间</Button>
             <Button type="link" onClick={()=>{setCreatingSpace(false);setSpaceCreationError('')}}>取消</Button>
           </Form> : <Button onClick={()=>setCreatingSpace(true)}>新建工作空间</Button>}
+        </div>}
+        </section>
+        <section className="mw-settings-group" aria-labelledby="mw-display-settings">
+          <h2 id="mw-display-settings">体验</h2>
+          <div className="mw-block"><AppearanceSettings/></div>
+          {notificationSettings}
+        </section>
+        {updateSettings && <section className="mw-settings-group" aria-labelledby="mw-about-settings">
+          <h2 id="mw-about-settings">版本</h2>{updateSettings}
         </section>}
-        {notificationSettings}
-        {updateSettings}
-        {manage && <DeviceGrants api={api}/>}<Button block danger onClick={()=>void logout()}>退出登录</Button></CachedTab>
+        <section className="mw-settings-group" aria-labelledby="mw-account-settings">
+          <h2 id="mw-account-settings">账号</h2>
+          <div className="mw-block mw-settings-card">
+            <strong>{user.nickname?.trim() || user.email}</strong>
+            {user.nickname?.trim() && <small>{user.email}</small>}
+            <Button danger onClick={()=>void logout()}>退出登录</Button>
+          </div>
+          {manage && <DeviceGrants api={api}/>}
+        </section>
+      </CachedTab>
     </section>
     <nav className="mw-nav" aria-label="应用导航">{tabs.map(({id,label,Icon})=><button key={id} aria-current={page===id?'page':undefined} onClick={()=>go(id)}><span className="mw-tab-icon" aria-hidden="true"><Icon/></span>{label}</button>)}</nav>
   </WorkbenchContext.Provider>

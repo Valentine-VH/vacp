@@ -38,12 +38,14 @@ export function DshTurnProgress({items,thinking,waiting}:{items:Item[];thinking:
       }))}/>
     </details>
   }
+  const tools=items.filter(item=>item.kind==='tool').length
+  const failed=items.filter(item=>item.kind==='compaction' && item.failed).length
   return <div className="dsh-turn-progress">
-    {blocks.length>6 && <details className="dsh-progress-tools">
-      <summary><span>较早的过程 · {blocks.length-6} 项</span><DownOutlined className="dsh-progress-chevron"/></summary>
-      {blocks.slice(0,-6).map(show)}
+    {blocks.length>0 && <details className="dsh-progress-tools dsh-progress-group">
+      <summary><ToolOutlined/><span>执行过程{tools>0 && ' · 工具 '+tools+' 次'}{failed>0 && ' · 整理失败 '+failed+' 次'}</span>
+        <DownOutlined className="dsh-progress-chevron"/></summary>
+      {blocks.map(show)}
     </details>}
-    {blocks.slice(-6).map(show)}
     {thinking && !waiting && <span className="dsh-progress-meta" role="status"><LoadingOutlined/> 模型正在思考</span>}
     {waiting && <span className="dsh-progress-meta" role="status">等待确认</span>}
   </div>

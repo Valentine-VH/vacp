@@ -13,6 +13,7 @@ export type IdentityOption = {
   detail?:string
   device?:string
   online?:boolean
+  status?:string
   disabled?:boolean
   tags?:AgentTag[]
 }
@@ -20,24 +21,25 @@ export type IdentityOption = {
 type AgentIdentity = {
   id:string; name:string; hostName?:string|null; serviceAlias?:string|null
   instanceId?:string|null; email?:string|null; memberName?:string|null
-  client:string; online?:boolean; tags?:AgentTag[]
+  client:string; online?:boolean; status?:string; tags?:AgentTag[]
 }
 
 export function agentOption(agent:AgentIdentity):IdentityOption {
-  const device = deviceLabel(agent,agent.name)
-  const name = agent.memberName || device
+  const name = deviceLabel(agent,agent.name)
   const instance = agent.instanceId || undefined
   return {
-    value:agent.id,kind:'agent',name,instance,online:agent.online,tags:agent.tags,
+    value:agent.id,kind:'agent',name,instance,online:agent.online,status:agent.status,tags:agent.tags,
     label:[name,instance?.slice(0,8)].filter(Boolean).join(' · '),
-    device:device!==name ? device : undefined,
-    detail:[agent.email,agent.client].filter(Boolean).join(' · '),
+    detail:[agent.memberName || agent.email,agent.client].filter(Boolean).join(' · '),
   }
 }
 
-export function IdentityOptionRow({option,prefix,suffix}:{option:IdentityOption;prefix?:string;suffix?:string}) {
+export function IdentityOptionRow({option,prefix,suffix,statusAtEnd=false}:{
+  option:IdentityOption;prefix?:string;suffix?:string;statusAtEnd?:boolean
+}) {
   const {name,label,instance,device,detail,online}=option
-  const status=online===undefined ? undefined : online?'在线':'离线'
+  const status=option.status ?? (online===undefined ? undefined : online?'在线':'离线')
+  const statusLabel=status && <span className="identity-option-status" data-online={online}>{status}</span>
   return <span className="identity-option" title={[prefix,name??label,device,instance,detail,status,suffix].filter(Boolean).join(' · ')}>
     {option.kind==='agent'?<LaptopOutlined aria-hidden/>:<UserOutlined aria-hidden/>}
     <span className="identity-option-content">
@@ -45,11 +47,12 @@ export function IdentityOptionRow({option,prefix,suffix}:{option:IdentityOption;
       {device && <span className="identity-option-detail">{device}</span>}
       <span className="identity-option-meta">
         {detail && <span className="identity-option-detail">{detail}</span>}
-        {status && <span className="identity-option-status" data-online={online}>{status}</span>}
+        {!statusAtEnd && statusLabel}
         {suffix && <span className="identity-option-detail">{suffix}</span>}
       </span>
       {!!option.tags?.length && <span className="identity-option-meta">{option.tags.map(tag=><AgentTagLabel key={tag.id} tag={tag}/>)}</span>}
     </span>
+    {statusAtEnd && statusLabel}
   </span>
 }
 

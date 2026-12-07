@@ -1,6 +1,9 @@
 import { BadGatewayException, BadRequestException, Body, ConflictException, Controller, Delete, Get, Header, HttpCode, NotFoundException, Param, Post, Query, Req, ServiceUnavailableException, StreamableFile } from '@nestjs/common'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { pool } from './database.js'
+import { deploymentDirectory } from './deployment-pairing.js'
 import { requireWorkspaceAccess, type WorkspaceRequest } from './workspace-access.js'
 
 const repositoryPattern = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/i
@@ -147,6 +150,29 @@ async function fetchArchive(source: SavedSource, tag: string, asset: ReleaseAsse
   throw new BadGatewayException('无法完整下载 GitHub Release 安装包')
 }
 
+/** 安装包落盘目录：默认 <部署目录>/plugin-release-assets/<workspace>/，可用 VACP_DEPLOY_DIR 整体改址。 */
+const assetDirectory = (workspace: string) => join(deploymentDirectory(), 'plugin-release-assets', workspace)
+const assetPath = (workspace: string, id: string, host: string, filename: string) =>
+  join(assetDirectory(workspace), `${id}-${host}${filename.toLowerCase().endsWith('.zip') ? '.zip' : '.tgz'}`)
+
+async function saveAsset(workspace: string, id: string, host: string, filename: string, content: Buffer) {
+  const directory = assetDirectory(workspace)
+  await mkdir(directory, { recursive: true, mode: 0o750 })
+  const staging = join(directory, randomUUID() + '.tmp')
+  await writeFile(staging, content, { mode: 0o640 })
+  await rename(staging, assetPath(workspace, id, host, filename))
+}
+
+async function loadAsset(workspace: string, id: string, host: string, filename: string): Promise<Buffer<ArrayBuffer> | undefined> {
+  try {
+    const content = await readFile(assetPath(workspace, id, host, filename))
+    return content as Buffer<ArrayBuffer>
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
+    throw error
+  }
+}
+
 export async function listPluginSources(workspaceId: string) {
   const { rows } = await pool.query<{ source: SavedSource; release: CachedRelease | null }>(
     `SELECT s.source, c.release FROM vacp_plugin_github_sources s
@@ -160,13 +186,22 @@ export async function listPluginSources(workspaceId: string) {
 export async function downloadGitHubPlugin(workspace: string, id: string, target: unknown, sha256: string) {
   const host = pluginHost(target)
   if (!idPattern.test(id) || !sha256Pattern.test(sha256)) throw new NotFoundException('安装包不存在')
-  const { rows: [row] } = await pool.query<{release: CachedRelease; content: Buffer}>(`
+  const { rows: [row] } = await pool.query<{release: CachedRelease; content: Buffer<ArrayBuffer> | null}>(`
     SELECT release,content FROM vacp_plugin_github_releases
     WHERE workspace_id=$1 AND repo_id=$2 AND host=$3 AND release->>'sha256'=$4
   `, [workspace,id,host,sha256])
   if (!row) throw new NotFoundException('安装包已更新或移除，请刷新插件仓库')
-  return new StreamableFile(row.content, {
-    type: mimeType(row.release.filename), length: row.content.length,
+  let content: Buffer<ArrayBuffer> | undefined = await loadAsset(workspace, id, host, row.release.filename)
+  if (!content && row.content) {
+    // 旧版 bytea 存量：迁到文件系统后清空数据库内容列，下一次直接读文件。
+    content = row.content
+    await saveAsset(workspace, id, host, row.release.filename, content)
+    await pool.query(`UPDATE vacp_plugin_github_releases SET content=NULL
+      WHERE workspace_id=$1 AND repo_id=$2 AND host=$3`, [workspace,id,host]).catch(() => {})
+  }
+  if (!content) throw new NotFoundException('安装包文件缺失，请重新同步插件')
+  return new StreamableFile(content, {
+    type: mimeType(row.release.filename), length: content.length,
     disposition: `attachment; filename="${row.release.filename}"`,
   })
 }
@@ -262,16 +297,17 @@ export class AgentPluginGitHubController {
       if(saved && saved.release.id===asset.id && saved.release.tag===latest.tag && saved.release.bytes===asset.bytes &&
         (asset.sha256 ? saved.release.sha256===asset.sha256 : Date.parse(saved.release.syncedAt)>Date.now()-30*60_000))return saved.release
       const { content, sha256 } = await fetchArchive(source, latest.tag, asset)
+      await saveAsset(workspace, id, host, asset.filename, content)
       const release: CachedRelease = { ...asset, sha256, tag: latest.tag, syncedAt: new Date().toISOString() }
       const { rowCount } = await pool.query(`
         INSERT INTO vacp_plugin_github_releases(workspace_id,repo_id,host,release,content)
-        SELECT s.workspace_id,s.repo_id,s.host,$4,$5
+        SELECT s.workspace_id,s.repo_id,s.host,$4,NULL::bytea
         FROM vacp_plugin_github_sources s
-        JOIN vacp_members m ON m.workspace_id=s.workspace_id AND m.user_id=$6
-        WHERE s.workspace_id=$1 AND s.repo_id=$2 AND s.host=$3 AND s.added_at=$7::timestamptz AND s.source=$8::jsonb
+        JOIN vacp_members m ON m.workspace_id=s.workspace_id AND m.user_id=$5
+        WHERE s.workspace_id=$1 AND s.repo_id=$2 AND s.host=$3 AND s.added_at=$6::timestamptz AND s.source=$7::jsonb
           AND m.role IN ('owner','admin') FOR SHARE OF s,m
-        ON CONFLICT (workspace_id,repo_id,host) DO UPDATE SET release=EXCLUDED.release,content=EXCLUDED.content
-      `, [workspace,id,host,release,content,actor.id,addedAt,source])
+        ON CONFLICT (workspace_id,repo_id,host) DO UPDATE SET release=EXCLUDED.release,content=NULL
+      `, [workspace,id,host,release,actor.id,addedAt,source])
       if (!rowCount) throw new ConflictException('插件来源或管理员权限已变更，请刷新后重试')
       return release
     } finally {
@@ -294,7 +330,15 @@ export class AgentPluginGitHubController {
     @Param('id') id: string, @Param('host') target: unknown) {
     await requireWorkspaceAccess(req, workspaceId, true)
     if (!idPattern.test(id)) throw new NotFoundException()
+    const host = pluginHost(target)
+    const { rows: [cached] } = await pool.query<{filename: string | null}>(`
+      SELECT release->>'filename' AS filename FROM vacp_plugin_github_releases
+      WHERE workspace_id=$1 AND repo_id=$2 AND host=$3
+    `, [workspaceId, id, host])
     await pool.query('DELETE FROM vacp_plugin_github_sources WHERE workspace_id=$1 AND repo_id=$2 AND host=$3',
-      [workspaceId, id, pluginHost(target)])
+      [workspaceId, id, host])
+    if (cached?.filename) {
+      await rm(assetPath(workspaceId, id, host, cached.filename), { force: true }).catch(() => {})
+    }
   }
 }

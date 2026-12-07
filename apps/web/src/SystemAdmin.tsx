@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Alert, Button, Card, Divider, Form, Input, InputNumber, Modal, Popconfirm, Space, Spin, Statistic, Switch, Table, Tag } from 'antd'
+import { type Api } from './mobile/transport'
 
 export type PlatformRole = 'super_admin' | 'admin' | 'user'
 const platformRoles = ['super_admin','admin','user'] as const
@@ -18,7 +19,6 @@ export const systemSections = [
 
 type CacheRow={id:string;name:string;quotaMiB:number;ttlHours:number;usedBytes:number;files:number}
 type Section = typeof systemSections[number]['key']
-type Api = <T>(path:string,method?:string,body?:object) => Promise<T>
 type User = {id:string;email:string;nickname:string|null;platformRole:PlatformRole;workspaceCount:number}
 type Workspace = {id:string;name:string;ownerEmail:string|null;memberCount:number}
 type Role = {id:string;scope:string;name:string;description:string;count:number}

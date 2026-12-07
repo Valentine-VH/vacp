@@ -1,8 +1,9 @@
 import { Body, Controller, Delete, GoneException, ForbiddenException, Get, Header, NotFoundException, Query, Param, Patch, Post, Put, Req, Res, StreamableFile, BadRequestException, ConflictException } from '@nestjs/common'
 import {agentOnline} from './agent-presence.js'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import type { Pool, PoolClient } from 'pg'
+import { digest as digestBytes, sniffImageType } from './crypto.js'
 import { pool, inTransaction } from './database.js'
 import { actor, field, uuid } from './identity.js'
 import type { WorkspaceRequest } from './workspace-access.js'
@@ -448,7 +449,7 @@ export class AgentTeamsController {
     const notify = () => { if (!response.writableEnded && !response.write('data: changed\n\n')) response.end() }
     const unsubscribe = watchTeam(id,notify)
     const heartbeat = setInterval(() => {
-      void actor(req).then(actor=>room(pool,workspace,id,actor.id)).then(()=>{
+      void actor(req,true).then(actor=>room(pool,workspace,id,actor.id)).then(()=>{
         if (!response.writableEnded && !response.write(': heartbeat\n\n')) response.end()
       }).catch(()=>response.end())
     },5000)
@@ -469,10 +470,7 @@ export class AgentTeamsController {
   @Header('Cache-Control','no-store')
   async preview(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('id') id:string,@Param('fileId') fileId:string) {
     const {content}=await this.roomFile(req,workspace,id,fileId)
-    const type=content.subarray(0,8).toString('hex')==='89504e470d0a1a0a'?'image/png'
-      : content.subarray(0,3).toString('hex')==='ffd8ff'?'image/jpeg'
-      : /^GIF8[79]a$/.test(content.toString('ascii',0,6))?'image/gif'
-      : content.toString('ascii',0,4)==='RIFF' && content.toString('ascii',8,12)==='WEBP'?'image/webp':null
+    const type=sniffImageType(content)
     if (!type) throw new BadRequestException('无法预览此文件，请下载后打开。')
     return {type,data:content.toString('base64')}
   }
@@ -514,7 +512,7 @@ export class AgentTeamsController {
     const selected=optionalId(input,'agentId')
     const clientMessageId=optionalId(input,'clientMessageId')
     const replyId=optionalId(input,'replyToMessageId')
-    const digest=createHash('sha256').update(JSON.stringify(hasFiles?[content,selected,replyId,input.files]:[content,selected,replyId])).digest('hex')
+    const digest=digestBytes(JSON.stringify(hasFiles?[content,selected,replyId,input.files]:[content,selected,replyId]))
     const saved = await inTransaction(async db=>{
       await member(db,workspace,user.id,true)
       const current = await room(db,workspace,id,user.id,true)

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Alert, Button, Card, Empty, Flex, Input, List, Modal, Popconfirm, Select, Space, Tag, Typography } from 'antd'
+import { type Api } from './mobile/transport'
 
 type Host = 'dsh' | 'opencode'
 type Asset = { id: string; filename: string; bytes: number; sha256: string | null }
@@ -10,7 +11,6 @@ type Source = {
   updatedAt: string | null; archived: boolean; host: Host; release?: CachedRelease | null
 }
 type SearchResults = { items: Source[]; incomplete: boolean }
-type Api = <T>(path: string, method?: string, body?: object) => Promise<T>
 const sourceKey = (source: Source) => source.id + '/' + source.host
 const hostOptions = [{ value: 'dsh', label: 'DeepSeek Harness' }, { value: 'opencode', label: 'OpenCode' }]
 const errorMessage = (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback

@@ -16,7 +16,8 @@ const defaultScope = 'default'
 const ungrouped = 'ungrouped'
 const chatSessionPrefix = 'session-vacp-chat-'
 const grantLimit = 200
-const textLimit = 8000
+const textLimit = 48_000
+const historyWireBudget = 400 * 1024
 const fileLimit = 256 * 1024
 
 function streamText(records) {
@@ -50,7 +51,7 @@ function firstText(event) {
   const source = event.data?.message ?? event.data
   if (!source) return ''
   const text = (source.content ?? []).filter(part => part.type === 'text').map(part => part.text).join('')
-  return text || streamText(source.stream)
+  return text || streamText(event.data?.stream ?? source.stream)
 }
 
 const imageName = /\.(?:png|jpe?g|gif|webp)$/i
@@ -72,6 +73,9 @@ function imageParts(event) {
 
 function message(record) {
   const event = record?.event
+  if (event?.type==='turn/end' && event.data?.reason?.kind==='max-tokens') {
+    return {seq:event.seq,role:'assistant',turn:event.data.turn,text:'',outputLimited:true}
+  }
   if (!event || !['user/message', 'assistant/message','deliverables/presented'].includes(event.type)) return
   if (event.type === 'user/message' && event.data?.source?.kind !== 'user') return
   const text = firstText(event).slice(0, textLimit)
@@ -89,6 +93,20 @@ function message(record) {
     turn:event.data?.turn, tools, thinking,
     ...(wireId ? { wireId } : {}),
     ...(files.length ? { files } : {}) }
+}
+
+function transcriptPage(records,limit,budget=historyWireBudget) {
+  const messages=[]
+  for (let index=records.length-1;index>=0;index--) {
+    const entry=message(records[index])
+    if (!entry) continue
+    budget-=Buffer.byteLength(JSON.stringify(entry))+1
+    if (budget<0 || messages.length===limit) {
+      return {messages:messages.reverse(),before:messages[0]?.seq,trimmed:true}
+    }
+    messages.push(entry)
+  }
+  return {messages:messages.reverse(),before:records[0]?.event?.seq,trimmed:false}
 }
 
 export function availableSessions(items,teamRoot) {
@@ -245,8 +263,11 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           const attempt = frame.assistantStream?.activeAttempt
           thinking=attempt?.stream?.some(item=>item.type==='reasoning-chunks' ||
             (item.type==='chunk' && item.chunk?.type==='reasoning-delta'))===true
-          emit({ type: 'snapshot', messages: frame.records.map(message).filter(Boolean),
-            draft: streamText(attempt?.stream).slice(0, textLimit),
+          let draft=streamText(attempt?.stream).slice(0,textLimit)
+          // Leave room for one complete history entry even when JSON heavily escapes the draft.
+          while (Buffer.byteLength(JSON.stringify(draft))>96*1024) draft=draft.slice(0,Math.floor(draft.length/2))
+          const {messages}=transcriptPage(frame.records,32,historyWireBudget-Buffer.byteLength(JSON.stringify(draft)))
+          emit({ type: 'snapshot', messages,draft,
             thinking,
             running: Boolean(attempt) || latestTurn?.event.type === 'turn/start',
             ...(latestTurn?.event.type==='turn/end' ? turnOutcome(latestTurn.event) : {}) })
@@ -300,6 +321,29 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       watches.delete(id)
       if (notifyEnd) send({ type: 'watch-ended', id })
     }
+  }
+
+  // One backwards history page for the web/app transcript. `before` is the exclusive
+  // upper seq bound (the oldest seq the viewer already holds); the reply carries the
+  // next page cursor so the server can keep paging without exposing host internals.
+  async function historyPage({id,session,before,limit},connection) {
+    const signal=AbortSignal.timeout(9000)
+    const valid=()=>!signal.aborted && !disposed && socket===connection && online && allowed(session)
+    if (!valid()) return
+    let page
+    try {
+      const max=Number.isSafeInteger(limit) && limit>=1 && limit<=48 ? limit : 24
+      page=await controller.page({address:{kind:'session',sessionId:session},
+        ...(Number.isSafeInteger(before) && before>=0 ? {beforeSeq:before} : {}),maxMessages:max},signal)
+    } catch {
+      return // Transient host failure: VACP surfaces a gateway timeout and the next pull-up retries.
+    }
+    if (socket!==connection || !online || disposed || !page || !Array.isArray(page.records)) return
+    const {messages,before:next,trimmed}=transcriptPage(page.records,96)
+    send({type:'history-response',id,session,
+      messages,
+      hasMore:trimmed || page.hasMore===true && page.records.length>0,
+      ...(Number.isSafeInteger(next) ? {before:next} : {})})
   }
 
   async function modelRequest({id,session,selection,permission,teamwork,image,rename,archive,owner},connection) {
@@ -419,6 +463,20 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     if (socket === connection) send({ type: 'receipt', id:requestId, status })
   }
 
+  async function cancel({ id:requestId, session }, connection) {
+    let status = 'rejected'
+    if (typeof controller.cancel === 'function' && allowed(session) &&
+      !disposed && online && socket === connection) {
+      try {
+        const receipt = await controller.cancel({ sessionId: session })
+        if (receipt?.accepted !== false) status = 'accepted'
+      } catch {
+        // Cancellation may race with a turn that just ended; the receipt tells the caller.
+      }
+    }
+    if (socket === connection) send({ type: 'receipt', id:requestId, status })
+  }
+
   async function executeTeam(job, connection) {
     const permitted=teamDirectory && await allowLocalResources(id)
     if (disposed || !online || socket!==connection) return
@@ -493,10 +551,12 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     renewHeartbeat()
     connection.onopen = () => send({ type: 'hello', v: 1, workspace: id, token: account.token, files: true, instance,
       steer:true,chatImages:typeof controller.page==='function' && typeof controller.attachment==='function',
+      history:typeof controller.page==='function',
       renameChat:typeof controller.rename==='function' && Boolean(renameSession),
       archiveChat:Boolean(archiveSession),
       team:!teamControl && Boolean(teamDirectory),teamFiles:Boolean(teamDirectory),teamMembers:Boolean(teamDirectory),
       nativeTeamwork:true,teamDelegation:Boolean(teamDirectory),teamImageRecovery:Boolean(teamControl),modelRouting:Boolean(prepareSessionModel),
+      interrupt:typeof controller.cancel==='function',
       modelPicker:typeof controller.modelCatalog==='function' && typeof controller.projections==='function' && typeof controller.selectModel==='function' })
     connection.onmessage = ({ data }) => {
       if (disposed || socket !== connection || typeof data !== 'string') return
@@ -531,12 +591,14 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           else send({ type: 'watch-ended', id: msg.id })
         }
         if (msg.type === 'prompt') void prompt(msg, connection)
+        if (msg.type === 'cancel') void cancel(msg, connection)
         if (msg.type === 'question-request') {
           const pending=allowed(msg.session) && questions.get(msg.session)
           const accepted=Boolean(pending && pending.answer(msg.question,msg.owner===true))
           send({type:'model-response',id:msg.id,result:accepted})
         }
         if (msg.type === 'model-request') void modelRequest(msg,connection)
+        if (msg.type === 'history-request') void historyPage(msg,connection)
         if (msg.type === 'create') void create(msg, connection)
         if (msg.type === 'team-prompt') void executeTeam(msg,connection)
         if (msg.type === 'team-image-request') void restoreImages(msg,connection).catch(()=>{})
