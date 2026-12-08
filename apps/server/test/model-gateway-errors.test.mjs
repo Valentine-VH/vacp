@@ -89,7 +89,7 @@ test('gateway relays upstream client errors and distinguishes context overflow',
       const reply=await chat()
       assert.equal(reply.status(),400)
       assert.equal(reply.body().error.code,'upstream_rejected')
-      assert.match(reply.body().error.message,/Invalid message format/)
+      assert.equal(reply.body().error.message,'Upstream rejected the request with HTTP 400')
     }
 
     scenario='ratelimit'
@@ -105,7 +105,7 @@ test('gateway relays upstream client errors and distinguishes context overflow',
       assert.equal(reply.status(),502)
       assert.equal(reply.body().error.code,'upstream_error')
       assert.match(reply.body().error.message,/Upstream model request failed/)
-      assert.match(reply.body().error.message,/internal boom/)
+      assert.doesNotMatch(reply.body().error.message,/internal boom/)
     }
   } finally {
     upstream.close()

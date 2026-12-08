@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { dshProgress, groupDshRounds } from '../src/dsh-chat-rounds.ts'
+import {
+  dshProgress, groupDshRounds, formatTokens, formatUsage, sumUsage, slashMenuMatches, slashCommandTarget,
+} from '../src/dsh-chat-rounds.ts'
 
 test('one DSH turn folds tool-bound updates and retains only the final answer', () => {
   const messages=[
@@ -96,4 +98,92 @@ test('the truncated turn retains its last partial reply, including a reply carry
   assert.deepEqual(first.progress.map(message=>message.text),['Checking'])
   assert.equal(next.outputLimited,false)
   assert.equal(next.answer.text,'Continued')
+})
+
+test('usage numbers abbreviate below 10000 and compact to 万/亿 above', () => {
+  assert.equal(formatTokens(0),'0')
+  assert.equal(formatTokens(9999),'9999')
+  assert.equal(formatTokens(10000),'1万')
+  assert.equal(formatTokens(12345),'1.2万')
+  assert.equal(formatTokens(99999),'10万')
+  assert.equal(formatTokens(123456789),'1.2亿')
+})
+
+test('sumUsage totals across replies and stays undefined when absent', () => {
+  assert.equal(sumUsage([undefined,undefined]),undefined)
+  assert.deepEqual(sumUsage([{inputTokens:100,outputTokens:40},{inputTokens:25,outputTokens:5,reasoningTokens:30}]),
+    {inputTokens:125,outputTokens:45,reasoningTokens:30,cacheReadTokens:0,cacheWriteTokens:0})
+})
+
+test('formatUsage shows required input/output and optional extras, compact keeps input/output only', () => {
+  assert.equal(formatUsage(undefined),'')
+  assert.equal(formatUsage({outputTokens:10}),'')
+  assert.equal(formatUsage({inputTokens:1200,outputTokens:340}),'输入 1200 · 输出 340')
+  assert.equal(formatUsage({inputTokens:1200,outputTokens:340},true),'1200/340')
+  assert.equal(formatUsage({inputTokens:25000,outputTokens:340,reasoningTokens:512,cacheReadTokens:8,cacheWriteTokens:0}),
+    '输入 2.5万 · 输出 340 · 思考 512 · 缓存读 8 · 缓存写 0')
+  assert.equal(formatUsage({inputTokens:25000,outputTokens:340,reasoningTokens:512},true),'2.5万/340')
+})
+
+test('slash menu matches by first-token prefix only while it is being typed', () => {
+  const commands=[{name:'deploy',description:'部署'},{name:'describe',description:'描述'},{name:'summarize',description:'总结'}]
+  assert.equal(slashMenuMatches('hello',commands).length,0)
+  assert.equal(slashMenuMatches('/hello',[]).length,0)
+  assert.equal(slashMenuMatches('/',commands).length,3)
+  assert.deepEqual(slashMenuMatches('/de',commands).map(item=>item.name),['deploy','describe'])
+  assert.deepEqual(slashMenuMatches('/deploy',commands).map(item=>item.name),['deploy'])
+  // 首 token 输入结束（出现空白）后不再弹菜单
+  assert.equal(slashMenuMatches('/deploy ',commands).length,0)
+  assert.equal(slashMenuMatches('/deploy now',commands).length,0)
+})
+
+test('slash command send routing matches the first token against known names', () => {
+  const commands=[{name:'deploy',description:'部署'},{name:'summarize',description:'总结'}]
+  assert.equal(slashCommandTarget('hello',commands),undefined)
+  assert.equal(slashCommandTarget('/unknown args',commands),undefined)
+  assert.equal(slashCommandTarget('/',commands),undefined)
+  assert.equal(slashCommandTarget('  /deploy now  ',commands),'/deploy now')
+  assert.equal(slashCommandTarget('/summarize',commands),'/summarize')
+})
+
+test('tool progress items carry detail from trace rows, falling back to message toolCalls by name', () => {
+  const steps=dshProgress([
+    {seq:2,role:'assistant',text:'Checking',tools:true,toolCalls:[{name:'read',detail:'src/app.ts'},{name:'glob',detail:'*.md'}]},
+  ],[
+    {seq:3,type:'tool/call',name:'read',callId:'one',detail:'README.md'},
+    {seq:5,type:'tool/call',name:'glob',callId:'two'},
+  ],true)
+  assert.equal(steps.find(step=>step.kind==='tool' && step.name==='read').detail,'README.md')
+  assert.equal(steps.find(step=>step.kind==='tool' && step.name==='glob').detail,'*.md')
+})
+
+test('command run/done events fold into command items with resolved status', () => {
+  const steps=dshProgress([
+    {seq:2,role:'assistant',text:'',tools:true},
+  ],[
+    {seq:3,type:'command/run',name:'deploy',detail:'--prod'},
+    {seq:5,type:'command/run',name:'test'},
+    {seq:7,type:'command/done',result:'completed',name:'test'},
+    {seq:9,type:'command/done',result:'error',name:'deploy'},
+  ],false)
+  const commands=steps.filter(step=>step.kind==='command')
+  assert.equal(commands.length,2)
+  assert.deepEqual(commands.map(step=>[step.name,step.detail,step.status]),
+    [['deploy','--prod','error'],['test',undefined,'success']])
+})
+
+test('an in-flight command run stays loading while the turn is active', () => {
+  const steps=dshProgress([],[
+    {seq:3,type:'command/run',name:'deploy',detail:'--prod'},
+    {seq:4,type:'command/done',result:'completed',name:'deploy'},
+    {seq:6,type:'command/run',name:'test'},
+  ],true)
+  const commands=steps.filter(step=>step.kind==='command')
+  assert.equal(commands[0].status,'success')
+  assert.equal(commands[1].status,'loading')
+})
+
+test('an orphan command done without a run still renders as a finished command', () => {
+  const steps=dshProgress([],[{seq:3,type:'command/done',result:'error'}],false)
+  assert.deepEqual(steps.map(step=>[step.kind,step.name,step.status]),[['command','命令','error']])
 })

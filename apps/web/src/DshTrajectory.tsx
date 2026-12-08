@@ -14,11 +14,12 @@ const kinds = {
   'step/start':['model','开始步骤'], 'step/end':['model','步骤结束'], 'request/header':['model','请求模型'],
   'assistant/message':['model','助手回复'],
   'tool/call':['tool','调用工具'], 'tool/result':['tool','工具返回'],
+  'command/run':['tool','执行命令'], 'command/done':['tool','命令结束'],
   'context/update':['context','上下文更新'], 'compaction/start':['context','开始压缩'],
   'compaction/end':['context','压缩结束'],
 } as const satisfies Record<string,readonly [Lane,string]>
 export type TraceEntry = {
-  seq:number;time:number;type:keyof typeof kinds;turn?:number;step?:number;name?:string;result?:string;callId?:string;compactionId?:string
+  seq:number;time:number;type:keyof typeof kinds;turn?:number;step?:number;name?:string;result?:string;detail?:string;callId?:string;compactionId?:string
 }
 type TraceMessage = {seq:number;text:string}
 const clock = new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})
@@ -28,6 +29,7 @@ export function toTraceRows(trace:TraceEntry[],messages:TraceMessage[]) {
   const messageText=new Map(messages.map(message=>[message.seq,message.text]))
   const calls=new Map<string,TraceEntry>()
   const compactions=new Map<string,TraceEntry>()
+  const commandRuns=new Map<string,TraceEntry>()
   let model:TraceEntry|undefined, turn:number|undefined, turnStart:TraceEntry|undefined
   return [...trace].sort((a,b)=>a.seq-b.seq).map(entry=>{
     const call=entry.callId && calls.get(entry.callId)
@@ -39,6 +41,16 @@ export function toTraceRows(trace:TraceEntry[],messages:TraceMessage[]) {
       name=call.name
       start=call
       calls.delete(entry.callId)
+    }
+    if (entry.type==='command/run') commandRuns.set(entry.name??'',entry)
+    if (entry.type==='command/done') {
+      // 按命令名配对最近的 run；done 可能不带 name，退回最后一个未完成的 run。
+      const run=commandRuns.get(entry.name??'') ?? [...commandRuns.values()].at(-1)
+      if (run) {
+        name=name??run.name
+        start=run
+        commandRuns.delete(run.name??'')
+      }
     }
     if (entry.type==='request/header') model=entry
     if (entry.type==='assistant/message' && model) {
@@ -184,6 +196,7 @@ export function DshTrajectory({trace,messages}:{trace:TraceEntry[];messages:Trac
             <span className="dsh-trajectory-row-name" data-lane={row.lane}>{row.label}</span>
             {row.turn!==undefined && <Typography.Text type="secondary">{row.turn} 轮{row.step!==undefined && ' / '+row.step+' 步'}</Typography.Text>}
             {row.name && <Typography.Text code>{row.name}</Typography.Text>}
+            {row.detail && <Typography.Text type="secondary" className="dsh-trajectory-detail" title={row.detail}>{row.detail}</Typography.Text>}
             {row.result==='error' && <Tag color="red">失败</Tag>}
             {row.result==='completed' && <Tag color="green">完成</Tag>}
             {['canceled','cancelled','aborted'].includes(row.result??'') && <Tag>已取消</Tag>}

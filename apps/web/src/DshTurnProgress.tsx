@@ -22,6 +22,10 @@ export function DshTurnProgress({items,thinking,waiting}:{items:Item[];thinking:
       if (block.kind==='compaction') return <span key={block.seq} className="dsh-progress-meta">
         {block.failed?'上下文整理失败':'已整理上下文'}{block.duration!==undefined && ' · '+elapsed(block.duration)}
       </span>
+      if (block.kind==='command') return <span key={block.seq} className="dsh-progress-meta" data-status={block.status}>
+        {block.status==='loading'?'正在执行命令':block.status==='error'?'命令失败':'命令'} {block.name}
+        {block.detail && ' · '+block.detail}
+      </span>
       return null
     }
     const failed=block.filter(tool=>tool.status==='error').length
@@ -34,15 +38,16 @@ export function DshTurnProgress({items,thinking,waiting}:{items:Item[];thinking:
       </summary>
       <ThoughtChain items={block.map(tool=>({
         key:String(tool.seq),title:tool.name,status:tool.status,
-        description:tool.duration===undefined?undefined:elapsed(tool.duration),
+        description:[tool.detail,tool.duration===undefined?undefined:elapsed(tool.duration)].filter(Boolean).join(' · ') || undefined,
       }))}/>
     </details>
   }
   const tools=items.filter(item=>item.kind==='tool').length
+  const commands=items.filter(item=>item.kind==='command').length
   const failed=items.filter(item=>item.kind==='compaction' && item.failed).length
   return <div className="dsh-turn-progress">
     {blocks.length>0 && <details className="dsh-progress-tools dsh-progress-group">
-      <summary><ToolOutlined/><span>执行过程{tools>0 && ' · 工具 '+tools+' 次'}{failed>0 && ' · 整理失败 '+failed+' 次'}</span>
+      <summary><ToolOutlined/><span>执行过程{tools>0 && ' · 工具 '+tools+' 次'}{commands>0 && ' · 命令 '+commands+' 次'}{failed>0 && ' · 整理失败 '+failed+' 次'}</span>
         <DownOutlined className="dsh-progress-chevron"/></summary>
       {blocks.map(show)}
     </details>}

@@ -5,14 +5,14 @@ import { playPetCompletion, useNativeBack } from '@vacp/mobile-ui'
 import { forwardRef, memo, useDeferredValue, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ComponentProps, ReactNode } from 'react'
 import { Alert, Button, Card, Drawer, Dropdown, Flex, Input, Menu, Modal, Select, Tag, Tooltip, Typography, type MenuProps } from 'antd'
-import { ArrowLeftOutlined, CheckOutlined, CommentOutlined, DownOutlined, EditOutlined, InboxOutlined, MessageOutlined, NodeIndexOutlined, PaperClipOutlined, PlusOutlined, ReloadOutlined, RightOutlined, SafetyOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, CheckOutlined, CommentOutlined, DeleteOutlined, DownOutlined, EditOutlined, InboxOutlined, MessageOutlined, NodeIndexOutlined, PaperClipOutlined, PlusOutlined, ReloadOutlined, RightOutlined, SafetyOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import type { ConversationsProps } from '@ant-design/x'
 import { ChatComposer, ChatHeading, ChatPanel, RecentConversations, useConversationList, useChatAttachments, type ChatMessage, type ChatFileLimits, type ChatSenderRef, type ChatComposerProps } from './components/chat'
 import { agentOption, IdentityOptionRow, IdentitySelect } from './components/IdentitySelect'
 import { DshSessionTelemetry, type SessionStats } from './DshSessionTelemetry'
 import { DshTrajectory, toTraceRows, type TraceEntry } from './DshTrajectory'
 import { DshTurnProgress } from './DshTurnProgress'
-import { dshProgress, groupDshRounds, type RoundMessage } from './dsh-chat-rounds'
+import { dshProgress, formatUsage, groupDshRounds, slashCommandTarget, slashMenuMatches, sumUsage, type DshCommand, type RoundMessage } from './dsh-chat-rounds'
 import { ConversationActionDialog, conversationDateGroup } from './components/chat/ConversationList'
 import { deviceLabel as formatDeviceLabel } from './components/device-label'
 import { useConversationSearch } from './components/chat/ConversationSearch'
@@ -25,7 +25,8 @@ import {AgentTagLabel,type AgentTag} from './AgentTags'
 import './dsh-conversations.css'
 
 type Session = { id: string; title: string; updatedAt?:number; scope:string; files:boolean; modelPicker:boolean; canChangePermissions?:boolean
-  steer?:boolean; chatImages?:boolean; canRename?:boolean; canArchive?:boolean; writable?:boolean; interrupt?:boolean; group?:string }
+  steer?:boolean; chatImages?:boolean; canRename?:boolean; canArchive?:boolean; writable?:boolean; queueDock?:boolean; group?:string
+  slashCommands?:boolean; queueEdit?:boolean; forkChat?:boolean; stop?:boolean }
 type Device = {online?:boolean; id: string; name: string; hostName?: string; serviceAlias?:string; instanceId?: string }
 type Catalogue = { available:boolean; syncedAt?:number; unavailableReason?:'unauthorized'|'offline'; createScope?:string; sessions:Session[]; availableGroups?:string[] }
 const archiveDetail='将从 DSH 和 VACP 的会话列表移除。聊天记录保留，可在原 DSH 客户端恢复。'
@@ -40,7 +41,7 @@ type ModelCatalogue = {teamwork?:boolean;current:ModelSelection|null;fallback:Mo
   groups:{id:string;name:string;models:(Choice & {reasoning?:{efforts:Choice[];defaultEffort?:string}})[]}[];
   permissions?:{current:string;options:Choice[]}}
 type Frame = { type: 'snapshot'; messages: Message[]; draft: string; running?: boolean; result?:string; thinking?:boolean }
-  | { type: 'message'; message: Message } | { type: 'draft'; text?: string; reset?: boolean; thinking?:boolean }
+  | { type: 'message'; message: Message } | { type: 'draft'; text?: string; reasoning?: string; reset?: boolean; thinking?:boolean }
   | { type: 'authors'; authors:MessageAuthor[] }
   | { type:'question';pending:DshQuestion|null }
   | { type:'owner-action'|'desktop-action' }
@@ -50,6 +51,8 @@ type Frame = { type: 'snapshot'; messages: Message[]; draft: string; running?: b
   | { type: 'telemetry'; stats:SessionStats; trace?:TraceEntry[] }
   | { type: 'trace'; entry:TraceEntry }
   | { type: 'state'; result: string }
+  | { type: 'queue'; items:{id:string;text:string;placement:'queued'|'steering'|'context'}[] }
+  | { type: 'commands'; items:DshCommand[] }
 const scopePath = (scope:string) => scope==='default' ? 'dsh-conversations' : 'workspaces/'+scope+'/dsh-conversations'
 const modelKey = ({provider,model}:ModelSelection) => JSON.stringify([provider,model])
 function turnNotice(result?:string) {
@@ -359,6 +362,18 @@ function ScopedChat({ source,group,groups, groupName, deviceHeading, userId, dev
     setCatalogue(previous=>previous && {...previous,
       sessions:previous.sessions.map(item=>item.id===id && item.scope===scope ? {...item,title} : item)})
   }
+  // 消息分叉：在指定边界复制出新会话，成功后刷新目录并打开新会话。
+  async function forkSession(item:Session,atSeq?:number):Promise<string|undefined> {
+    try {
+      const created=await api<{sessionId:string}>(sessionPath(item)+'/fork','POST',{...(atSeq!==undefined?{atSeq}:{})})
+      catalogueEpoch.current++
+      setRevision(value=>value+1)
+      if (created.sessionId) {rememberPosition();setSelectedSession(created.sessionId);setMobileThreadOpen(true)}
+      return undefined
+    } catch (cause) {
+      return cause instanceof Error?cause.message:'分叉请求失败，请稍后重试'
+    }
+  }
   const conversations: ConversationsProps = {
     groupable: true,
     items: search.matches.map(session => ({ key: session.id, label: session.title, icon:<MessageOutlined />,
@@ -464,8 +479,10 @@ function ScopedChat({ source,group,groups, groupName, deviceHeading, userId, dev
       {channel ? <Conversation key={channel} channel={channel} userId={userId} online={Boolean(session && sessionAvailable(session))}
         deviceLabel={[device && formatDeviceLabel(device,device.name),device?.instanceId?.slice(0,8)].filter(Boolean).join(' · ')}
         writable={session?.writable!==false} modelPicker={session?.modelPicker===true} canChangePermissions={session?.canChangePermissions}
-        canInterrupt={session?.interrupt===true}
+        queueDock={session?.queueDock===true} queueEdit={session?.queueEdit===true} slashCommands={session?.slashCommands===true}
+        stop={session?.stop===true}
         steer={session?.steer===true} chatImages={session?.chatImages===true}
+        onFork={session?.forkChat===true && sessionAvailable(session) ? atSeq=>forkSession(session,atSeq) : undefined}
         onRename={session?.canRename && sessionAvailable(session) ? title=>renameSession(session,title) : undefined}
         onArchive={!compact && session?.canArchive && catalogue?.available ? ()=>setPendingArchive(session) : undefined}
         fileRelay={session?.files === true ? fileRelay : undefined} title={session?.title}
@@ -490,14 +507,22 @@ type DshDraftHandle = {
  * 会话主体（消息列表/轨迹/统计）不再随每个字符重渲染。
  */
 const DshDraftComposer = memo(forwardRef<DshDraftHandle,
-  Omit<ChatComposerProps, 'value' | 'onChange'> & { drafts: Drafts | undefined; channel: string; onEmptyChange?: (empty: boolean) => void }>(
-function DshDraftComposer({ drafts, channel, onEmptyChange, onSubmit, ...rest }, ref) {
+  Omit<ChatComposerProps, 'value' | 'onChange'> & { drafts: Drafts | undefined; channel: string; commands?: DshCommand[]; onEmptyChange?: (empty: boolean) => void }>(
+function DshDraftComposer({ drafts, channel, commands, onEmptyChange, onSubmit, ...rest }, ref) {
   const [text, setText] = useState(drafts?.get(channel)?.text ?? '')
   const current = useRef(text)
   const empty = useRef(!text.trim())
   const input = useRef<ChatSenderRef>(null)
   const last = useRef(onEmptyChange)
   last.current = onEmptyChange
+  // 斜杠命令菜单：draft 以 '/' 开头且首 token 输入中时弹出，前缀过滤，键盘/点击选中补全 '/name '。
+  const [slashIndex, setSlashIndex] = useState(0)
+  const slashItems = slashMenuMatches(text, commands ?? [])
+  const slashList = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (slashIndex >= slashItems.length) setSlashIndex(0) }, [slashItems.length, slashIndex])
+  useEffect(() => {
+    if (slashIndex>0) slashList.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({block:'nearest'})
+  }, [slashIndex])
   useImperativeHandle(ref, () => ({
     get: () => current.current,
     set: value => { apply(typeof value === 'function' ? value(current.current) : value) },
@@ -513,22 +538,68 @@ function DshDraftComposer({ drafts, channel, onEmptyChange, onSubmit, ...rest },
       last.current?.(isEmpty)
     }
   }
-  return <ChatComposer {...rest} value={text} senderRef={input}
-    onChange={value => { current.current = value; setText(value); saveDraft(drafts, channel, { text: value });
-      const isEmpty = !value.trim()
-      if (isEmpty !== empty.current) { empty.current = isEmpty; last.current?.(isEmpty) } }}
-    onSubmit={onSubmit}/>
+  function pickSlash(command: DshCommand) {
+    apply('/' + command.name + ' ')
+    setSlashIndex(0)
+    input.current?.focus({ cursor: 'end' })
+  }
+  return <div className="dsh-composer-anchor">
+    {slashItems.length>0 && <div className="dsh-slash-menu" role="listbox" aria-label="斜杠命令" ref={slashList}>
+      {slashItems.map((command,index)=><button key={command.name} type="button" role="option"
+        className="dsh-slash-item" aria-selected={index===slashIndex}
+        onMouseDown={event=>event.preventDefault()} onClick={()=>pickSlash(command)}>
+        <span className="dsh-slash-name">/{command.name}</span>
+        <span className="dsh-slash-desc">{command.description}</span>
+        {command.hint && <span className="dsh-slash-hint">{command.hint}</span>}
+      </button>)}
+    </div>}
+    <ChatComposer {...rest} value={text} senderRef={input}
+      onChange={value => { current.current = value; setText(value); saveDraft(drafts, channel, { text: value });
+        const isEmpty = !value.trim()
+        if (isEmpty !== empty.current) { empty.current = isEmpty; last.current?.(isEmpty) } }}
+      onKeyDown={event => {
+        if (!slashItems.length) return
+        if (event.key==='ArrowDown') { event.preventDefault(); setSlashIndex(index=>(index+1)%slashItems.length) }
+        else if (event.key==='ArrowUp') { event.preventDefault(); setSlashIndex(index=>(index-1+slashItems.length)%slashItems.length) }
+        else if ((event.key==='Enter' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) || event.key==='Tab') {
+          event.preventDefault()
+          pickSlash(slashItems[Math.min(slashIndex,slashItems.length-1)])
+          return false
+        }
+      }}
+      onSubmit={onSubmit}/>
+  </div>
 }))
 
-function Conversation({ channel, userId, online, api, fileRelay, title, groupName, deviceLabel, conversations, conversationActions, conversationFilter, conversationFooter, writable, modelPicker, canChangePermissions, canInterrupt, steer, chatImages, onRename,onArchive,
+/** 可折叠「思考过程」块：桌面默认折叠，流式出现增量时自动展开并滚到尾部；移动端默认折叠。 */
+function DshReasoning({text,streaming,compact}:{text:string;streaming:boolean;compact:boolean}) {
+  const [open,setOpen]=useState(false)
+  const body=useRef<HTMLPreElement>(null)
+  const seen=useRef('')
+  useEffect(()=>{
+    if (streaming && text!==seen.current) setOpen(true)
+    seen.current=text
+  },[text,streaming])
+  useEffect(()=>{
+    if (open && streaming && body.current) body.current.scrollTop=body.current.scrollHeight
+  },[text,open,streaming])
+  return <details className="dsh-reasoning" data-compact={compact || undefined} open={open}
+    onToggle={event=>setOpen(event.currentTarget.open)}>
+    <summary><span>思考过程</span>{streaming && <em role="status">生成中</em>}</summary>
+    <pre ref={body}>{text}</pre>
+  </details>
+}
+
+function Conversation({ channel, userId, online, api, fileRelay, title, groupName, deviceLabel, conversations, conversationActions, conversationFilter, conversationFooter, writable, modelPicker, canChangePermissions, queueDock, queueEdit, slashCommands, stop, steer, chatImages, onRename,onArchive,onFork,
   mobileThreadOpen, onMobileBack }: {
   channel: string; userId: string; online: boolean; api: Api; fileRelay?: ChatFileLimits; title?: string; groupName?: string; conversations: ConversationsProps;
   conversationActions?:ReactNode; conversationFilter?:ReactNode; conversationFooter?:ReactNode; modelPicker:boolean; canChangePermissions?:boolean; steer:boolean; chatImages:boolean
-  canInterrupt:boolean
+  queueDock:boolean; queueEdit:boolean; slashCommands:boolean; stop:boolean
   mobileThreadOpen:boolean; onMobileBack:()=>void; writable:boolean
   deviceLabel:string
   onRename?:(title:string)=>Promise<void>
   onArchive?:()=>void
+  onFork?:(atSeq:number)=>Promise<string|undefined>
 }) {
   const {transport,drafts,compact,chatStream}=useWorkbench()
   const [rename,setRename]=useState<string>()
@@ -583,10 +654,18 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
     else dropHistoryCache(userId,channel)
   },[userId,channel,messages,earlier.available])
   const [draft, setDraft] = useState('')
+  const [draftReasoning, setDraftReasoning] = useState('')
   const [liveThinking,setLiveThinking]=useState(false)
   const [question,setQuestion]=useState<DshQuestion|null>(null)
   const [waitingMessage,setWaitingMessage]=useState('')
   const [running, setRunning] = useState(false)
+  // 生成中发送的消息进入 DSH 排队（next-turn）；队列条展示这些消息并提供引导按钮。
+  const [queue,setQueue]=useState<{id:string;text:string;placement:'queued'|'steering'|'context'}[]>([])
+  // 会话级斜杠命令目录（commands 帧）；旧插件不推送则保持为空、功能自动关闭。
+  const [commands,setCommands]=useState<DshCommand[]>([])
+  // 队列条的行内编辑与操作中的条目。
+  const [queueEditing,setQueueEditing]=useState<{id:string;text:string}>()
+  const [queueBusyId,setQueueBusyId]=useState<string>()
   const draftInput = useRef<DshDraftHandle>(null)
   const [draftEmpty, setDraftEmpty] = useState(() => !(drafts?.get(channel)?.text ?? '').trim())
   function edit(value:string){draftInput.current?.set(value)}
@@ -650,6 +729,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
           })
           setDraft(frame.draft)
           setLiveThinking(frame.thinking===true)
+          setDraftReasoning('')
           setRunning(frame.running === true)
           setTurnError(frame.running || (hasOutputLimit && frame.result==='max-tokens') ? '' : turnNotice(frame.result))
           setStreamAttempt(0)
@@ -665,7 +745,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
             const next=[...previous.filter(item => item.seq !== frame.message.seq), frame.message]
             return historyLoaded.current ? next : next.slice(-40)
           })
-          if (frame.message.role === 'assistant') setDraft('')
+          if (frame.message.role === 'assistant') { setDraft(''); setDraftReasoning('') }
           break
         case 'authors': {
           const byId=new Map(frame.authors.map(author=>[author.wireId,author]))
@@ -678,6 +758,8 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
         case 'draft':
           if (frame.reset || frame.thinking) setLiveThinking(frame.thinking===true)
           setDraft(previous => frame.reset ? '' : (previous + (frame.text ?? '')).slice(0,48000))
+          // 推理增量与正文增量同样的追加语义；reset 一并清空。
+          setDraftReasoning(previous => frame.reset ? '' : (previous + (frame.reasoning ?? '')).slice(0,48000))
           break
         case 'activity':
           hasOutputLimit = false
@@ -706,9 +788,22 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
           if (liveTurn && frame.result === 'completed') playPetCompletion()
           liveTurn = false
           setDraft('')
+          setDraftReasoning('')
           setLiveThinking(false)
           setRunning(false)
           setTurnError(hasOutputLimit && frame.result==='max-tokens' ? '' : turnNotice(frame.result))
+          break
+        case 'queue':
+          setQueue(frame.items)
+          // 正在编辑的条目若已被处理/移除或服务端文本有变，收起行内编辑。
+          setQueueEditing(previous=>{
+            if (!previous) return previous
+            const item=frame.items.find(entry=>entry.id===previous.id)
+            return item && item.text===previous.text ? previous : undefined
+          })
+          break
+        case 'commands':
+          setCommands(frame.items)
           break
       }
     },attempt=>{setConnected(false);setStreamAttempt(attempt)})
@@ -824,11 +919,14 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
 
   async function send(value: string, mode?: 'steer' | 'queue') {
     if (!writable || busy.current || modelSaving || !connected || !online || (!value.trim() && !attachments.hasFiles)) return
+    const message = value.trim()
+    // 斜杠命令：整行以 '/' 开头且首 token 命中命令目录 → 走 command 端点，不再投递 messages。
+    const slashLine=slashCommandTarget(message,slashCommands?commands:[])
+    if (slashLine) return sendCommand(slashLine)
     busy.current = true
     setPending(true)
     setNotice('')
     setTurnError('')
-    const message = value.trim()
     try {
       let files
       try {
@@ -837,8 +935,8 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
         setNotice(error instanceof Error ? error.message : '附件读取失败')
         return
       }
-      // 运行中默认引导（steer）；排队发送由「排队」按钮显式指定，当前回复完成后才执行。
-      const resolved = mode ?? (running && steer ? 'steer' : 'queue')
+      // 生成中发送即排队（next-turn）：当前回复完成后自动执行；立即引导由队列条的引导按钮触发。
+      const resolved = mode ?? 'queue'
       const key=JSON.stringify([message,files])
       if (attempt.current?.key!==key || attempt.current.mode!==resolved)
         attempt.current={id:chatRequestId(),key,mode:resolved}
@@ -864,7 +962,52 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
     }
   }
 
+  // 斜杠命令执行：matched 且成功 → 清草稿并提示；未命中 → 提示未知命令并保留草稿；失败 → 显示原因并保留草稿。
+  async function sendCommand(line: string) {
+    if (busy.current || modelSaving || !connected || !online) return
+    busy.current = true
+    setPending(true)
+    setNotice('')
+    setTurnError('')
+    try {
+      const result = await api<{matched:boolean;kind?:'success'|'error';text?:string}>(channel+'/command','POST',{line})
+      if (result.matched && result.kind!=='error') {
+        edit('')
+        if (result.text) setNotice(result.text)
+      } else if (result.matched===false) setNotice('未知命令: '+line)
+      else setNotice(result.text || '命令执行失败，请在 DSH 会话中查看详情。')
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : '命令请求失败，请稍后重试')
+    } finally {
+      busy.current = false
+      setPending(false)
+    }
+  }
+
+  // 队列条编辑/移除：PUT {channel}/queue {itemId,action}；失败提示沿用 setNotice。
+  async function updateQueued(itemId: string, action: 'edit'|'remove', text?: string) {
+    if (!queueEdit || busy.current || !connected || !online) return
+    busy.current = true
+    setQueueBusyId(itemId)
+    setNotice('')
+    try {
+      const result = await api<{status:string}>(channel+'/queue','PUT',{itemId,action,...(action==='edit'?{text}:{})})
+      if (result.status==='rejected') setNotice(action==='edit'?'DSH 拒绝了编辑请求，该消息可能已被处理。':'DSH 拒绝了移除请求，该消息可能已被处理。')
+      else if (result.status!=='accepted') setNotice('队列更新待确认，请观察会话状态。')
+      else {
+        if (action==='edit') setQueueEditing(undefined)
+        // 移除成功先做乐观更新，等待 queue 帧对齐。
+        else setQueue(previous=>previous.filter(item=>item.id!==itemId))
+      }
+    } catch (error) { setNotice(error instanceof Error ? error.message : '队列更新失败') }
+    finally { busy.current=false; setQueueBusyId(undefined) }
+  }
+
   const continueTurn=useRef<(seq:number)=>void>(()=>{})
+  // 分叉回调走 ref，避免父组件每次渲染的新函数让 items useMemo 失效。
+  const forkRef=useRef(onFork)
+  forkRef.current=onFork
+  const forkEnabled=Boolean(onFork)
   continueTurn.current=async seq=>{
     if (!writable || !connected || !online || running || question || waitingMessage || continued===seq || busy.current) return
     busy.current=true
@@ -890,20 +1033,38 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
     }
   }
 
-  // 执行中中断当前回合：复用回执通道，DSH 取消正在生成的回复并保留排队消息。
-  const [interrupting,setInterrupting]=useState(false)
-  async function interrupt() {
-    if (!canInterrupt || busy.current || !connected || !online || !running) return
+  // 队列引导：把仍排队（next-turn）的消息立即转为当前回合的引导输入（DSH updateQueue steer）。
+  const [steeringId,setSteeringId]=useState<string>()
+  async function steerQueued(itemId: string) {
+    if (!queueDock || !steer || busy.current || !connected || !online || !running || steeringId) return
     busy.current=true
-    setInterrupting(true)
+    setSteeringId(itemId)
     setNotice('')
     try {
-      const result=await api<{status:string}>(channel+'/interrupt','PUT')
-      if (result.status==='rejected') setNotice('DSH 拒绝了中断请求，请检查会话状态。')
-      else if (result.status!=='accepted') setNotice('中断请求待确认，请观察会话状态。')
-    } catch (error) { setNotice(error instanceof Error ? error.message : '中断请求失败') }
-    finally { busy.current=false; setInterrupting(false) }
+      const result=await api<{status:string}>(channel+'/queue','PUT',{itemId})
+      if (result.status==='rejected') setNotice('DSH 拒绝了引导请求，该消息可能已被处理。')
+      else if (result.status!=='accepted') setNotice('引导请求待确认，请观察会话状态。')
+    } catch (error) { setNotice(error instanceof Error ? error.message : '引导请求失败') }
+    finally { busy.current=false; setSteeringId(undefined) }
   }
+  // 队列条只展示仍在排队（next-turn）的消息；steering/context 已进入当前回合的输入流。
+  const queuedRows=queue.filter(item=>item.placement==='queued')
+
+  // 终止当前回合：处理中发送按钮切换为终止；排队消息保留，取消后按 FIFO 继续。
+  const [stoppingRun,setStoppingRun]=useState(false)
+  async function stopTurn() {
+    if (!stop || !running || !connected || !online || busy.current || stoppingRun) return
+    busy.current=true
+    setStoppingRun(true)
+    setNotice('')
+    try {
+      const result=await api<{status:string}>(channel+'/cancel','POST')
+      if (result.status==='rejected') setNotice('DSH 未接受终止请求，当前回合可能刚刚结束。')
+      else if (result.status!=='accepted') setNotice('终止请求待确认，请观察会话状态。')
+    } catch (error) { setNotice(error instanceof Error ? error.message : '终止请求失败') }
+    finally { busy.current=false; setStoppingRun(false) }
+  }
+  const showStop=stop && running && connected && online && !question && !waitingMessage
 
   const items = useMemo<ChatMessage[]>(() => {
     const rows=toTraceRows(trace,messages)
@@ -934,6 +1095,11 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
       const waiting=round.active && Boolean(question || waitingMessage)
       const files=round.replies.flatMap(filesFor)
       const text=liveText || round.answer?.text || ''
+      // 思考过程：历史回合拼接 replies 的 reasoning；活动回合再接上流式 draftReasoning。
+      const reasoningText=[...round.replies.map(reply=>reply.reasoning ?? '').filter(Boolean),
+        ...(round.active && draftReasoning ? [draftReasoning] : [])].join('\n\n')
+      // 逐回合用量：该回合 replies 的 usage 求和。
+      const usage=formatUsage(sumUsage(round.replies.map(reply=>reply.usage)),compact)
       const progress=(items.length>0 || thinking || waiting) && <DshTurnProgress items={items} thinking={thinking} waiting={waiting}/>
       const canContinue=round.outputLimited && round.position===lastEvent && writable && !running && !question && !waitingMessage && continued!==round.position
       const outputNotice=round.outputLimited && <div className="dsh-output-limit">
@@ -941,10 +1107,19 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
         {canContinue && <Button size="small" disabled={!connected || !online || pending}
           onClick={()=>continueTurn.current(round.position)}>继续生成</Button>}
       </div>
-      if (!text && !progress && !files.length && !round.active && !outputNotice) continue
+      // 已完成回合的「从此处分支」操作：POST {channel}/fork {atSeq}，由 ScopedChat 刷新目录并打开新会话。
+      const fork=forkEnabled && !round.active && (round.answer || round.outputLimited) && connected && online ? {
+        key:'fork',label:compact?undefined:'从此处分支',icon:<NodeIndexOutlined/>,
+        onItemClick:()=>{ const atSeq=round.answer?.seq ?? round.position
+          void forkRef.current?.(atSeq).then(error=>{ if (error) setNotice(error) }) },
+      } : undefined
+      if (!text && !progress && !files.length && !round.active && !outputNotice && !reasoningText && !usage) continue
       history.push({position:round.position,message:{
         id:'dsh-'+round.id,role:'assistant',text,progress:round.active?progress:undefined,
-        afterBody:<>{outputNotice}{!round.active && progress}</>,timestamp:round.answer && timestamp(round.answer.seq),
+        reasoning:reasoningText ? <DshReasoning text={reasoningText} streaming={active && Boolean(draftReasoning)} compact={compact}/> : undefined,
+        afterBody:<>{outputNotice}{!round.active && progress}{usage && <div className="dsh-usage" aria-label="本轮 Token 用量">{usage}</div>}</>,
+        actions:fork?[fork]:undefined,
+        timestamp:round.answer && timestamp(round.answer.seq),
         status:active ? liveText ? 'streaming' : 'loading' : undefined,
         files:files.filter(file=>!file.previewPath),
         delivery:files.some(file=>file.previewPath) ? {path:channel+'/images',imagesOnly:true,
@@ -953,7 +1128,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
       }})
     }
     return history.sort((a,b)=>a.position-b.position).map(({message})=>message)
-  }, [messages,trace,running,connected,draft,liveThinking,question,waitingMessage,chatImages,channel,writable,continued,online,pending])
+  }, [messages,trace,running,connected,draft,draftReasoning,liveThinking,question,waitingMessage,chatImages,channel,writable,continued,online,pending,compact,forkEnabled])
   const connectedToSession = connected && online
   const activeRun = running && connectedToSession && !question && !waitingMessage
   const connectionLabel = connectedToSession ? '已连接' : !online ? '设备离线' : streamAttempt>3 ? '未连接' : streamAttempt ? '正在重连' : '正在连接'
@@ -1009,13 +1184,52 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
       {notice && <Alert type="warning" title={notice} showIcon />}
       {turnError && <Alert type="warning" title={turnError} showIcon />}
     </Flex>}
-    composerNode={!writable || question || waitingMessage ? undefined : <DshDraftComposer ref={draftInput} drafts={drafts} channel={channel}
+    composerNode={!writable || question || waitingMessage ? undefined : <>
+      {queueDock && queuedRows.length>0 && <div className="dsh-queue-dock" role="list" aria-label="排队消息，当前回复完成后执行">
+        {queuedRows.map(item=> queueEditing?.id===item.id ? (
+          <div key={item.id} className="dsh-queue-row dsh-queue-editing" role="listitem">
+            <Input size="small" aria-label="编辑排队消息" maxLength={8000} value={queueEditing.text}
+              onChange={event=>setQueueEditing({id:item.id,text:event.target.value})}
+              onPressEnter={()=>{ if (queueEditing.text.trim()) void updateQueued(item.id,'edit',queueEditing.text) }}/>
+            <Tooltip title="保存编辑">
+              <Button size="small" type="text" className="dsh-queue-steer" icon={<CheckOutlined/>} aria-label="保存编辑"
+                loading={queueBusyId===item.id} disabled={!queueEditing.text.trim()}
+                onClick={()=>void updateQueued(item.id,'edit',queueEditing.text)}/>
+            </Tooltip>
+            <Button size="small" type="text" aria-label="取消编辑" disabled={queueBusyId===item.id}
+              onClick={()=>setQueueEditing(undefined)}>取消</Button>
+          </div>
+        ) : (
+          <div key={item.id} className="dsh-queue-row" role="listitem">
+            <span className="dsh-queue-text" title={item.text}>{item.text}</span>
+            {queueEdit && <>
+              <Tooltip title="编辑排队消息">
+                <Button size="small" type="text" className="dsh-queue-steer" icon={<EditOutlined/>}
+                  aria-label="编辑排队消息" disabled={queueBusyId!==undefined}
+                  onClick={()=>setQueueEditing({id:item.id,text:item.text})}/>
+              </Tooltip>
+              <Tooltip title="移除">
+                <Button size="small" type="text" className="dsh-queue-steer" icon={<DeleteOutlined/>}
+                  aria-label="移除排队消息" loading={queueBusyId===item.id}
+                  disabled={queueBusyId!==undefined && queueBusyId!==item.id}
+                  onClick={()=>void updateQueued(item.id,'remove')}/>
+              </Tooltip>
+            </>}
+            <Tooltip title={running ? '立即作为引导输入当前生成，不再等待本轮结束' : '当前回复完成后自动执行'}>
+              <Button size="small" type="text" className="dsh-queue-steer" icon={<ThunderboltOutlined/>}
+                aria-label="引导发送" loading={steeringId===item.id}
+                disabled={!running || !steer || steeringId!==undefined}
+                onClick={()=>void steerQueued(item.id)}/>
+            </Tooltip>
+          </div>
+        ))}
+      </div>}
+      <DshDraftComposer ref={draftInput} drafts={drafts} channel={channel} commands={slashCommands?commands:undefined}
       onEmptyChange={setDraftEmpty} onSubmit={value => void send(value)} compact={compact}
-      disabled={!connected || !online || modelSaving} submitting={pending || interrupting}
-      generating={running} onStop={canInterrupt ? () => void interrupt() : undefined}
-      onQueue={running && steer ? () => void send(draftInput.current?.get() ?? '', 'queue') : undefined}
-      placeholder={running ? steer ? '补充指令，由 DSH 在后续步骤处理…' : '发送后排队，当前回复完成后处理…' : compact ? '输入消息…' : '给原会话发消息'}
-      submitLabel={running ? steer ? '发送引导' : '排队发送' : undefined} maxLength={8000}
+      disabled={!connected || !online || modelSaving} submitting={pending}
+      stopping={showStop} onStop={()=>void stopTurn()}
+      placeholder={running ? '生成中，发送后排队，当前回复完成后执行…' : compact ? '输入消息…' : '给原会话发消息'}
+      submitLabel={running ? '排队发送' : undefined} maxLength={8000}
       tools={<>
         {permissionEditable ? <Dropdown trigger={['click']} placement="topLeft" disabled={settingsDisabled}
           menu={{items:permissionItems,selectable:true,selectedKeys:permission?[permission]:[],onClick:({key})=>void savePermission(key)}}
@@ -1032,7 +1246,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
       </>}
       endTools={modelPicker && (compact ? modelButton : <Dropdown trigger={['click']} placement="topRight" disabled={settingsDisabled}
         menu={{items:settingsItems,triggerSubMenuAction:'click'}} onOpenChange={refreshChoices}>{modelButton}</Dropdown>)}
-      attachments={attachments.props} />} />
+      attachments={attachments.props} /></>}/>
     {compact && modelPicker && <Drawer title="模型与协作" placement="bottom" size="auto" open={modelSheetOpen}
       onClose={()=>setModelSheetOpen(false)} destroyOnHidden styles={{body:{padding:'0 12px 12px',maxHeight:'60dvh'}}}>
       <Menu aria-label="会话模型设置" mode="inline" inlineIndent={12} selectable={false} disabled={settingsDisabled}

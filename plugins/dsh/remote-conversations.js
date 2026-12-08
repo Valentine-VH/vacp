@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { createVacpClient } from './account-client.js'
 import { isDshOwner } from './owner.js'
 import { imageBytes, readPresented, syncTeamWorkspaces, isTeamDirectory, sessionTeamwork, recoverTeamImages, runTeamPrompt, teamPresets, teamSessionPrefix, teamStepPolicy } from './team-run.js'
-import { sessionStats, traceEvent } from './session-telemetry.js'
+import { sessionStats, traceEvent, argSummary } from './session-telemetry.js'
 
 const route = '/api/vacp-plugin/conversations'
 const workspaceId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
@@ -71,6 +71,17 @@ function imageParts(event) {
   })
 }
 
+// 逐回合 token 用量：仅保留白名单内的安全非负整数，缺省字段静默丢弃。
+function usageOf(usage) {
+  if (!usage || typeof usage!=='object') return
+  const picked={}
+  for (const key of ['inputTokens','outputTokens','reasoningTokens','cacheReadTokens','cacheWriteTokens']) {
+    const value=usage[key]
+    if (Number.isSafeInteger(value) && value>=0) picked[key]=value
+  }
+  return Object.keys(picked).length ? picked : undefined
+}
+
 function message(record) {
   const event = record?.event
   if (event?.type==='turn/end' && event.data?.reason?.kind==='max-tokens') {
@@ -86,13 +97,26 @@ function message(record) {
   const tools = source?.content?.some(part=>part.type==='tool-call') === true
   const thinking = source?.content?.some(part=>part.type==='reasoning') === true
   if (!text && !files.length && !tools && !thinking) return
+  // 协议 v2：assistant 消息补充推理正文、工具调用摘要与逐回合用量（均为可选增量字段）。
+  const assistant = event.type !== 'user/message'
+  const reasoning = assistant ? (source?.content ?? []).filter(part=>part.type==='reasoning')
+    .map(part=>typeof part.text==='string'?part.text:'').join('').slice(0,16000) : ''
+  const toolCalls = assistant ? (source?.content ?? [])
+    .filter(part=>part.type==='tool-call' && typeof part?.name==='string').slice(0,16).map(part=>{
+      const detail=argSummary(part.arguments)
+      return {name:part.name,...(detail?{detail}:{})}
+    }) : []
+  const usage = assistant ? usageOf(event.data?.usage) : undefined
   const rpcId = event.data?.source?.rpcId
   const wireId = event.type === 'user/message' && typeof rpcId === 'string' &&
     /^vacp:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(rpcId) ? rpcId.slice(5) : undefined
   return { seq: event.seq, role: event.type === 'user/message' ? 'user' : 'assistant', text,
     turn:event.data?.turn, tools, thinking,
     ...(wireId ? { wireId } : {}),
-    ...(files.length ? { files } : {}) }
+    ...(files.length ? { files } : {}),
+    ...(reasoning ? { reasoning } : {}),
+    ...(toolCalls.length ? { toolCalls } : {}),
+    ...(usage ? { usage } : {}) }
 }
 
 function transcriptPage(records,limit,budget=historyWireBudget) {
@@ -155,7 +179,7 @@ async function sessionFiles(fileUploads,sessionId,files,signal,valid) {
   return content
 }
 
-export function connectDshChannel(controller, fileUploads, account, id, shares, isAvailable, instance, teamDirectory, canCreate, createSession, listGroups, prepareSessionModel, getPermissions, allowLocalResources, questions, teamControl, chatControl, renameSession, archiveSession) {
+export function connectDshChannel(controller, fileUploads, account, id, shares, isAvailable, instance, teamDirectory, canCreate, createSession, listGroups, prepareSessionModel, getPermissions, allowLocalResources, questions, teamControl, chatControl, renameSession, archiveSession, commandsService) {
   const url = new URL('/api/v1/dsh-connector/ws', account.address)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   let socket
@@ -254,6 +278,40 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
         }
       },150)
     }
+    // 排队条（DSH QueueDock 的远端投影）：从宿主被动状态读取 next-turn 队列，
+    // 在快照与收件箱/回合事件后刷新，变化时推送一条 queue 帧给 VACP。
+    const queueReadable = typeof controller.state==='function' && typeof controller.updateQueue==='function'
+    let queueTimer, readingQueue=false, queueDirty=false, lastQueue
+    function publishQueue(items) {
+      const fingerprint=JSON.stringify(items)
+      if (fingerprint===lastQueue) return
+      lastQueue=fingerprint
+      emit({type:'queue',items})
+    }
+    function refreshQueue() {
+      if (!queueReadable) return
+      queueDirty=true
+      if (readingQueue || queueTimer || abort.signal.aborted) return
+      queueTimer=setTimeout(async()=>{
+        queueTimer=undefined
+        readingQueue=true
+        queueDirty=false
+        try {
+          const state=await controller.state({sessionId:session},abort.signal)
+          if (!Array.isArray(state?.queue)) return
+          publishQueue(state.queue.flatMap(item=>{
+            const text=(item.content ?? []).filter(part=>part?.type==='text').map(part=>part.text).join('').slice(0,8000)
+            return typeof item?.id==='string' ? [{id:item.id,text,
+              placement:item.placement==='steering' || item.placement==='context' ? item.placement : 'queued'}] : []
+          }))
+        } catch {
+          // The previous queue view stays until the host state becomes readable again.
+        } finally {
+          readingQueue=false
+          if (queueDirty) refreshQueue()
+        }
+      },120)
+    }
     try {
       for await (const frame of controller.follow({
         address: { kind: 'session', sessionId: session }, maxMessages: 16, assistantStream: true,
@@ -272,10 +330,13 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
             running: Boolean(attempt) || latestTurn?.event.type === 'turn/start',
             ...(latestTurn?.event.type==='turn/end' ? turnOutcome(latestTurn.event) : {}) })
           emit(questionFrame(questions.get(session)?.card,owner))
+          // 快照就绪后推送一次本会话可用命令目录（宿主注入了命令服务时）。
+          if (commandsService) void pushCommands(watches.get(id))
           emit({type:'model',current:frame.projections?.values?.modelSelection?.next??null})
           const permission=frame.projections?.values?.permissions?.currentValue
           if (permission) emit({type:'permission',current:permission})
           publishStats(frame.projections?.values,frame.records.map(record=>traceEvent(record.event)).filter(Boolean).slice(-80))
+          refreshQueue()
         } else if (frame.type === 'event') {
           const trace=traceEvent(frame.event)
           if (trace) {
@@ -284,6 +345,8 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           }
           const entry = message(frame)
           if (entry) emit({ type: 'message', message: entry })
+          // 队列只在收件箱增删与回合边界后重读；投递中的引导不需要新帧。
+          if (['agent/inbox/spliced','user/message','turn/start','turn/end'].includes(frame.event?.type)) refreshQueue()
           if (frame.event?.type === 'turn/start') emit({ type: 'activity' })
           if (frame.event?.type === 'turn/end') {
             emit({ type: 'state', ...turnOutcome(frame.event) })
@@ -303,9 +366,13 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           if (part.type === 'start') emit({ type: 'activity' })
           if (part.type === 'chunk' && part.chunk?.type === 'text-delta') {
             emit({ type: 'draft', text: part.chunk.text.slice(0, textLimit) })
-          } else if (part.type==='chunk' && part.chunk?.type==='reasoning-delta' && !thinking) {
-            thinking=true
-            emit({type:'draft',thinking:true})
+          } else if (part.type==='chunk' && part.chunk?.type==='reasoning-delta') {
+            // 协议 v2：除 thinking 翻转外，把推理增量作为独立 draft 流推送（截断 48000）。
+            if (!thinking) {
+              thinking=true
+              emit({type:'draft',thinking:true})
+            }
+            if (typeof part.chunk.text==='string' && part.chunk.text) emit({type:'draft',reasoning:part.chunk.text.slice(0,48000)})
           } else if (part.type !== 'chunk') {
             thinking=false
             emit({ type: 'draft', reset: true })
@@ -318,6 +385,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       const notifyEnd=!abort.signal.aborted && socket===connection
       abort.abort()
       clearTimeout(statsTimer)
+      clearTimeout(queueTimer)
       watches.delete(id)
       if (notifyEnd) send({ type: 'watch-ended', id })
     }
@@ -463,18 +531,103 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     if (socket === connection) send({ type: 'receipt', id:requestId, status })
   }
 
+  // 队列条操作：引导（steer）、编辑（edit，仅文本 1..8000 且非空白）与移除（remove）。
+  async function queueUpdate({ id:requestId, session, itemId, action='steer', text }, connection) {
+    let status = 'rejected'
+    const target = action==='steer' ? {kind:'steer'}
+      : action==='edit' && typeof text==='string' && text.length>=1 && text.length<=8000 && text.trim()
+        ? {kind:'edit',content:[{type:'text',text}]}
+      : action==='remove' ? {kind:'remove'} : undefined
+    if (target && typeof controller.updateQueue === 'function' && typeof controller.state === 'function' && allowed(session) &&
+      typeof itemId === 'string' && itemId.length <= 200 && !disposed && online && socket === connection) {
+      try {
+        const receipt = await controller.updateQueue({ sessionId: session, itemId, action: target },
+          AbortSignal.timeout(7500))
+        if (receipt?.accepted !== false) status = 'accepted'
+      } catch {
+        // The item may have just been admitted, or the turn stopped accepting steering.
+      }
+    }
+    if (socket === connection) send({ type: 'receipt', id:requestId, status })
+  }
+
+  // 终止当前回合：转发宿主 controller.cancel；排队消息保留，取消后按 FIFO 继续。
   async function cancel({ id:requestId, session }, connection) {
     let status = 'rejected'
     if (typeof controller.cancel === 'function' && allowed(session) &&
       !disposed && online && socket === connection) {
       try {
-        const receipt = await controller.cancel({ sessionId: session })
+        const receipt = await controller.cancel({ sessionId: session }, AbortSignal.timeout(7500))
         if (receipt?.accepted !== false) status = 'accepted'
       } catch {
         // Cancellation may race with a turn that just ended; the receipt tells the caller.
       }
     }
     if (socket === connection) send({ type: 'receipt', id:requestId, status })
+  }
+
+  // 斜杠命令：resolveAgent 后交给宿主命令服务执行；未命中或抛错一律回 matched:false。
+  async function commandRequest({ id:requestId, session, line }, connection) {
+    let result={matched:false}
+    if (allowed(session) && typeof line==='string' && line.length>=1 && line.length<=500 && line.startsWith('/') &&
+      commandsService && typeof commandsService.execute==='function' && typeof controller.resolveAgent==='function' &&
+      !disposed && online && socket===connection) {
+      try {
+        const resolved=await controller.resolveAgent(session)
+        if (resolved?.agent && !disposed && online && socket===connection) {
+          const outcome=await commandsService.execute(resolved.agent,line,[],AbortSignal.timeout(10000))
+          if (outcome?.result && ['success','error'].includes(outcome.result.kind)) {
+            result={matched:true,kind:outcome.result.kind,
+              ...(typeof outcome.result.text==='string' && outcome.result.text ? {text:outcome.result.text.slice(0,2000)} : {})}
+          }
+        }
+      } catch {
+        // 命令执行失败按未命中处理，不向远端暴露宿主诊断。
+      }
+    }
+    if (socket===connection) send({type:'command-response',id:requestId,result})
+  }
+
+  // 会话分叉：省略 atSeq 时由宿主取最近完成回合的前缀。
+  async function forkRequest({ id:requestId, session, atSeq }, connection) {
+    let sessionId
+    if (allowed(session) && typeof controller.fork==='function' &&
+      (atSeq===undefined || (Number.isSafeInteger(atSeq) && atSeq>=0)) &&
+      !disposed && online && socket===connection) {
+      try {
+        const forked=await controller.fork({sessionId:session,...(atSeq!==undefined?{atSeq}:{})},
+          AbortSignal.timeout(15000))
+        if (typeof forked?.sessionId==='string') sessionId=forked.sessionId
+      } catch {
+        // 分叉失败：回执不带 sessionId，服务端映射为 409/504。
+      }
+    }
+    if (socket===connection) send({type:'fork-response',id:requestId,...(sessionId?{sessionId}:{})})
+  }
+
+  // 每会话命令目录：watch 快照后推送一次；commands/change 事件经链接的 commandsChanged 去抖重推。
+  async function pushCommands(watch) {
+    if (!commandsService || typeof commandsService.list!=='function' || typeof controller.resolveAgent!=='function' ||
+      !watch || watch.abort.signal.aborted || !online || disposed) return
+    try {
+      const resolved=await controller.resolveAgent(watch.session)
+      if (!resolved?.agent || watch.abort.signal.aborted || !online || disposed) return
+      const items=(await commandsService.list(resolved.agent))
+        .filter(item=>typeof item?.name==='string').slice(0,100)
+        .map(item=>({name:item.name,description:item.description,hint:item.input?.hint}))
+      if (!watch.abort.signal.aborted && !disposed && online) send({type:'frame',id:watch.id,frame:{type:'commands',items}})
+    } catch {
+      // 目录读取失败时保留上一次推送，等待 commands/change 重试。
+    }
+  }
+  let commandsTimer
+  function commandsChanged() {
+    if (!online || !commandsService || disposed) return
+    clearTimeout(commandsTimer)
+    commandsTimer=setTimeout(()=>{
+      commandsTimer=undefined
+      for (const watch of watches.values()) if (!watch.abort.signal.aborted && allowed(watch.session)) void pushCommands(watch)
+    },500)
   }
 
   async function executeTeam(job, connection) {
@@ -556,7 +709,11 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       archiveChat:Boolean(archiveSession),
       team:!teamControl && Boolean(teamDirectory),teamFiles:Boolean(teamDirectory),teamMembers:Boolean(teamDirectory),
       nativeTeamwork:true,teamDelegation:Boolean(teamDirectory),teamImageRecovery:Boolean(teamControl),modelRouting:Boolean(prepareSessionModel),
-      interrupt:typeof controller.cancel==='function',
+      queueDock:typeof controller.updateQueue==='function' && typeof controller.state==='function',
+      queueEdit:typeof controller.updateQueue==='function' && typeof controller.state==='function',
+      stopChat:typeof controller.cancel==='function',
+      slashCommands:Boolean(commandsService) && typeof controller.resolveAgent==='function',
+      forkChat:typeof controller.fork==='function',
       modelPicker:typeof controller.modelCatalog==='function' && typeof controller.projections==='function' && typeof controller.selectModel==='function' })
     connection.onmessage = ({ data }) => {
       if (disposed || socket !== connection || typeof data !== 'string') return
@@ -591,7 +748,10 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           else send({ type: 'watch-ended', id: msg.id })
         }
         if (msg.type === 'prompt') void prompt(msg, connection)
+        if (msg.type === 'queue-update') void queueUpdate(msg, connection)
         if (msg.type === 'cancel') void cancel(msg, connection)
+        if (msg.type === 'command-request') void commandRequest(msg, connection)
+        if (msg.type === 'fork-request') void forkRequest(msg, connection)
         if (msg.type === 'question-request') {
           const pending=allowed(msg.session) && questions.get(msg.session)
           const accepted=Boolean(pending && pending.answer(msg.question,msg.owner===true))
@@ -632,10 +792,13 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       for (const watch of watches.values()) if (!allowed(watch.session)) watch.abort.abort()
       publish()
     },
+    // 宿主命令目录变化：去抖后对所有活跃 watch 且已共享的会话重推目录。
+    commandsChanged,
     close() {
       disposed = true
       clearTimeout(timer)
       clearTimeout(heartbeat)
+      clearTimeout(commandsTimer)
       teamRun?.abort()
       for (const watch of watches.values()) watch.abort.abort()
       socket?.close()
@@ -770,6 +933,8 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
   const key = 'vacp-remote/' + ctx.profileContext.name
   const connected = new Map()
   const questions=mountQuestionBridge(ctx,connected)
+  // 运行时探测宿主命令服务：避免 inject 硬依赖，服务缺席时斜杠命令能力位为 false。
+  const commandsService = typeof ctx.get==='function' ? ctx.get('commands') : ctx.commands
   let saved = new Map()
   let creationScopes = new Set()
   let groupGrants = new Map()
@@ -877,6 +1042,8 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
     if (entry && updatedAt>entry.updatedAt) nativeEntries.set(session,{...entry,updatedAt})
     refreshSoon()
   }, { global: true })
+  // 命令目录变化：各链接自行去抖后重推活跃会话的 commands 帧。
+  ctx.on('commands/change', () => { for (const link of connected.values()) link.commandsChanged?.() }, { global: true })
 
   async function saveScopeRecord(shares, creation, groups, includeUngrouped = shareUngrouped,
     groupSettings = { creation:creationGroups, members:workspaceMemberGroups, readOnly:readOnlyGroups, permissions:memberPermissionGroups, paused:pausedGroups },
@@ -1057,7 +1224,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
             await ctx.workspaceRegistry.archiveSession(session)
             return true
           } finally {archiving=false}
-        }) : undefined))
+        }) : undefined, commandsService))
       }
     }
   }

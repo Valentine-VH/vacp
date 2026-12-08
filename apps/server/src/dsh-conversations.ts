@@ -15,10 +15,11 @@ import { bindTeamDevice,disableTeamDevice,claimTeamDshTask,delegateTeamDshTask,f
 import { defaultScope, memberAccess, canCreateIn, canOperateSession, canSeeSession, canChangePermissions, canConfigureChat, canRenameChat, sessionView,
   visibleGroups, traceTypes, statFields,
   type Scope, type SharedSession, type LocalGroup, type ChatSettings, type Delivery, type TeamSettings, type FileCard, type Message,
-  type ModelSelection, type Choice, type PermissionSettings, type ModelCatalogue, type TraceEntry, type SessionStats, type Frame, type Watch } from './dsh-session-access.js'
+  type ModelSelection, type Choice, type PermissionSettings, type ModelCatalogue, type TraceEntry, type SessionStats, type Frame, type Watch,
+  type TokenUsage } from './dsh-session-access.js'
 
 export type { Device, ChatAccess } from './dsh-session-access.js'
-import type { Device, ChatAccess } from './dsh-session-access.js'
+import type { Device, ChatAccess, QueuedItem } from './dsh-session-access.js'
 
 const sessionId = (id: unknown): id is string => typeof id === 'string' && /^[a-z0-9_-]{1,160}$/i.test(id)
 const wireLimit = 512 * 1024
@@ -56,18 +57,23 @@ function readChoices(values:unknown):Choice[] {
 }
 
 function readTrace(value:unknown):TraceEntry|undefined {
-  const {seq,time,type,turn,step,name,result,callId,compactionId}=object(value)
+  const {seq,time,type,turn,step,name,result,callId,compactionId,detail}=object(value)
   const kind=traceTypes.find(entry=>entry===type)
   if (!kind || typeof seq!=='number' || !Number.isSafeInteger(seq) || seq<0 ||
     typeof time!=='number' || !Number.isSafeInteger(time) || time<0 || time>8.64e15) return
+  // command/run 必须携带命令名；command/done 必须携带 completed/error 结果，否则整条丢弃。
+  const nameOk=typeof name==='string' && /^[\w./:-]{1,100}$/.test(name)
+  if (kind==='command/run' && !nameOk) return
+  if (kind==='command/done' && result!=='completed' && result!=='error') return
   return {seq,time,type:kind,
     ...(typeof turn==='number' && Number.isSafeInteger(turn) && turn>=0?{turn}:{}),
     ...(typeof step==='number' && Number.isSafeInteger(step) && step>=0?{step}:{}),
-    ...(typeof name==='string' && /^[\w./:-]{1,100}$/.test(name) && (kind==='request/header' || kind==='tool/call')?{name}:{}),
+    ...(nameOk && (kind==='request/header' || kind==='tool/call' || kind==='command/run' || kind==='command/done')?{name}:{}),
     ...(typeof callId==='string' && /^[\w./:-]{1,100}$/.test(callId) && (kind==='tool/call' || kind==='tool/result')?{callId}:{}),
     ...(typeof compactionId==='string' && /^[\w./:-]{1,100}$/.test(compactionId) &&
       (kind==='compaction/start' || kind==='compaction/end')?{compactionId}:{}),
     ...(typeof result==='string' && ['completed','error','canceled','cancelled','aborted'].includes(result)?{result}:{}),
+    ...(typeof detail==='string' && detail.length<=200?{detail}:{}),
   }
 }
 
@@ -91,8 +97,21 @@ function readModelCatalogue(value:unknown):ModelCatalogue|undefined {
     }) }
 }
 
+// v2 用量白名单：仅保留安全非负整数，其余字段静默丢弃。
+const usageFields=['inputTokens','outputTokens','reasoningTokens','cacheReadTokens','cacheWriteTokens'] as const
+function readUsage(value:unknown):TokenUsage|undefined {
+  const raw=object(value)
+  const usage:TokenUsage={}
+  for (const key of usageFields) {
+    const count=raw[key]
+    if (typeof count==='number' && Number.isSafeInteger(count) && count>=0) usage[key]=count
+  }
+  return Object.keys(usage).length ? usage : undefined
+}
+
 function readMessage(value: unknown): Message | undefined {
-  const {seq, role, text, files: rawFiles, wireId, turn, tools, thinking, outputLimited} = object(value)
+  const {seq, role, text, files: rawFiles, wireId, turn, tools, thinking, outputLimited,
+    reasoning, toolCalls: rawToolCalls, usage: rawUsage} = object(value)
   if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0 ||
     (role !== 'user' && role !== 'assistant') || typeof text !== 'string' || text.length > 48000) return
   const files = Array.isArray(rawFiles) ? rawFiles.slice(0, 12).flatMap(item => {
@@ -100,11 +119,21 @@ function readMessage(value: unknown): Message | undefined {
     return validFilename(name) && typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes >= 0
       ? [{ name, bytes, ...(typeof image==='number' && Number.isInteger(image) && image>=0 && image<12 ? {image} : {}) }] : []
   }) : []
+  // v2 扩展仅对 assistant 消息生效；非法子项静默丢弃，不丢整帧。
+  const toolCalls = role==='assistant' && Array.isArray(rawToolCalls) ? rawToolCalls.slice(0,16).flatMap(item => {
+    const { name, detail } = object(item)
+    if (typeof name!=='string' || !name.length || name.length>100) return []
+    return [{ name, ...(typeof detail==='string' && detail.length<=200 ? {detail} : {}) }]
+  }) : []
+  const usage = role==='assistant' ? readUsage(rawUsage) : undefined
   return {seq, role, text, ...(files.length ? { files } : {}),
     ...(typeof turn==='number' && Number.isSafeInteger(turn) && turn>=0 ? {turn} : {}),
     ...(tools===true ? {tools} : {}), ...(thinking===true ? {thinking} : {}),
     ...(role==='assistant' && outputLimited===true ? {outputLimited} : {}),
-    ...(role==='user' && typeof wireId==='string' && uuid.test(wireId) ? {wireId} : {})}
+    ...(role==='user' && typeof wireId==='string' && uuid.test(wireId) ? {wireId} : {}),
+    ...(role==='assistant' && typeof reasoning==='string' && reasoning.length<=16000 ? {reasoning} : {}),
+    ...(toolCalls.length ? {toolCalls} : {}),
+    ...(usage ? {usage} : {})}
 }
 
 
@@ -161,29 +190,42 @@ function readFrame(value: unknown): Frame | undefined {
   if (frame.type === 'draft') {
     if (frame.reset === true) return { type: 'draft', reset: true }
     if (frame.thinking===true) return {type:'draft',thinking:true}
+    // v2：推理增量与文本增量同样的追加语义，与 text 分支并列。
+    if (typeof frame.reasoning === 'string' && frame.reasoning.length <= 48000) return { type: 'draft', reasoning: frame.reasoning }
     if (typeof frame.text === 'string' && frame.text.length <= 48000) return { type: 'draft', text: frame.text }
   }
   if (frame.type === 'state' && typeof frame.result === 'string' && frame.result.length <= 40) {
     return { type: 'state', result: frame.result }
   }
+  if (frame.type === 'queue' && Array.isArray(frame.items) && frame.items.length <= 32) {
+    const items = frame.items.flatMap(value => {
+      const { id, text, placement } = object(value)
+      if (typeof id !== 'string' || id.length > 200 || typeof text !== 'string' || text.length > 8000 ||
+        (placement !== 'queued' && placement !== 'steering' && placement !== 'context')) return []
+      return [{ id, text, placement: placement as QueuedItem['placement'] }]
+    })
+    return { type: 'queue', items }
+  }
+  // v2 命令目录：命令目录不含敏感数据，经 watch.emit 直接转发（watch 已通过 canSeeSession 门控）。
+  if (frame.type === 'commands' && Array.isArray(frame.items) && frame.items.length <= 100) {
+    const items = frame.items.flatMap(value => {
+      const { name, description, hint } = object(value)
+      if (typeof name !== 'string' || !/^[a-z][a-z0-9_-]{1,63}$/.test(name) ||
+        typeof description !== 'string' || description.length > 300) return []
+      return [{ name, description, ...(typeof hint==='string' && hint.length<=120 ? {hint} : {}) }]
+    })
+    return { type: 'commands', items }
+  }
 }
 
-// 短 TTL 缓存：心跳与设备列表会高频重复同一 (workspace, account, instance) 的权限联查。
-// TTL 明显小于 5s 心跳周期，撤销/关闭账号最迟在一个心跳周期内生效。
+// 合并并发查询。下一次读取重新校验撤销状态和设备别名。
 const pendingScopes=new Map<string,Promise<Scope|undefined>>()
-const scopeCache=new Map<string,{expires:number,value:Scope|undefined}>()
-const scopeTTL=4_000
 function scope(workspace:string,account:{tokenHash:string}|{id:string},instanceId?:string) {
-  if(!('id' in account))return readScope(workspace,account)
+  if(!('id' in account))return readScope(workspace,account,instanceId)
   const key=workspace+'/'+account.id+'/'+(instanceId??'')
-  const cached=scopeCache.get(key)
-  if(cached && cached.expires>Date.now()) return Promise.resolve(cached.value)
   const existing=pendingScopes.get(key)
   if(existing)return existing
-  const result=readScope(workspace,account,instanceId).then(value=>{
-    scopeCache.set(key,{expires:Date.now()+scopeTTL,value})
-    return value
-  }).finally(()=>pendingScopes.delete(key))
+  const result=readScope(workspace,account,instanceId).finally(()=>pendingScopes.delete(key))
   pendingScopes.set(key,result)
   return result
 }
@@ -333,6 +375,16 @@ function receive(device: Device, msg: Record<string, unknown>) {
     if (pending && device.sessions.has(pending.session)) pending.finish(msg)
     return
   }
+  if (msg.type==='command-response') {
+    const pending=device.commandQueries.get(msg.id)
+    if (pending && device.sessions.has(pending.session)) pending.finish(msg.result)
+    return
+  }
+  if (msg.type==='fork-response') {
+    const pending=device.forkQueries.get(msg.id)
+    if (pending && device.sessions.has(pending.session)) pending.finish(msg)
+    return
+  }
   if (msg.type==='team-files-received' && device.teamNode) {
     device.teamFiles.get(msg.id)?.()
     return
@@ -473,6 +525,8 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
       for (const watch of device.watches.values()) watch.end()
       for (const query of device.modelQueries.values()) query.finish()
       for (const query of device.historyQueries.values()) query.finish()
+      for (const query of device.commandQueries.values()) query.finish()
+      for (const query of device.forkQueries.values()) query.finish()
       device.teamChange?.finish()
       device.chatChange?.finish()
       device.imageRequest?.finish()
@@ -513,7 +567,9 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
           modelRouting: msg.modelRouting===true,modelPicker:msg.modelPicker===true,modelQueries:new Map(),
           historyQueries:new Map(),history:msg.history===true,
           steer:msg.steer===true,chatImages:msg.chatImages===true,renameChat:msg.renameChat===true,archiveChat:msg.archiveChat===true,
-          interrupt:msg.interrupt===true }
+          queueDock:msg.queueDock===true,slashCommands:msg.slashCommands===true,queueEdit:msg.queueEdit===true,
+          stopChat:msg.stopChat===true,
+          forkChat:msg.forkChat===true,commandQueries:new Map(),forkQueries:new Map() }
         const key = deviceKey(device.workspace, device.routeId)
         devices.get(key)?.ws.close(4001, 'replaced')
         devices.set(key, device)
@@ -529,22 +585,12 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
   }
 }
 
-// 请求内共享同一份成员关系读取：同一 HTTP 请求中多次 chatAccess 只查一次库。
-// 不跨请求缓存，成员角色变更对下一个请求立即生效。
-const requestChatAccess=new WeakMap<WorkspaceRequest,Map<string,Promise<ChatAccess>>>()
-
 async function chatAccess(req: WorkspaceRequest, workspace?: string):Promise<ChatAccess> {
   const user = await actor(req)
   if (workspace===defaultScope) return {userId:user.id,spaces:new Map<string,string>(),managedSpaces:new Set<string>()}
   if (workspace!==undefined && !uuid.test(workspace)) throw new NotFoundException()
-  let scoped=requestChatAccess.get(req)
-  if (!scoped) { scoped=new Map(); requestChatAccess.set(req,scoped) }
-  const key=workspace??'all'
-  const existing=scoped.get(key)
-  if (existing) return existing
-  const reading=readChatAccess(user.id,workspace)
-  scoped.set(key,reading)
-  return reading
+  // The same request also lives through SSE heartbeats. Recheck current membership.
+  return readChatAccess(user.id,workspace)
 }
 
 async function readChatAccess(userId:string,workspace?:string):Promise<ChatAccess> {
@@ -1022,12 +1068,115 @@ export class DshConversationsController {
     else response.flushHeaders()
   }
 
-  @Put(':device/:session/interrupt')
-  async interrupt(@Req() req: WorkspaceRequest, @Param('workspace') workspace = defaultScope,
-    @Param('device') id: string, @Param('session') session: string) {
+  @Put(':device/:session/queue')
+  async steerQueued(@Req() req: WorkspaceRequest, @Param('workspace') workspace = defaultScope,
+    @Param('device') id: string, @Param('session') session: string,
+    @Body() body?: { itemId?: unknown; action?: unknown; text?: unknown }) {
+    // 队列操作：steer 把仍排队（next-turn）的消息立即作为当前回合的引导输入（v1 行为不变）；
+    // edit/remove 由 v2 插件的 updateQueue 扩展支持，按 queueEdit 能力位门控。
     const {device,userId} = await getDevice(req, workspace, id, session)
     if (!canOperateSession(device,userId,device.sessions.get(session))) throw new ForbiddenException('该会话仅供查看')
-    if (!device.interrupt) throw new ConflictException('请更新 DSH 的 VACP 插件，以中断正在生成的回复')
+    const {action} = object(body)
+    const mode = action===undefined ? 'steer' : action
+    if (mode!=='steer' && mode!=='edit' && mode!=='remove') throw new BadRequestException('队列操作无效')
+    if (!device.queueDock) throw new ConflictException('请更新 DSH 的 VACP 插件，以在队列中引导消息')
+    if (mode==='steer' && !device.steer) throw new ConflictException('请更新 DSH 插件后使用运行中引导')
+    if ((mode==='edit' || mode==='remove') && !device.queueEdit)
+      throw new ConflictException('请更新 DSH 的 VACP 插件，以编辑或移除队列消息')
+    if (typeof body?.itemId !== 'string' || !body.itemId.trim() || body.itemId.length > 200)
+      throw new BadRequestException('排队消息无效')
+    const text = body?.text
+    if (mode==='edit' && (typeof text!=='string' || text.length<1 || text.length>8000 || !text.trim()))
+      throw new BadRequestException('请输入 1 至 8000 个字符的新消息内容')
+    const delivery = await new Promise<Delivery>(resolve => {
+      const wireId = randomUUID()
+      const timer = setTimeout(() => settle('unknown'), 8000)
+      function settle(status: Delivery) {
+        clearTimeout(timer)
+        device.prompts.delete(wireId)
+        resolve(status)
+      }
+      device.prompts.set(wireId, settle)
+      // steer 沿用 v1 线格式（不带 action 字段），保证旧插件继续工作。
+      if (!tell(device, { type: 'queue-update', id: wireId, session, itemId: body.itemId,
+        ...(mode!=='steer' ? {action:mode} : {}), ...(mode==='edit' ? {text} : {}) })) settle('rejected')
+    })
+    if (delivery === 'rejected') throw new ConflictException(
+      mode==='edit' ? 'DSH 未接受编辑，该消息可能已被处理。' :
+      mode==='remove' ? 'DSH 未接受移除，该消息可能已被处理。' :
+      'DSH 拒绝了引导请求，该消息可能已被处理。')
+    if (mode!=='steer' && delivery === 'unknown')
+      throw new HttpException('DSH 未确认队列更新，请稍后重试', HttpStatus.GATEWAY_TIMEOUT)
+    return { status: delivery }
+  }
+
+  @Post(':device/:session/command')
+  @HttpCode(200)
+  async command(@Req() req: WorkspaceRequest, @Param('workspace') workspace = defaultScope,
+    @Param('device') id: string, @Param('session') session: string, @Body() body?: { line?: unknown }) {
+    // 斜杠命令：转发给宿主命令服务执行。前端负责判定 slash 行；服务端不拦截以 / 开头的普通消息。
+    const {line} = object(body)
+    if (typeof line!=='string' || !line.length || line.length>500 || !line.startsWith('/'))
+      throw new BadRequestException('命令行须以 / 开头，且不超过 500 字符')
+    const {device,userId} = await getDevice(req, workspace, id, session)
+    if (!canOperateSession(device,userId,device.sessions.get(session))) throw new ForbiddenException('该会话仅供查看')
+    if (!device.slashCommands) throw new ConflictException('请更新 DSH 的 VACP 插件，以使用斜杠命令')
+    if (device.commandQueries.size>=8) throw new HttpException('客户端正忙，请稍后重试',HttpStatus.TOO_MANY_REQUESTS)
+    const requestId=randomUUID()
+    const result=await new Promise<unknown>(resolve=>{
+      const timer=setTimeout(()=>finish(),12_000)
+      function finish(value?:unknown) {
+        clearTimeout(timer)
+        device.commandQueries.delete(requestId)
+        resolve(value)
+      }
+      device.commandQueries.set(requestId,{session,finish})
+      if (!tell(device,{type:'command-request',id:requestId,session,line})) finish()
+    })
+    if (result===undefined) throw new HttpException('DSH 未返回命令结果，请稍后重试',HttpStatus.GATEWAY_TIMEOUT)
+    const outcome=object(result)
+    if (outcome.matched!==true) return {matched:false}
+    const kind=outcome.kind==='success' || outcome.kind==='error' ? outcome.kind : undefined
+    const text=typeof outcome.text==='string' && outcome.text.length ? outcome.text.slice(0,2000) : undefined
+    return {matched:true,...(kind ? {kind} : {}),...(text!==undefined ? {text} : {})}
+  }
+
+  @Post(':device/:session/fork')
+  @HttpCode(200)
+  async fork(@Req() req: WorkspaceRequest, @Param('workspace') workspace = defaultScope,
+    @Param('device') id: string, @Param('session') session: string, @Body() body?: { atSeq?: unknown }) {
+    // 消息分叉：产生的新会话由插件的下一次 catalog 推送出现，服务端不主动建目录。
+    const {atSeq} = object(body)
+    if (atSeq!==undefined && (typeof atSeq!=='number' || !Number.isSafeInteger(atSeq) || atSeq<0))
+      throw new BadRequestException('分叉位置无效')
+    const {device} = await getDevice(req, workspace, id, session)
+    if (!device.forkChat) throw new ConflictException('请更新 DSH 的 VACP 插件，以使用消息分叉')
+    if (device.forkQueries.size>=8) throw new HttpException('客户端正忙，请稍后重试',HttpStatus.TOO_MANY_REQUESTS)
+    const requestId=randomUUID()
+    const result=await new Promise<unknown>(resolve=>{
+      const timer=setTimeout(()=>finish(),15_000)
+      function finish(value?:unknown) {
+        clearTimeout(timer)
+        device.forkQueries.delete(requestId)
+        resolve(value)
+      }
+      device.forkQueries.set(requestId,{session,finish})
+      if (!tell(device,{type:'fork-request',id:requestId,session,...(atSeq!==undefined ? {atSeq} : {})})) finish()
+    })
+    const forked=object(result).sessionId
+    if (result===undefined) throw new HttpException('DSH 未确认分叉，请稍后重试',HttpStatus.GATEWAY_TIMEOUT)
+    if (typeof forked!=='string' || !sessionId(forked)) throw new ConflictException('DSH 未确认分叉，请稍后重试')
+    return {sessionId:forked}
+  }
+
+  @Post(':device/:session/cancel')
+  @HttpCode(200)
+  async cancel(@Req() req: WorkspaceRequest, @Param('workspace') workspace = defaultScope,
+    @Param('device') id: string, @Param('session') session: string) {
+    // 终止当前回合：排队消息保留，宿主取消后按 FIFO 继续。
+    const {device,userId} = await getDevice(req, workspace, id, session)
+    if (!canOperateSession(device,userId,device.sessions.get(session))) throw new ForbiddenException('该会话仅供查看')
+    if (!device.stopChat) throw new ConflictException('请更新 DSH 的 VACP 插件，以终止当前处理')
     const delivery = await new Promise<Delivery>(resolve => {
       const wireId = randomUUID()
       const timer = setTimeout(() => settle('unknown'), 8000)
@@ -1039,7 +1188,8 @@ export class DshConversationsController {
       device.prompts.set(wireId, settle)
       if (!tell(device, { type: 'cancel', id: wireId, session })) settle('rejected')
     })
-    if (delivery === 'rejected') throw new ConflictException('DSH 拒绝了中断请求，请检查会话状态。')
+    if (delivery === 'rejected') throw new ConflictException('DSH 未接受终止请求，当前回合可能刚刚结束。')
+    if (delivery === 'unknown') throw new HttpException('DSH 未确认终止，请观察会话状态', HttpStatus.GATEWAY_TIMEOUT)
     return { status: delivery }
   }
 

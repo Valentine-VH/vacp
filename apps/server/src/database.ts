@@ -323,7 +323,6 @@ export async function migrateIdentity() {
       task_id uuid UNIQUE REFERENCES vacp_mock_tasks(id) ON DELETE SET NULL, created_at timestamptz NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS vacp_chat_messages_recent ON vacp_chat_messages(room_id,created_at DESC,id DESC);
-    CREATE INDEX IF NOT EXISTS vacp_chat_messages_sequence ON vacp_chat_messages(room_id,sequence);
     CREATE TABLE IF NOT EXISTS vacp_team_files (
       id uuid PRIMARY KEY,
       message_id uuid NOT NULL REFERENCES vacp_chat_messages(id) ON DELETE CASCADE,

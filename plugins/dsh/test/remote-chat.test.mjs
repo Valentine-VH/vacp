@@ -51,8 +51,8 @@ test('a native output limit preserves committed stream text in live and reopened
   assert.deepEqual(prompts,[{sessionId:'shared',requestId:'vacp:continue1',mode:'queue',content:[{type:'text',text:'继续'}]}])
 })
 
-test('a cancel request interrupts the shared session and answers with a receipt', async t=>{
-  const packets=[], cancelled=[]
+test('queue frames follow the host inbox and a steer request answers with a receipt', async t=>{
+  const packets=[], steered=[]
   let socket
   class Socket {
     static OPEN=1
@@ -66,11 +66,16 @@ test('a cancel request interrupts the shared session and answers with a receipt'
   const original=globalThis.WebSocket
   globalThis.WebSocket=Socket
   t.after(()=>{globalThis.WebSocket=original})
+  let queue=[{id:'item-1',placement:'queued',content:[{type:'text',text:'稍后处理'}]}]
   const controller={
-    async *follow(){},
-    async page(){return {records:[]}},
-    async prompt(){return {accepted:true}},
-    async cancel(request){cancelled.push(request);return {accepted:true}},
+    async *follow(){
+      yield {type:'snapshot',records:[]}
+      yield {type:'event',event:{seq:5,type:'agent/inbox/spliced',data:{}}}
+      // 真实宿主的流保持打开；挂起等待避免 finally 提前清理去抖定时器。
+      await new Promise(()=>{})
+    },
+    async state(){return {queue}},
+    async updateQueue(request){steered.push(request);queue=[];return {accepted:true}},
   }
   const shared=new Map([['shared',{id:'shared',groups:[]}]])
   const link=connectDshChannel(controller,null,{address:'http://localhost:3320',token:'test'},'default',()=>shared,()=>true,{},
@@ -79,16 +84,21 @@ test('a cancel request interrupts the shared session and answers with a receipt'
   socket.onopen()
   socket.receive({type:'welcome',v:1})
   const hello=packets.find(packet=>packet.type==='hello')
-  assert.equal(hello.interrupt,true)
-  socket.receive({type:'cancel',id:'stop1',session:'shared'})
-  await setImmediate()
-  assert.deepEqual(cancelled,[{sessionId:'shared'}])
-  assert.deepEqual(packets.at(-1),{type:'receipt',id:'stop1',status:'accepted'})
+  assert.equal(hello.queueDock,true)
+  socket.receive({type:'watch',id:'watcher',session:'shared',owner:true})
+  await new Promise(resolve=>setTimeout(resolve,300))
+  const frames=packets.filter(packet=>packet.type==='frame').map(packet=>packet.frame)
+  assert.deepEqual(frames.filter(frame=>frame.type==='queue').map(frame=>frame.items),
+    [[{id:'item-1',text:'稍后处理',placement:'queued'}]])
+  socket.receive({type:'queue-update',id:'steer1',session:'shared',itemId:'item-1'})
+  await new Promise(resolve=>setTimeout(resolve,50))
+  assert.deepEqual(steered,[{sessionId:'shared',itemId:'item-1',action:{kind:'steer'}}])
+  assert.equal(packets.find(packet=>packet.id==='steer1')?.status,'accepted')
   // 未共享的会话一律拒绝，不做宿主调用。
-  socket.receive({type:'cancel',id:'stop2',session:'private'})
-  await setImmediate()
-  assert.equal(cancelled.length,1)
-  assert.deepEqual(packets.at(-1),{type:'receipt',id:'stop2',status:'rejected'})
+  socket.receive({type:'queue-update',id:'steer2',session:'private',itemId:'item-1'})
+  await new Promise(resolve=>setTimeout(resolve,50))
+  assert.equal(steered.length,1)
+  assert.equal(packets.find(packet=>packet.id==='steer2')?.status,'rejected')
 })
 
 test('steering targets the original shared session and image requests resolve through its recorded message', async t=>{

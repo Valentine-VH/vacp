@@ -1,6 +1,6 @@
 import { BadGatewayException, BadRequestException, Body, ConflictException, Controller, Delete, Get, Header, HttpCode, NotFoundException, Param, Post, Query, Req, ServiceUnavailableException, StreamableFile } from '@nestjs/common'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pool } from './database.js'
 import { deploymentDirectory } from './deployment-pairing.js'
@@ -152,21 +152,25 @@ async function fetchArchive(source: SavedSource, tag: string, asset: ReleaseAsse
 
 /** 安装包落盘目录：默认 <部署目录>/plugin-release-assets/<workspace>/，可用 VACP_DEPLOY_DIR 整体改址。 */
 const assetDirectory = (workspace: string) => join(deploymentDirectory(), 'plugin-release-assets', workspace)
-const assetPath = (workspace: string, id: string, host: string, filename: string) =>
-  join(assetDirectory(workspace), `${id}-${host}${filename.toLowerCase().endsWith('.zip') ? '.zip' : '.tgz'}`)
+const assetPath = (workspace: string, id: string, host: string, sha256: string) =>
+  join(assetDirectory(workspace), `${id}-${host}-${sha256}`)
 
-async function saveAsset(workspace: string, id: string, host: string, filename: string, content: Buffer) {
+async function saveAsset(workspace: string, id: string, host: string, sha256: string, content: Buffer) {
   const directory = assetDirectory(workspace)
   await mkdir(directory, { recursive: true, mode: 0o750 })
   const staging = join(directory, randomUUID() + '.tmp')
-  await writeFile(staging, content, { mode: 0o640 })
-  await rename(staging, assetPath(workspace, id, host, filename))
+  try {
+    await writeFile(staging, content, { mode: 0o640 })
+    await rename(staging, assetPath(workspace, id, host, sha256))
+  } finally {
+    await rm(staging, {force:true}).catch(() => {})
+  }
 }
 
-async function loadAsset(workspace: string, id: string, host: string, filename: string): Promise<Buffer<ArrayBuffer> | undefined> {
+async function loadAsset(workspace: string, id: string, host: string, sha256: string): Promise<Buffer<ArrayBuffer> | undefined> {
   try {
-    const content = await readFile(assetPath(workspace, id, host, filename))
-    return content as Buffer<ArrayBuffer>
+    const content = await readFile(assetPath(workspace, id, host, sha256))
+    return createHash('sha256').update(content).digest('hex')===sha256 ? content as Buffer<ArrayBuffer> : undefined
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
     throw error
@@ -191,14 +195,7 @@ export async function downloadGitHubPlugin(workspace: string, id: string, target
     WHERE workspace_id=$1 AND repo_id=$2 AND host=$3 AND release->>'sha256'=$4
   `, [workspace,id,host,sha256])
   if (!row) throw new NotFoundException('安装包已更新或移除，请刷新插件仓库')
-  let content: Buffer<ArrayBuffer> | undefined = await loadAsset(workspace, id, host, row.release.filename)
-  if (!content && row.content) {
-    // 旧版 bytea 存量：迁到文件系统后清空数据库内容列，下一次直接读文件。
-    content = row.content
-    await saveAsset(workspace, id, host, row.release.filename, content)
-    await pool.query(`UPDATE vacp_plugin_github_releases SET content=NULL
-      WHERE workspace_id=$1 AND repo_id=$2 AND host=$3`, [workspace,id,host]).catch(() => {})
-  }
+  const content=await loadAsset(workspace, id, host, sha256) ?? row.content
   if (!content) throw new NotFoundException('安装包文件缺失，请重新同步插件')
   return new StreamableFile(content, {
     type: mimeType(row.release.filename), length: content.length,
@@ -295,9 +292,10 @@ export class AgentPluginGitHubController {
         SELECT release FROM vacp_plugin_github_releases WHERE workspace_id=$1 AND repo_id=$2 AND host=$3
       `,[workspace,id,host])
       if(saved && saved.release.id===asset.id && saved.release.tag===latest.tag && saved.release.bytes===asset.bytes &&
-        (asset.sha256 ? saved.release.sha256===asset.sha256 : Date.parse(saved.release.syncedAt)>Date.now()-30*60_000))return saved.release
+        (asset.sha256 ? saved.release.sha256===asset.sha256 : Date.parse(saved.release.syncedAt)>Date.now()-30*60_000) &&
+        await stat(assetPath(workspace,id,host,saved.release.sha256)).then(file=>file.size===asset.bytes,()=>false))return saved.release
       const { content, sha256 } = await fetchArchive(source, latest.tag, asset)
-      await saveAsset(workspace, id, host, asset.filename, content)
+      await saveAsset(workspace, id, host, sha256, content)
       const release: CachedRelease = { ...asset, sha256, tag: latest.tag, syncedAt: new Date().toISOString() }
       const { rowCount } = await pool.query(`
         INSERT INTO vacp_plugin_github_releases(workspace_id,repo_id,host,release,content)
@@ -331,14 +329,7 @@ export class AgentPluginGitHubController {
     await requireWorkspaceAccess(req, workspaceId, true)
     if (!idPattern.test(id)) throw new NotFoundException()
     const host = pluginHost(target)
-    const { rows: [cached] } = await pool.query<{filename: string | null}>(`
-      SELECT release->>'filename' AS filename FROM vacp_plugin_github_releases
-      WHERE workspace_id=$1 AND repo_id=$2 AND host=$3
-    `, [workspaceId, id, host])
     await pool.query('DELETE FROM vacp_plugin_github_sources WHERE workspace_id=$1 AND repo_id=$2 AND host=$3',
       [workspaceId, id, host])
-    if (cached?.filename) {
-      await rm(assetPath(workspaceId, id, host, cached.filename), { force: true }).catch(() => {})
-    }
   }
 }

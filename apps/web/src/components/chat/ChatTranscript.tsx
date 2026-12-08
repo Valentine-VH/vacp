@@ -31,6 +31,8 @@ export type ChatMessage = {
   summaryLabel?: string
   progress?: ReactNode
   afterBody?: ReactNode
+  /** 助手消息正文上方的内容（DSH 思考过程折叠块等）。 */
+  reasoning?: ReactNode
   steps?: ThoughtChainProps['items']
   sources?: SourcesProps['items']
   files?: ChatFile[]
@@ -86,6 +88,7 @@ const MessageContent = memo(function MessageContent({ message }: { message: Chat
     collectLinks={!message.sources?.length} teamFiles={Boolean(message.delivery)}/> : null
   return <Flex vertical gap={8}>
     {message.quote}
+    {assistant && message.reasoning}
     {assistant && message.summary && <Think expanded={summaryExpanded} onExpand={setSummaryExpanded}
       title={<button type="button" className="vacp-chat-disclosure" aria-expanded={summaryExpanded}>{message.summaryLabel??'运行摘要'}</button>}>
       {message.summary}

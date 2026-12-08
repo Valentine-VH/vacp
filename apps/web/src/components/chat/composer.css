@@ -37,3 +37,12 @@
 @media (pointer: coarse) {
   .vacp-compose-suggestions .ant-cascader-menu-item { min-height: 44px; }
 }
+
+/* 终止按钮图标：实心圆角方块（处理中把发送按钮替换为终止）。 */
+.vacp-chat-stop-icon {
+  display: inline-block;
+  width: 11px; height: 11px;
+  border-radius: 2px;
+  background: currentColor;
+  vertical-align: -1px;
+}

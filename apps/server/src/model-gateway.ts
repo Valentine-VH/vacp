@@ -13,6 +13,25 @@ import { gatewayUsage, trackGatewayUsage } from './gateway-usage.js'
 import { digest, localEncryptionKey } from './crypto.js'
 const gatewayLogger = new Logger('ModelGateway')
 
+async function contextLimitError(response: Response) {
+  const reader = response.body?.getReader()
+  if (!reader) return false
+  let text = ''
+  let remaining = 4096
+  const decoder = new TextDecoder()
+  try {
+    while (remaining > 0) {
+      const {done,value} = await reader.read()
+      if (done) break
+      const prefix = value.subarray(0, remaining)
+      remaining -= prefix.byteLength
+      text += decoder.decode(prefix, {stream:true})
+    }
+    return /context[_ ]length|maximum context|context window|too many (input )?tokens|input.*too long|requested.*tokens.*exceed/i.test(text)
+  } catch { return false }
+  finally { void reader.cancel().catch(() => {}) }
+}
+
 function upstreamErrorCode(error: unknown): string {
   if (!(error instanceof Error)) return 'UNKNOWN'
   const cause = error.cause ?? error
@@ -609,19 +628,18 @@ export class ModelGatewayController {
       const upstream = await fetch(url,request)
       stage = 'response'
       if (!upstream.ok || !upstream.body) {
-        let detail = ''
-        try { detail = (await upstream.text()).trim() } catch { detail = '' }
-        detail = detail.replace(/\s+/g,' ').slice(0,300)
-        gatewayLogger.warn(`route=${route.id} upstream_status=${upstream.status}${detail ? ' upstream_detail='+detail.slice(0,200) : ''}`)
+        const rejected = upstream.status>=400 && upstream.status<500 && upstream.status!==429
+        const contextExceeded = rejected && await contextLimitError(upstream)
+        if (!rejected) void upstream.body?.cancel().catch(() => {})
+        gatewayLogger.warn(`route=${route.id} upstream_status=${upstream.status} context_limit=${contextExceeded}`)
         if (upstream.status===429)
           return sendError(res,429,'Upstream provider rate limit reached','upstream_rate_limit')
-        if (upstream.status>=400 && upstream.status<500) {
-          const contextExceeded = /context[_ ]length|maximum context|context window|too many (input )?tokens|input.*too long|requested.*tokens.*exceed/i.test(detail)
+        if (rejected) {
           return sendError(res,upstream.status,
-            (detail || `Upstream rejected the request with HTTP ${upstream.status}`),
+            contextExceeded ? 'Upstream maximum context length exceeded' : `Upstream rejected the request with HTTP ${upstream.status}`,
             contextExceeded ? 'context_length_exceeded' : 'upstream_rejected')
         }
-        return sendError(res,502,'Upstream model request failed'+(detail ? ': '+detail : ''),'upstream_error')
+        return sendError(res,502,'Upstream model request failed','upstream_error')
       }
       const contentType = upstream.headers.get('content-type')?.split(';')[0]
       const expected = input.stream ? 'text/event-stream' : 'application/json'

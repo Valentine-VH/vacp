@@ -1,14 +1,22 @@
-export type RoundMessage = {seq:number;role:'user'|'assistant';text:string;turn?:number;tools?:boolean;thinking?:boolean;outputLimited?:boolean}
+export type TokenUsage = {inputTokens?:number;outputTokens?:number;reasoningTokens?:number;cacheReadTokens?:number;cacheWriteTokens?:number}
+export type DshCommand = {name:string;description:string;hint?:string}
+export type RoundMessage = {seq:number;role:'user'|'assistant';text:string;turn?:number;tools?:boolean;thinking?:boolean;outputLimited?:boolean
+  reasoning?:string;toolCalls?:{name:string;detail?:string}[];usage?:TokenUsage}
 type RoundEvent = {seq:number;type:string;turn?:number}
-type ProgressEvent = RoundEvent & {callId?:string;name?:string;duration?:number;result?:string}
+type ProgressEvent = RoundEvent & {callId?:string;name?:string;detail?:string;duration?:number;result?:string}
 type ProgressItem = {kind:'note';seq:number;text:string} |
-  {kind:'tool';seq:number;name:string;duration?:number;status?:'loading'|'error'|'success'} |
+  {kind:'tool';seq:number;name:string;detail?:string;duration?:number;status?:'loading'|'error'|'success'} |
+  {kind:'command';seq:number;name:string;detail?:string;status?:'loading'|'error'|'success'} |
   {kind:'compaction';seq:number;duration?:number;failed:boolean}
 
 export function dshProgress(notes:readonly RoundMessage[],rows:readonly ProgressEvent[],active:boolean) {
   const calls=new Map(rows.filter(row=>row.type==='tool/call' && row.callId).map(row=>[row.callId,row]))
   const completed=new Set(rows.filter(row=>row.type==='tool/result' && row.callId).map(row=>row.callId))
+  // 工具参数摘要：trace entry.detail 优先，缺失时按名称从消息 toolCalls 回填。
+  const details=new Map<string,string>()
+  for (const note of notes) for (const call of note.toolCalls??[]) if (call.detail && !details.has(call.name)) details.set(call.name,call.detail)
   const items:ProgressItem[]=notes.map(({seq,text})=>({kind:'note',seq,text}))
+  const commandRuns:{item:Extract<ProgressItem,{kind:'command'}>;name:string}[]=[]
   for (const row of rows) {
     if (row.type==='compaction/end') {
       items.push({kind:'compaction',seq:row.seq,duration:row.duration,failed:row.result==='error'})
@@ -16,10 +24,27 @@ export function dshProgress(notes:readonly RoundMessage[],rows:readonly Progress
     if (row.type==='tool/result') {
       const call=row.callId && calls.get(row.callId)
       items.push({kind:'tool',seq:call ? call.seq : row.seq,name:row.name || (call && call.name) || '工具',
+        detail:(call && call.detail) ?? (call && details.get(call.name??'')) ?? details.get(row.name??''),
         duration:row.duration,status:row.result==='error'?'error':'success'})
     }
     if (row.type==='tool/call' && !completed.has(row.callId)) {
-      items.push({kind:'tool',seq:row.seq,name:row.name??'工具',status:active?'loading':undefined})
+      items.push({kind:'tool',seq:row.seq,name:row.name??'工具',
+        detail:row.detail ?? details.get(row.name??''),status:active?'loading':undefined})
+    }
+    if (row.type==='command/run') {
+      const item:Extract<ProgressItem,{kind:'command'}>={kind:'command',seq:row.seq,name:row.name??'命令',
+        detail:row.detail,status:active?'loading':undefined}
+      items.push(item)
+      commandRuns.push({item,name:item.name})
+    }
+    if (row.type==='command/done') {
+      // 按命令名配对最近的 run（done 可能不带 name，取最后一个未完成项）。
+      let index=commandRuns.map(entry=>entry.name).lastIndexOf(row.name??'\0')
+      if (row.name===undefined) index=commandRuns.length-1
+      if (index>=0) {
+        commandRuns[index].item.status=row.result==='error'?'error':'success'
+        commandRuns.splice(index,1)
+      } else items.push({kind:'command',seq:row.seq,name:row.name??'命令',status:row.result==='error'?'error':'success'})
     }
   }
   return items.sort((left,right)=>left.seq-right.seq)
@@ -69,4 +94,54 @@ export function groupDshRounds<T extends RoundMessage>(messages:readonly T[], tr
     const answer=candidate && (!candidate.tools || outputLimited) ? candidate : undefined
     return {...group,replies,answer,outputLimited,progress:replies.filter(message=>message!==answer && message.text.trim())}
   })
+}
+
+/** 数字缩写：<10000 原数，之后按 1.2万 / 1.2亿 风格。 */
+export function formatTokens(value:number) {
+  if (!Number.isFinite(value)) return String(value)
+  if (value<10000) return String(value)
+  const scale=value>=100000000 ? 100000000 : 10000
+  const unit=value>=100000000 ? '亿' : '万'
+  const rounded=(value/scale).toFixed(value/scale<100?1:0)
+  return (rounded.endsWith('.0')?rounded.slice(0,-2):rounded)+unit
+}
+
+/** 汇总一组 usage（多步求和）；全部缺失时返回 undefined。 */
+export function sumUsage(usages:readonly (TokenUsage|undefined)[]):TokenUsage|undefined {
+  const total:Required<TokenUsage>={inputTokens:0,outputTokens:0,reasoningTokens:0,cacheReadTokens:0,cacheWriteTokens:0}
+  let present=false
+  for (const usage of usages) {
+    if (!usage) continue
+    present=true
+    for (const key of Object.keys(total) as (keyof typeof total)[]) total[key]+=usage[key]??0
+  }
+  return present?total:undefined
+}
+
+/** 逐回合用量标签：输入/输出必有则显示，思考/缓存读/缓存写有则附加；compact 只显 输入/输出。 */
+export function formatUsage(usage:TokenUsage|undefined,compact=false) {
+  if (!usage || usage.inputTokens===undefined || usage.outputTokens===undefined) return ''
+  const input=formatTokens(usage.inputTokens),output=formatTokens(usage.outputTokens)
+  if (compact) return input+'/'+output
+  const extra=[usage.reasoningTokens!==undefined && '思考 '+formatTokens(usage.reasoningTokens),
+    usage.cacheReadTokens!==undefined && '缓存读 '+formatTokens(usage.cacheReadTokens),
+    usage.cacheWriteTokens!==undefined && '缓存写 '+formatTokens(usage.cacheWriteTokens)].filter(Boolean).join(' · ')
+  return '输入 '+input+' · 输出 '+output+(extra?' · '+extra:'')
+}
+
+/** 输入以 '/' 开头且首 token 仍在输入中（无空白）时，按前缀过滤命令目录。 */
+export function slashMenuMatches(text:string,commands:readonly DshCommand[]) {
+  if (!commands.length || !text.startsWith('/')) return []
+  const body=text.slice(1)
+  if (/\s/.test(body)) return []
+  const token=body.toLowerCase()
+  return commands.filter(command=>!token || command.name.startsWith(token))
+}
+
+/** 整行 trim 后以 '/' 开头且首 token 匹配某命令名 → 返回该行（走 command 端点），否则 undefined。 */
+export function slashCommandTarget(line:string,commands:readonly DshCommand[]) {
+  const trimmed=line.trim()
+  if (!commands.length || !trimmed.startsWith('/')) return undefined
+  const name=trimmed.slice(1).split(/\s+/,1)[0]
+  return commands.some(command=>command.name===name) ? trimmed : undefined
 }

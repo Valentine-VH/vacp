@@ -10,8 +10,13 @@ export type ChatSettings = {webAllowed:boolean;groups:{id:string;name:string;ena
 export type Delivery = 'pending' | 'accepted' | 'rejected' | 'unknown'
 export type TeamSettings = {enabled:boolean;webAllowed:boolean}
 export type FileCard = { name: string; bytes: number }
+/** 逐回合 token 用量：仅保留安全非负整数（输入/输出必有，其余可省）。 */
+export type TokenUsage = {inputTokens?:number;outputTokens?:number;reasoningTokens?:number;cacheReadTokens?:number;cacheWriteTokens?:number}
+/** assistant 消息中 tool-call 块的有序摘要（detail 为参数摘要）。 */
+export type ToolCallCard = {name:string;detail?:string}
 export type Message = { seq: number; role: 'user' | 'assistant'; text: string; files?: (FileCard & {image?:number})[]; wireId?:string
-  turn?:number; tools?:boolean; thinking?:boolean; outputLimited?:boolean }
+  turn?:number; tools?:boolean; thinking?:boolean; outputLimited?:boolean
+  reasoning?:string; toolCalls?:ToolCallCard[]; usage?:TokenUsage }
 export type ModelSelection = { provider:string; model:string; reasoningEffort?:string }
 export type Choice = {id:string;name:string}
 export type PermissionSettings = { current:string; options:Choice[] }
@@ -19,13 +24,19 @@ export type ModelCatalogue = { teamwork?:boolean; current:ModelSelection|null; f
   groups:{id:string;name:string;models:(Choice & {reasoning?:{efforts:Choice[];defaultEffort?:string}})[]}[];
   permissions?:PermissionSettings }
 export const traceTypes=['turn/start','turn/end','step/start','step/end','request/header','tool/call',
-  'tool/result','compaction/start','compaction/end','user/message','assistant/message','context/update'] as const
-export type TraceEntry = {seq:number;time:number;type:typeof traceTypes[number];turn?:number;step?:number;name?:string;result?:string;callId?:string;compactionId?:string}
+  'tool/result','compaction/start','compaction/end','user/message','assistant/message','context/update',
+  'command/run','command/done'] as const
+export type TraceEntry = {seq:number;time:number;type:typeof traceTypes[number];turn?:number;step?:number;name?:string;result?:string;callId?:string;compactionId?:string;detail?:string}
+/** DSH 会话仍在排队（next-turn）的一条消息，供 Web 队列条展示与引导。 */
+export type QueuedItem = { id: string; text: string; placement: 'queued' | 'steering' | 'context' }
+/** 会话级斜杠命令目录项（commands 帧）。 */
+export type CommandItem = {name:string;description:string;hint?:string}
 export const statFields=['turns','steps','totalTokens','tokensPerSecond','cachePercent','contextPercent'] as const
 export type SessionStats = Partial<Record<typeof statFields[number],number>>
 export type Frame = { type: 'snapshot'; messages: Message[]; draft: string; running?: boolean; result?:string; thinking?:boolean }
   | { type: 'message'; message: Message }
   | { type: 'draft'; text: string } | { type: 'draft'; reset: true } | { type:'draft'; thinking:true }
+  | { type:'draft'; reasoning: string }
   | { type:'question'; pending:{id:string;kind?:'approval'|'plan-review'|'question';ownerOnly?:boolean;items:unknown[]}|null }
   | { type:'owner-action'|'desktop-action' }
   | { type: 'activity' }
@@ -34,6 +45,8 @@ export type Frame = { type: 'snapshot'; messages: Message[]; draft: string; runn
   | { type: 'trace'; entry:TraceEntry }
   | { type: 'telemetry'; stats:SessionStats; trace?:TraceEntry[] }
   | { type: 'state'; result: string }
+  | { type: 'queue'; items:QueuedItem[] }
+  | { type: 'commands'; items:CommandItem[] }
 export type Watch = { session: string; userId: string; writable:boolean; answerableQuestion?:string; emit: (frame: Frame) => void; end: () => void }
 export type Device = Scope & {
   teamSettings?:TeamSettings; teamSync?:Promise<void>; teamCapabilities?:{files:boolean;members:boolean;delegation:boolean;nativeTeamwork:boolean}
@@ -49,9 +62,15 @@ export type Device = Scope & {
   chatImages?: boolean
   renameChat?: boolean
   archiveChat?: boolean
-  interrupt?: boolean
+  queueDock?: boolean
+  stopChat?: boolean
+  slashCommands?: boolean
+  queueEdit?: boolean
+  forkChat?: boolean
   modelQueries: Map<string,{session:string;archive?:boolean;finish:(result?:unknown)=>void}>
   historyQueries: Map<string,{session:string;finish:(result?:unknown)=>void}>
+  commandQueries: Map<string,{session:string;finish:(result?:unknown)=>void}>
+  forkQueries: Map<string,{session:string;finish:(result?:unknown)=>void}>
   history?: boolean
   watches: Map<string, Watch>; prompts: Map<string, (status: Delivery) => void>
   catalogueAt?: number
@@ -105,5 +124,8 @@ export function sessionView(device: Device, access: ChatAccess, session: SharedS
     files:device.files,steer:writable && device.steer===true,chatImages:device.chatImages===true,writable,
     canRename:writable && canRenameChat(device,access),canArchive:owner && device.archiveChat===true,
     modelPicker:configurable && device.modelPicker,canChangePermissions:configurable && canChangePermissions(device,userId,session),
-    interrupt:writable && device.interrupt===true}
+    queueDock:writable && device.queueDock===true,
+    stop:writable && device.stopChat===true,
+    slashCommands:writable && device.slashCommands===true,queueEdit:writable && device.queueEdit===true,
+    forkChat:device.forkChat===true}
 }
