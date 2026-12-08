@@ -4,15 +4,16 @@ import { ModelGatewayUsage } from './ModelGatewayUsage'
 import { type Api } from './mobile/transport'
 
 type ModelLimits = { contextWindow:number;maxOutputTokens:number;compactionHeadroomTokens:number;reasoningEfforts:string[] }
-type Route = ModelLimits & { id:string;alias:string;baseUrl:string;upstreamModel:string;enabled:boolean;isDefault:boolean }
+type Route = ModelLimits & { id:string;alias:string;baseUrl:string;upstreamModel:string;enabled:boolean;isDefault:boolean;supportsImage:boolean }
 type Key = { id:string;routeId:string;label:string;useCase:string|null;shared:boolean;prefix:string;rpm:number;createdAt:string;revokedAt:string|null }
 type Dialog = { kind:'route'; source?:Route } | { kind:'issue' } | { kind:'edit'; route:Route } | { kind:'useCase'; key:Key }
 type TokenField = 'contextWindow' | 'maxOutputTokens' | 'compactionHeadroomTokens'
-type LimitFieldsValue = Record<TokenField,number|string> & Pick<ModelLimits,'reasoningEfforts'>
+type LimitFieldsValue = Record<TokenField,number|string> & Pick<ModelLimits,'reasoningEfforts'> & {supportsImage:boolean}
 type RouteFields = LimitFieldsValue & {alias:string;baseUrl:string;upstreamModel:string;upstreamKey?:string;clearUpstreamAuth?:boolean}
 type KeyFields = {routeId:string;label:string;rpm:number;useCase?:string}
 
-const defaultLimits: ModelLimits = { contextWindow:32768,maxOutputTokens:4096,compactionHeadroomTokens:4096,reasoningEfforts:[] }
+const defaultLimits: ModelLimits & { supportsImage:boolean } =
+  { contextWindow:32768,maxOutputTokens:4096,compactionHeadroomTokens:4096,reasoningEfforts:[],supportsImage:false }
 const thinkingOptions = [
   {value:'off',label:'关闭'}, {value:'minimal',label:'极低'}, {value:'low',label:'低'},
   {value:'medium',label:'中'}, {value:'high',label:'高'}, {value:'xhigh',label:'极高'}, {value:'max',label:'最大'},
@@ -165,6 +166,10 @@ function LimitFields() {
       extra="仅勾选上游支持的 reasoning_effort 档位。关闭对应 none。留空时 DSH 不显示强度选项。">
       <Checkbox.Group options={thinkingOptions} aria-label="支持的思考强度" />
     </Form.Item>
+    <Form.Item name="supportsImage" valuePropName="checked"
+      extra="勾选后 DSH 把图片一并发给该模型。仅上游模型支持视觉输入时勾选，否则请求会被上游拒绝。">
+      <Checkbox>支持图片输入</Checkbox>
+    </Form.Item>
   </>
 }
 
@@ -243,7 +248,7 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
     <Tabs activeKey={tab} onChange={setTab} items={[
       {key:'routes',label:'上游模型',children:<Table<Route> rowKey="id" dataSource={routes} loading={busy} scroll={{x:690}} columns={[
         {title:'网关模型',dataIndex:'alias',render:(alias:string,row)=><Space wrap>
-          {alias}{row.isDefault && <Tag color="blue">默认</Tag>}
+          {alias}{row.isDefault && <Tag color="blue">默认</Tag>}{row.supportsImage && <Tag color="purple">图片</Tag>}
         </Space>},
         {title:'上游模型',dataIndex:'upstreamModel'},
         {title:'上游地址',dataIndex:'baseUrl',ellipsis:true},

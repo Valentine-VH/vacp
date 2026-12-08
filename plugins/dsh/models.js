@@ -55,7 +55,7 @@ export async function createWorkspaceModels(ctx) {
     async listModels(provider) {
       const profile = profiles.get(provider)
       return profile?.piProvider.getModels().map(model => ({
-        provider, id: model.id, name: model.name, inputModalities: ['text'],
+        provider, id: model.id, name: model.name, inputModalities: model.input ?? ['text'],
       })) ?? []
     }
   }
@@ -63,6 +63,8 @@ export async function createWorkspaceModels(ctx) {
     profiles: () => profiles,
     auth: noAmbientAuth,
     resolveApiKey: sessionFor,
+    // 声明 image 输入后 pi-ai 在发送含图请求时要求宿主持久附件服务；缺失内核会拒绝图片。
+    resolveAttachments: typeof ctx.get === 'function' ? () => ctx.get('attachments') : undefined,
   })
 
   function rename(name) {
@@ -93,11 +95,12 @@ export async function createWorkspaceModels(ctx) {
         const limits = workspace.modelLimits?.[alias]
         const efforts = thinkingLevels.filter(level => limits?.reasoningEfforts?.includes(level))
         const reasoning = efforts.length > 0
+        const vision = limits?.supportsImage === true
         const thinkingLevelMap = Object.fromEntries(thinkingLevels.map(level =>
           [level, efforts.includes(level) ? (level === 'off' ? 'none' : level) : null]))
         return {
           id: alias, name: alias, provider, baseUrl, api: 'openai-completions',
-          input: ['text'], reasoning,
+          input: vision ? ['text','image'] : ['text'], reasoning,
           ...(reasoning ? { thinkingLevelMap } : {}),
           contextWindow: limits?.contextWindow ?? 32768,
           maxTokens: limits?.maxOutputTokens ?? 4096,

@@ -388,7 +388,8 @@ export async function migrateIdentity() {
       ADD COLUMN IF NOT EXISTS max_output_tokens integer NOT NULL DEFAULT 4096,
       ADD COLUMN IF NOT EXISTS compaction_headroom_tokens integer NOT NULL DEFAULT 4096,
       ADD COLUMN IF NOT EXISTS reasoning_efforts text[] NOT NULL DEFAULT '{}',
-      ADD COLUMN IF NOT EXISTS is_default boolean NOT NULL DEFAULT false CHECK (enabled OR NOT is_default);
+      ADD COLUMN IF NOT EXISTS is_default boolean NOT NULL DEFAULT false CHECK (enabled OR NOT is_default),
+      ADD COLUMN IF NOT EXISTS supports_image boolean NOT NULL DEFAULT false;
     CREATE UNIQUE INDEX IF NOT EXISTS vacp_gateway_default_route ON vacp_gateway_routes(workspace_id) WHERE is_default;
     CREATE TABLE IF NOT EXISTS vacp_gateway_keys (
       id uuid PRIMARY KEY, workspace_id uuid NOT NULL, route_id uuid NOT NULL,

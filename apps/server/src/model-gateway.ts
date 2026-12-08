@@ -1,5 +1,6 @@
 import { probeModel } from './gateway-probe.js'
 import { BadGatewayException, BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Header, HttpCode, Logger, NotFoundException, Param, Patch, Post, Put, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common'
+import type { FastifyAdapter } from '@nestjs/platform-fastify'
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
@@ -12,6 +13,14 @@ import { configureUpstream, upstreamRequest, type UpstreamSecret } from './gatew
 import { gatewayUsage, trackGatewayUsage } from './gateway-usage.js'
 import { digest, localEncryptionKey } from './crypto.js'
 const gatewayLogger = new Logger('ModelGateway')
+
+export function allowGatewayImageRequests(adapter: FastifyAdapter) {
+  adapter.getInstance().addHook('onRoute', route => {
+    if (route.method === 'POST' && route.url === '/v1/chat/completions') {
+      route.bodyLimit = 8 * 1024 * 1024
+    }
+  })
+}
 
 async function contextLimitError(response: Response) {
   const reader = response.body?.getReader()
@@ -41,7 +50,8 @@ function upstreamErrorCode(error: unknown): string {
 }
 const routeColumns = `id,alias,base_url AS "baseUrl",upstream_model AS "upstreamModel",enabled,is_default AS "isDefault",
   context_window AS "contextWindow",max_output_tokens AS "maxOutputTokens",
-  compaction_headroom_tokens AS "compactionHeadroomTokens",reasoning_efforts AS "reasoningEfforts"`
+  compaction_headroom_tokens AS "compactionHeadroomTokens",reasoning_efforts AS "reasoningEfforts",
+  supports_image AS "supportsImage"`
 const keyColumns = 'id,route_id AS "routeId",label,use_case AS "useCase",plugin_session_id IS NULL AS shared,prefix,rpm,created_at AS "createdAt",revoked_at AS "revokedAt"'
 const activePluginKey = `(k.plugin_session_id IS NULL OR EXISTS (
   SELECT 1 FROM vacp_plugin_sessions s
@@ -107,6 +117,13 @@ function reasoningEfforts(body: unknown) {
   return thinkingLevels.filter(level => values.includes(level))
 }
 
+function imageInput(body: unknown, current = false) {
+  const value = (body as { supportsImage?: unknown } | null)?.supportsImage
+  if (value === undefined) return current
+  if (typeof value !== 'boolean') throw new BadRequestException('无效的图片输入设置')
+  return value
+}
+
 function binding(workspaceId:string,id:string,baseUrl:string) {
   return Buffer.from(JSON.stringify([workspaceId,id,baseUrl]))
 }
@@ -135,7 +152,7 @@ function modelAlias(body:unknown) {
   return alias
 }
 
-type StoredRoute = GatewayRoute & {context_window:number;compaction_headroom_tokens:number}
+type StoredRoute = GatewayRoute & {context_window:number;compaction_headroom_tokens:number;supports_image:boolean}
 
 async function changeRoute<T>(workspace:string,id:string,user:string,change:(db:PoolClient,route:StoredRoute)=>Promise<T>) {
   if (!uuid.test(id)) throw new NotFoundException()
@@ -201,19 +218,20 @@ async function addRoute(workspaceId: string, userId: string, body: unknown, acco
   const upstreamModel = field(body,'upstreamModel',1,200)
   const limits = modelLimits(body,true)
   const efforts = reasoningEfforts(body) ?? []
+  const image = imageInput(body)
   const id = randomUUID()
   const encrypted = seal(secret,workspaceId,id,baseUrl)
   const {rows:[route]} = await db.query(`
     INSERT INTO vacp_gateway_routes(id,workspace_id,alias,base_url,upstream_model,secret_cipher,
-      context_window,max_output_tokens,compaction_headroom_tokens,reasoning_efforts)
-    SELECT $1,$2,$3,$4,$5,$6,$9,$10,$11,$12 WHERE vacp_can_manage_workspace($2,$7)
+      context_window,max_output_tokens,compaction_headroom_tokens,reasoning_efforts,supports_image)
+    SELECT $1,$2,$3,$4,$5,$6,$9,$10,$11,$12,$13 WHERE vacp_can_manage_workspace($2,$7)
     AND ($8::uuid IS NULL OR EXISTS (
       SELECT 1 FROM vacp_plugin_accounts a WHERE a.id=$8 AND a.user_id=$7 AND a.expires_at>now()
       AND NOT EXISTS (
         SELECT 1 FROM vacp_plugin_workspace_revocations r WHERE r.account_id=a.id AND r.workspace_id=$2
       )
     )) ON CONFLICT(workspace_id,alias) DO NOTHING RETURNING ${routeColumns}
-  `,[id,workspaceId,alias,baseUrl,upstreamModel,encrypted,userId,accountId,...limits,efforts])
+  `,[id,workspaceId,alias,baseUrl,upstreamModel,encrypted,userId,accountId,...limits,efforts,image])
   if (!route) throw new ConflictException('无法添加模型「'+alias+'」，别名已存在或工作空间权限已变更')
   return route
 }
@@ -424,9 +442,9 @@ export class ModelGatewayAdminController {
       const {rows:[route]}=await db.query(`
         UPDATE vacp_gateway_routes SET alias=$3,base_url=$4,upstream_model=$5,secret_cipher=$6,
           context_window=$7,max_output_tokens=$8,compaction_headroom_tokens=$9,
-          reasoning_efforts=COALESCE($10::text[],reasoning_efforts)
+          reasoning_efforts=COALESCE($10::text[],reasoning_efforts),supports_image=$11
         WHERE workspace_id=$1 AND id=$2 RETURNING ${routeColumns}
-      `,[workspace,id,alias,baseUrl,model,cipher,...limits,efforts])
+      `,[workspace,id,alias,baseUrl,model,cipher,...limits,efforts,imageInput(body,current.supports_image)])
       return route
     })
   }

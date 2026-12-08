@@ -10,6 +10,7 @@ import { installDshConnector } from './dsh-conversations.js'
 import { encryptedDshPath, installEncryptedDshTransport } from './dsh-encrypted-transport.js'
 import { encryptedMobilePath, installEncryptedMobileProbe } from './mobile-encrypted-probe.js'
 import { isMobileRequest, rewriteMobileUrl } from './mobile-access.js'
+import { allowGatewayImageRequests } from './model-gateway.js'
 
 let cacheCleanup: ReturnType<typeof setInterval> | undefined
 let stopSkillScan: (() => Promise<void>) | undefined
@@ -42,6 +43,7 @@ bindShutdownHooks({
 })
 
 const adapter = new FastifyAdapter({ rewriteUrl: rewriteMobileUrl })
+allowGatewayImageRequests(adapter)
 const app = await NestFactory.create(AppModule, adapter)
 await migrateIdentity()
 let sweeping=false

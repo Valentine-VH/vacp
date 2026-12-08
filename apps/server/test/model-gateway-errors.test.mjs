@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { Module } from '@nestjs/common'
+import { NestFactory } from '@nestjs/core'
+import { FastifyAdapter } from '@nestjs/platform-fastify'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
@@ -31,10 +34,16 @@ test('gateway relays upstream client errors and distinguishes context overflow',
   process.env.VACP_GATEWAY_ENCRYPTION_KEY='11'.repeat(32)
 
   let scenario = 'context'
-  const upstream=createServer((req,res)=>{
+  let received
+  const upstream=createServer(async(req,res)=>{
     assert.equal(req.method,'POST')
     assert.equal(req.url,'/v1/chat/completions?provider=fixture')
-    if (scenario==='context') {
+    if (scenario==='success') {
+      const chunks=[]
+      for await (const chunk of req) chunks.push(chunk)
+      received=JSON.parse(Buffer.concat(chunks).toString())
+      res.writeHead(200,{'Content-Type':'application/json'}).end('{"choices":[{"message":{"role":"assistant","content":"ok"}}]}')
+    } else if (scenario==='context') {
       res.writeHead(400,{'Content-Type':'application/json'}).end(JSON.stringify({
         error:{message:"This model's maximum context length is 245760 tokens. However, you requested 250000 tokens.",
           type:'invalid_request_error',code:'context_length_exceeded'},
@@ -52,7 +61,7 @@ test('gateway relays upstream client errors and distinguishes context overflow',
   process.env.VACP_GATEWAY_ALLOWED_ORIGINS=origin
   const {migrateIdentity,pool}=await import('../dist/database.js')
   const {IdentityController}=await import('../dist/identity.js')
-  const {ModelGatewayAdminController,ModelGatewayController}=await import('../dist/model-gateway.js')
+  const {allowGatewayImageRequests,ModelGatewayAdminController,ModelGatewayController}=await import('../dist/model-gateway.js')
   try {
     await migrateIdentity()
     const identity=new IdentityController()
@@ -65,15 +74,45 @@ test('gateway relays upstream client errors and distinguishes context overflow',
     const {id:workspace}=await identity.create(adminReq,{name:'GatewayErrors'})
     const connection={baseUrl:origin+'/v1/chat/completions?provider=fixture',upstreamKey:'fixture-key'}
     await gateway.createBatch(adminReq,workspace,{...connection,
-      models:[{alias:'flash',upstreamModel:'model-a'}],defaultAlias:'flash'})
+      models:[{alias:'flash',upstreamModel:'model-a'}],defaultAlias:'flash',supportsImage:true})
     const {routes}=await gateway.list(adminReq,workspace)
     const key=await gateway.issue(adminReq,workspace,{routeId:routes[0].id,label:'test',rpm:60})
     const gatewayChat=new ModelGatewayController()
-    const chat=async () => {
+    const chat=async (content='hi') => {
       const reply=mockReply()
       await gatewayChat.chat({headers:{authorization:'Bearer '+key.token}},reply.res,
-        {model:'flash',messages:[{role:'user',content:'hi'}]})
+        {model:'flash',messages:[{role:'user',content}]})
       return reply
+    }
+
+    scenario='success'
+    const imageContent=[
+      {type:'text',text:'describe this image'},
+      {type:'image_url',image_url:{url:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRfoAAAAASUVORK5CYII='}},
+    ]
+    for (const content of [imageContent,'hi']) {
+      assert.equal((await chat(content)).status(),200)
+      assert.deepEqual(received.messages,[{role:'user',content}])
+      assert.equal(received.model,'model-a')
+    }
+
+    const adapter=new FastifyAdapter()
+    allowGatewayImageRequests(adapter)
+    class GatewayTestModule {}
+    Module({controllers:[ModelGatewayController]})(GatewayTestModule)
+    const app=await NestFactory.create(GatewayTestModule,adapter,{logger:false})
+    try {
+      await app.init()
+      const http=adapter.getInstance()
+      const request={method:'POST',url:'/v1/chat/completions',headers:{authorization:'Bearer '+key.token}}
+      const message={role:'user',content:[{type:'image_url',image_url:{url:'data:image/png;base64,'+'A'.repeat(2*1024*1024)}}]}
+      const response=await http.inject({...request,payload:{model:'flash',messages:[message]}})
+      assert.equal(response.statusCode,200)
+      assert.deepEqual(received.messages,[message])
+      const tooLarge=await http.inject({...request,payload:{model:'flash',messages:[{role:'user',content:'A'.repeat(8*1024*1024)}]}})
+      assert.equal(tooLarge.statusCode,413)
+    } finally {
+      await app.close()
     }
 
     scenario='context'

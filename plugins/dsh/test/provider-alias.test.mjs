@@ -39,6 +39,13 @@ test('service aliases refresh the DSH model picker without changing model routes
   registry.rename('')
   assert.equal(adapter.providerInfo('vacp-b').name,'VACP · 研发组')
   assert.deepEqual(routes,['vacp-a','vacp-b'])
+  assert.deepEqual(before[0].inputModalities,['text'])
+  const spacesWithVision=[{...spaces[0],modelLimits:{chat:{supportsImage:true}}},spaces[1]]
+  registry.sync({...account,name:'正式环境'},spacesWithVision)
+  assert.deepEqual((await adapter.listModels('vacp-a'))[0].inputModalities,['text','image'])
+  assert.deepEqual((await adapter.listModels('vacp-b'))[0].inputModalities,['text'])
+  registry.sync({...account,name:'正式环境'},spaces)
+  assert.deepEqual(await adapter.listModels('vacp-a'),before)
   registry.dispose()
   assert.deepEqual(routes,[])
 })

@@ -411,7 +411,8 @@ export class AgentPluginAccountController {
         ARRAY(SELECT r.alias FROM vacp_gateway_routes r WHERE r.workspace_id=w.id AND r.enabled ORDER BY r.alias) AS models,
         COALESCE((SELECT jsonb_object_agg(r.alias,jsonb_build_object(
           'contextWindow',r.context_window,'maxOutputTokens',r.max_output_tokens,
-          'compactionHeadroomTokens',r.compaction_headroom_tokens,'reasoningEfforts',r.reasoning_efforts))
+          'compactionHeadroomTokens',r.compaction_headroom_tokens,'reasoningEfforts',r.reasoning_efforts,
+          'supportsImage',r.supports_image))
           FROM vacp_gateway_routes r WHERE r.workspace_id=w.id AND r.enabled), '{}'::jsonb) AS "modelLimits"
       FROM vacp_members m JOIN vacp_workspaces w ON w.id=m.workspace_id
       WHERE m.user_id=$1 AND m.role<>'viewer' AND NOT EXISTS (
