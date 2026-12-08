@@ -28,7 +28,7 @@ export type ChatComposerProps = {
   endTools?: ReactNode
   /** 透传到输入框的键盘处理；返回 false 可拦截回车发送（用于斜杠命令菜单选中）。 */
   onKeyDown?: ComponentPropsWithRef<typeof Sender>['onKeyDown']
-  /** 处理进行中：发送按钮切换为终止按钮，点击终止当前回合（Enter 仍可排队）。 */
+  /** 处理进行中且输入为空时发送按钮切换为终止按钮；一旦有草稿即恢复发送（发送即排队或引导）。 */
   stopping?: boolean
   onStop?: () => void
   senderRef?: Ref<ChatSenderRef>
@@ -82,6 +82,8 @@ export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入�
   const showSuggestions = typeof suggestions.items === 'function' || suggestions.items.length > 0
   const nearLimit = maxLength !== undefined && value.length >= maxLength * 0.9
   const sendDisabled = cannotSend || (!value.trim() && !readyAttachments)
+  // 空文本时展示终止；输入文本后换回发送，以便排队或引导当前回合。
+  const showStop = Boolean(stopping && onStop) && !value.trim() && !readyAttachments
 
   const selectSuggestion: NonNullable<SuggestionProps['onSelect']> = (phrase, path) => {
     if (cannotSend) return
@@ -184,7 +186,7 @@ export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入�
           <Flex gap={compact ? 4 : 6} align="center" justify="flex-end" wrap={!compact} className="vacp-chat-end-tools">
             {!compact && <span className="vacp-chat-hint">Shift + Enter 换行</span>}
             {endTools}
-            {stopping && onStop
+            {showStop
               ? <Button aria-label="终止处理" title="终止当前处理" shape={compact ? 'circle' : 'default'} type="primary"
                   className={compact ? 'vacp-chat-send-icon' : 'vacp-compose-send'} onClick={onStop}>
                   <span className="vacp-chat-stop-icon" aria-hidden="true"/>{!compact && '终止'}
