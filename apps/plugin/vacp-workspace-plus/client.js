@@ -188,12 +188,17 @@ window.__ModuleLoader__.load({
       const [nonce, setNonce] = useState(0)
       useEffect(() => {
         let alive = true
+        let loading = false
         const load = async () => {
+          if (loading) return
+          loading = true
           try {
             const data = await visibility.read('state')
             if (alive) { setState(data); setError(null) }
           } catch (cause) {
             if (alive) setError(String(cause?.message ?? cause))
+          } finally {
+            loading = false
           }
         }
         void load()
@@ -219,7 +224,7 @@ window.__ModuleLoader__.load({
       return useMemo(() => {
         const ids = new Set(state?.acp?.sessionIds ?? [])
         const exact = state?.acp?.available === true
-        return row => (exact ? ids.has(row.sessionId) : row.agentPreset == null)
+        return row => row.acp ?? (exact ? ids.has(row.sessionId) : row.agentPreset == null)
       }, [state?.acp])
     }
 
@@ -278,7 +283,7 @@ window.__ModuleLoader__.load({
             })) : null,
             h('td', { key: 'state' },
               h('span', { className: 'wp-badge', 'data-kind': row.running ? 'run' : 'idle' },
-                row.running ? '运行中' : (row.live ? '空闲' : '离线')),
+                row.running ? '运行中' : row.statusUnknown ? (row.live ? '已连接' : '状态未知') : (row.live ? '空闲' : '离线')),
               row.hidden ? h('span', { key: 'hidden', className: 'wp-badge', style: { marginLeft: '6px' } }, '已隐藏') : null),
             h('td', { key: 'title', className: 'wp-name', title: row.title ?? row.sessionId }, row.title ?? row.sessionId),
             showSource ? h('td', { key: 'src' }, h('span', {
@@ -324,9 +329,9 @@ window.__ModuleLoader__.load({
       const rows = scope==='all' ? sessions : showHidden ? acpRows : acpRows.filter(row => !row.hidden)
       const paged = usePaged(rows)
       const hiddenCount = acpRows.filter(row => row.hidden).length
-      const blanks = acpRows.filter(row => row.blank && !row.running && !row.live)
+      const blanks = acpRows.filter(row => row.blank && !row.running && !row.live && !row.statusUnknown)
       const running = acpRows.filter(row => row.running).length
-      const connected = (state?.acp?.connections?.length ?? 0) > 0
+      const connected = (state?.acp?.connections?.length ?? 0) > 0 || acpRows.some(row => row.external)
       const sidebarReady = Array.isArray(state?.sidebar)
 
       const toggle = id => setSelected(previous => {
@@ -344,7 +349,7 @@ window.__ModuleLoader__.load({
           if (Array.isArray(data.hidden)) visibility.saved(data)
           const moved = data.changed ?? data.moved?.length ?? data.restored?.length ?? 0
           const skipped = data.skipped?.length ?? 0
-          setNote(`${label} ${moved} 条` + (skipped > 0 ? `，跳过 ${skipped} 条（运行中或已附加）` : ''))
+          setNote(`${label} ${moved} 条` + (skipped > 0 ? `，跳过 ${skipped} 条` : ''))
           setSelected(new Set())
           reload()
         } catch (cause) {
@@ -592,8 +597,8 @@ window.__ModuleLoader__.load({
               '客户端（例如 Codex）创建、恢复、提示、取消一个会话，agent 把思考、工具调用、用量以事件流回传。它不管界面——界面由 agent 自己提供。')),
           h(Section, { title: '这里的接法' },
             h('ul', null,
-              h('li', null, '同一个 host 进程同时开两个面：ACP 占 stdio 给客户端，Web 占 HTTP 给你。'),
-              h('li', null, '启动用 profile ', h('code', null, 'acpweb'), '（base + web-app + acp-app）。'))),
+              h('li', null, '看板也能读取同一 DSH 数据目录下由独立 ACP 宿主运行的会话。'),
+              h('li', null, '同宿主模式可使用 ', h('code', null, 'acpweb'), ' profile。'))),
           h(Section, { title: '数据放在哪' },
             h('p', null, '所有状态都在插件自己的目录里：', h('code', null, '<DSH home>/plugin-data/va-workspace-plus/')),
             h('ul', null,
@@ -603,11 +608,10 @@ window.__ModuleLoader__.load({
           h(Section, { title: '删除意味着什么' },
             h('ul', null,
               h('li', null, '删除是"移入回收站"，不是抹掉；恢复会把日志和缓存原样搬回。'),
-              h('li', null, '运行中、或已被当前 host 附加的会话不会被移动。'),
+              h('li', null, '正在使用或无法确认状态的会话不会被移动。'),
               h('li', null, '彻底清空回收站 = 手动删除 ', h('code', null, 'trash/'), ' 目录。'))),
           h(Section, { title: '关于来源判定' },
-            h('p', null, '尚未暴露 ctx.acp 时，用“agentPreset 为空”推断来源。将来让 dsh-acp 暴露 ctx.acp 后，' +
-              '看板自动改用精确来源，并显示客户端名称与连接时长。'))))
+            h('p', null, '当前宿主提供 ACP 连接信息时，看板使用会话 ID 判断来源。独立宿主的会话通过 agentPreset 推断。'))))
     }
 
     function WorkspacePlus({ ctx,menu,visibility }) {

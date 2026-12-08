@@ -23,11 +23,11 @@
 import { promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { createSessionOwnershipProbe, readStoredSession } from './session-activity.js'
 
 export const name = 'va-workspace-plus'
 
 const BASE = '/api/vector-workspace-plus'
-const PROJECTION_KEYS = ['title', 'tokenUsage', 'sessionStats', 'modelSelection']
 const MAX_ROWS = 200
 const MAX_BODY = 65536
 const safeSessionId = id => typeof id==='string' && /^[\w-][\w.-]{0,199}$/.test(id) && !id.endsWith('.')
@@ -142,11 +142,32 @@ function acpState(ctx) {
 }
 
 export function apply(ctx) {
-  /** Sessions this host currently serves; never offered for deletion. */
-  function activityOf(sessionId) {
+  const probeOwnership = createSessionOwnershipProbe(dshHome())
+  const storedRows = new Map()
+
+  async function activityOf(sessionId) {
     const session = ctx.get('sessions')?.get?.(sessionId)
     const agent = ctx.get('agents')?.get?.(sessionId)
-    return { live: session !== undefined, running: agent?.status === 'running' }
+    if (session || agent) return { live: true, running: agent?.status === 'running' }
+    const stored = await ctx.get('sessionPersistence')?.stat?.(sessionId).catch(() => null)
+    const owned = await probeOwnership(stored?.location)
+    return { live: owned === true, running: false, unknown: stored === null || stored?.location?.kind === 'jsonl' && owned === undefined }
+  }
+
+  async function storedRow(persistence, projections, stored) {
+    const id = stored.header.id
+    let row = storedRows.get(id)
+    if (!row || row.revision !== stored.revision) {
+      const result = readStoredSession(persistence, projections, id).catch(() => {
+        if (storedRows.get(id)?.result === result) storedRows.delete(id)
+        return undefined
+      })
+      row = { revision: stored.revision, result }
+    }
+    storedRows.delete(id)
+    storedRows.set(id, row)
+    if (storedRows.size > MAX_ROWS) storedRows.delete(storedRows.keys().next().value)
+    return await row.result
   }
 
   async function snapshot() {
@@ -155,6 +176,7 @@ export function apply(ctx) {
     const agents = ctx.get('agents')
     const projections = ctx.get('sessionProjections')
     const cache = ctx.get('sessionProjectionCache')
+    const persistence = ctx.get('sessionPersistence')
     const state = await loadState()
     const hidden = new Set(state.hidden)
     const pinned = new Set(state.sidebar.map(row => row.sessionId))
@@ -168,36 +190,52 @@ export function apply(ctx) {
       }
     }
 
+    const acp = acpState(ctx)
+    const acpIds = new Set(acp.sessionIds)
     const records = query === undefined ? [] : await query.listSessions()
-    const rows = []
     // Keep older hidden sessions reachable through "显示已隐藏" for restoration.
-    for (const [index, record] of records.entries()) {
+    const shown = records.filter(({ header }, index) => index < MAX_ROWS || hidden.has(header.id) || pinned.has(header.id))
+    const persisted = shown.some(({ header }) => !sessions?.get?.(header.id))
+      ? await persistence?.list?.().catch(() => []) ?? [] : []
+    const byId = new Map(persisted.map(row => [row.header.id, row]))
+    const rows = []
+    async function readRow(record) {
       const header = record.header
-      if (index >= MAX_ROWS && !hidden.has(header.id) && !pinned.has(header.id)) continue
       const session = sessions?.get?.(header.id)
       const agent = agents?.get?.(header.id)
-      const live = session !== undefined && agent !== undefined
-      const metadata = live ? query?.getListMetadata?.(session) : cached(header, 'sessionListMetadata')
-      rows.push({
+      const stored = byId.get(header.id)
+      const owned = session || agent ? false : await probeOwnership(stored?.location)
+      // Bare ACP hosts may have no projection cache writer. Read their durable
+      // model and usage even after disconnect, reusing unchanged log revisions.
+      const isAcp = acpIds.has(header.id) || header.agentPreset == null && (!session || !acp.available)
+      const observed = stored && stored.formatStatus !== 'migration-required' && (owned === true || isAcp && !session)
+        ? await storedRow(persistence, projections, stored) : undefined
+      const value = key => (session ? valueOf(projections, session, key) : observed?.values?.[key]) ?? cached(header, key)
+      return {
         sessionId: header.id,
-        title: live ? valueOf(projections, session, 'title') ?? null : cached(header, 'title') ?? null,
+        title: value('title') ?? null,
         cwd: header.cwd ?? null,
         agentPreset: header.agentPreset ?? null,
-        live,
-        running: agent?.status === 'running',
-        blank: metadata?.blank ?? false,
+        acp: isAcp,
+        external: owned === true,
+        live: Boolean(session || agent || owned),
+        running: agent?.status === 'running' || owned === true && observed?.running === true,
+        statusUnknown: !session && !agent && (owned === true ? !observed
+          : owned === undefined && (stored?.location?.kind === 'jsonl' || !stored && record.persisted === true)),
+        blank: (session ? query?.getListMetadata?.(session) : value('sessionListMetadata'))?.blank ?? false,
         hidden: hidden.has(header.id),
-        model: live
-          ? modelLabel(valueOf(projections, session, 'modelSelection'))
-          : modelLabel(cached(header, 'modelSelection')),
-        tokens: live ? valueOf(projections, session, 'tokenUsage') ?? null : cached(header, 'tokenUsage') ?? null,
-        stats: live ? valueOf(projections, session, 'sessionStats') ?? null : cached(header, 'sessionStats') ?? null,
+        model: modelLabel(value('modelSelection')),
+        tokens: value('tokenUsage') ?? null,
+        stats: value('sessionStats') ?? null,
         createdAt: header.createdAt ?? null,
-      })
+      }
+    }
+    for (let start = 0; start < shown.length; start += 8) {
+      rows.push(...await Promise.all(shown.slice(start, start + 8).map(readRow)))
     }
     return {
       at: Date.now(),
-      acp: acpState(ctx),
+      acp,
       hidden: state.hidden,
       sidebar: state.sidebar,
       trash: state.trash,
@@ -355,10 +393,11 @@ export function apply(ctx) {
     const moved = []
     const skipped = []
     for (const sessionId of ids) {
-      const activity = activityOf(sessionId)
+      if (!safeSessionId(sessionId)) continue
+      const activity = await activityOf(sessionId)
       // A running or attached session is still writing; never move it.
-      if (activity.running || activity.live) {
-        skipped.push({ sessionId, reason: activity.running ? '运行中' : '当前 host 已附加' })
+      if (activity.running || activity.live || activity.unknown) {
+        skipped.push({ sessionId, reason: activity.unknown ? '无法确认会话状态' : '会话正在使用' })
         continue
       }
       const entry = await trashOne(sessionId, batchDir)
@@ -453,7 +492,7 @@ export function apply(ctx) {
     const byId = new Map(rows.map(row => [row.sessionId, row]))
     const ids = requested.filter(sessionId => {
       const row = byId.get(sessionId)
-      return row !== undefined && row.blank && !row.running && !row.live
+      return row !== undefined && row.blank && !row.running && !row.live && !row.statusUnknown
     })
     if (ids.length === 0) return send(res, 200, { batch: null, moved: [], skipped: [], candidates: 0 })
     // Reuse the trash route's moving logic inline: blank sessions are idle by the filter above.
@@ -462,6 +501,8 @@ export function apply(ctx) {
     await fs.mkdir(batchDir, { recursive: true })
     const moved = []
     for (const sessionId of ids) {
+      const activity = await activityOf(sessionId)
+      if (activity.running || activity.live || activity.unknown) continue
       const entry = await trashOne(sessionId, batchDir)
       if (entry.files.length > 0) moved.push(entry)
     }

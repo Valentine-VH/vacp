@@ -1,6 +1,6 @@
 {
   "name": "@vacp/dsh-va-workspace-plus",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "type": "module",
   "description": "VAWorkspace+ — ACP board and workspace views inside DeepSeek Harness.",
@@ -10,6 +10,7 @@
   },
   "files": [
     "host.js",
+    "session-activity.js",
     "client.js",
     "cordis.patch.yml",
     "package.json",

@@ -6,7 +6,7 @@ Workspace+ — 一个 DeepSeek Harness 插件：在侧栏加一个独立入口�
 
 DSH 可以用 ACP（Agent Client Protocol）把会话交给外部客户端（例如 Codex）驱动。那时会话跑在无头的 host 进程里，人在 GUI 里既看不见状态，也不知道 token 烧了多少。
 
-这个插件把同一个 host 的 Web 面用起来：`acpweb` profile 同时挂 `web-app` 和 `acp-app`，ACP 走 stdio，浏览器走 HTTP。看板读的就是那条正在被 Codex 驱动的会话。
+看板支持同一 DSH 数据目录下的独立 ACP 宿主，也支持用 `acpweb` 在同一宿主同时提供 ACP 和 Web 界面。
 
 ## 安装
 
@@ -29,8 +29,8 @@ DSH 可以用 ACP（Agent Client Protocol）把会话交给外部客户端（例
 
 | 列 | 来源 |
 |---|---|
-| 状态（运行中 / 空闲 / 离线） | `ctx.agents.get(id).status`、`ctx.sessions.get(id)` |
-| 会话标题 | live 走 `sessionProjections`，冷会话走投影缓存 |
+| 状态（运行中 / 空闲 / 离线） | 当前宿主的内存状态，或独立宿主的会话写锁和已持久化的回合事件 |
+| 会话标题 | 当前宿主的 `sessionProjections`、已持久化事件的只读投影，或投影缓存 |
 | 来源（ACP / Web） | 见下方「来源判定」 |
 | 模型 | `modelSelection` 投影 |
 | Token 入/出 | `tokenUsage` 投影 |
@@ -49,12 +49,11 @@ DSH 可以用 ACP（Agent Client Protocol）把会话交给外部客户端（例
 
 ## 来源判定
 
-理想实现是让 `dsh-acp` 暴露 `ctx.acp`（连接信息 + 会话 id 列表）。本插件已经认这个接口：一旦部署里出现 `ctx.acp`，看板自动切换到精确来源，并显示客户端名称、版本与连接时长。
-
-在它出现之前，看板退化为 `agentPreset == null` 推断 —— Web 建会话一定会挂 preset，ACP 建的不会。够用，但会把更早的无 preset 会话也算进来。
+当前宿主提供 `ctx.acp` 时，看板按它的会话 ID 识别 ACP 来源，并显示该宿主的客户端信息。对其他宿主的持久化会话，仍用 `agentPreset == null` 推断来源，早期无 preset 的会话也可能出现在 ACP 列表中。
 
 ## 已知限制
 
-- 一条会话同时只有一个 writer（`session.lock` 的 flock / Windows 命名信号量），所以 ACP 与 Web 必须在同一个 host 进程里，跨进程共享会话不可行。
+- DSH 的 JSONL 会话只有一个写入宿主。看板可跨进程观察状态和已落盘的用量，但写入宿主仍由 DSH 管理。
+- 独立宿主尚未落盘的会话和事件要等写入后才能显示。会话锁无法读取时，看板显示「状态未知」。
 - ACP 的 `session/new` 不经过 Web 的 agent preset，因此 profile 里需要把基础工具行（`tool-fs`、`tool-fs-search`、`tool-todo`、`tool-skill`、`tool-web`）重新打开，否则模型只有 `working_directory`。
 - ACP 会话不调 `attachSession`，所以它们落在「未分组」，不会自动进项目。
