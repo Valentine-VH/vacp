@@ -512,7 +512,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
         {reference?.sender??'历史消息'} · {reference?.body.slice(0,140)||'附件或引用'}
       </blockquote>,
       files:msg.files?.filter(file=>!file.taskId).map(file=>({key:file.id,name:file.expired?file.name+'（已过期）':file.name,byte:file.bytes,type:'file',
-        previewPath:!file.expired && /\.(?:png|jpe?g|gif|webp)$/i.test(file.name)?base+'/rooms/'+selected+'/files/'+file.id+'/preview':undefined,
+        previewPath:!file.expired && file.bytes<=256*1024 && /\.(?:png|jpe?g|gif|webp)$/i.test(file.name)?base+'/rooms/'+selected+'/files/'+file.id+'/preview':undefined,
         downloadUrl:file.expired?undefined:'/api/v1/'+base+'/rooms/'+selected+'/files/'+file.id})),
       actions:[...(writable ? [{key:'quote',label:'引用',onItemClick:()=>{
         const quote={id:msg.id,sender:msg.sender,body:msg.body}

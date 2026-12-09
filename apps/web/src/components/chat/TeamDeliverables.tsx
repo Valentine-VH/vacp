@@ -29,6 +29,7 @@ export function TeamDeliverables({delivery,children}:{delivery:TeamDelivery;chil
   const [error,setError]=useState('')
   const filePath=selected && delivery.path+'/'+selected.id
   const preview=selected && (delivery.imagesOnly || isImage(selected.name))
+  const oversized=selected && !selected.expired && preview && selected.bytes>256*1024
   const close=()=>{setSelected(undefined);setNotice('');setImage('');setError('')}
   useNativeBack('popup',compact && Boolean(selected || notice),close)
   function choose(file:TeamFile|undefined) {
@@ -38,7 +39,7 @@ export function TeamDeliverables({delivery,children}:{delivery:TeamDelivery;chil
     else setSelected(file)
   }
   useEffect(()=>{
-    if (!filePath || !preview) return
+    if (!filePath || !preview || oversized) return
     let active=true
     transport.api<{type:string;data:string}>(filePath+'/preview').then(result=>{
       if (!active) return
@@ -46,10 +47,10 @@ export function TeamDeliverables({delivery,children}:{delivery:TeamDelivery;chil
       setImage('data:'+result.type+';base64,'+result.data)
     }).catch(()=>{if(active)setError('无法读取图片，文件可能已过期。可尝试下载或请 Agent 重新发布。')})
     return ()=>{active=false}
-  },[filePath,preview,transport])
+  },[filePath,preview,oversized,transport])
   return <FileLinkContext.Provider value={(name,label)=>choose(delivery.files.find(f=>f.name===name)??delivery.files.find(f=>f.name===label))}>
     {children}
-    {delivery.files.filter(file=>!file.expired && (delivery.imagesOnly || isImage(file.name))).map(file=>
+    {delivery.files.filter(file=>!file.expired && file.bytes<=256*1024 && (delivery.imagesOnly || isImage(file.name))).map(file=>
       <InlineImage key={file.id} name={file.name} path={delivery.path+'/'+file.id+'/preview'}/>)}
     {!delivery.imagesOnly && delivery.files.length>0 && <Space wrap>{delivery.files.map(file=><Button key={file.id} icon={<FileOutlined/>}
       className="team-file-card" onClick={()=>choose(file)}>{file.name}{file.expired?'（已过期）':''}</Button>)}</Space>}
@@ -58,7 +59,8 @@ export function TeamDeliverables({delivery,children}:{delivery:TeamDelivery;chil
         : <Button href={'/api/v1/'+filePath} download={selected.name}>下载文件</Button> : null}>
       {notice && <p>{notice}</p>}
       {error && <Alert type="warning" title={error}/>}
-      {preview && !error && (image?<img className="team-file-preview" src={image} alt={selected.name}
+      {oversized && <p>文件超过 256 KiB 预览上限，请下载后用设备上的应用打开。</p>}
+      {preview && !error && !oversized && (image?<img className="team-file-preview" src={image} alt={selected.name}
         onError={()=>setError('无法显示此图片，请下载查看。')}/>:<Spin aria-label="正在读取图片"/>)}
       {selected && !preview && <p>保存后可用设备上的应用打开。</p>}
     </Modal>
