@@ -5,9 +5,9 @@ import { playPetCompletion, useNativeBack } from '@vacp/mobile-ui'
 import { forwardRef, memo, useDeferredValue, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ComponentProps, ReactNode } from 'react'
 import { Alert, Button, Card, Drawer, Dropdown, Flex, Input, Menu, Modal, Select, Tag, Tooltip, Typography, type MenuProps } from 'antd'
-import { ArrowLeftOutlined, CheckOutlined, CommentOutlined, DeleteOutlined, DownOutlined, EditOutlined, InboxOutlined, MessageOutlined, NodeIndexOutlined, PaperClipOutlined, PlusOutlined, ReloadOutlined, RightOutlined, SafetyOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, CheckOutlined, CodeOutlined, CommentOutlined, DeleteOutlined, DownOutlined, EditOutlined, InboxOutlined, MessageOutlined, NodeIndexOutlined, PaperClipOutlined, PlusOutlined, ReloadOutlined, RightOutlined, SafetyOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import type { ConversationsProps } from '@ant-design/x'
-import { ChatComposer, ChatHeading, ChatPanel, RecentConversations, useConversationList, useChatAttachments, type ChatMessage, type ChatFileLimits, type ChatSenderRef, type ChatComposerProps } from './components/chat'
+import { ChatComposer, ChatHeading, ChatPanel, RecentConversations, useConversationList, useChatAttachments, defaultPromptItems, type ChatMessage, type ChatFileLimits, type ChatSenderRef, type ChatComposerProps } from './components/chat'
 import { agentOption, IdentityOptionRow, IdentitySelect } from './components/IdentitySelect'
 import { DshSessionTelemetry, type SessionStats } from './DshSessionTelemetry'
 import { DshTrajectory, toTraceRows, type TraceEntry } from './DshTrajectory'
@@ -21,12 +21,13 @@ import {AgentDeviceViewSwitch,loginDevices,type AgentDeviceView,type PluginLogin
 import {ChatStarters} from './components/chat/ChatStarters'
 import { useWorkbench, useWorkbenchSelection, watch, saveDraft, chatRequestId, useThreadBack, type Api, type Drafts } from './mobile/transport'
 import { dropHistoryCache, readHistoryCache, writeHistoryCache } from './components/chat/history-cache'
+import { DshSessionDot, dshSessionStatus, markSessionRead, type DshSessionStatus } from './dsh-session-status'
 import {AgentTagLabel,type AgentTag} from './AgentTags'
 import './dsh-conversations.css'
 
 type Session = { id: string; title: string; updatedAt?:number; scope:string; files:boolean; modelPicker:boolean; canChangePermissions?:boolean
   steer?:boolean; chatImages?:boolean; canRename?:boolean; canArchive?:boolean; writable?:boolean; queueDock?:boolean; group?:string
-  slashCommands?:boolean; queueEdit?:boolean; forkChat?:boolean; stop?:boolean }
+  slashCommands?:boolean; queueEdit?:boolean; forkChat?:boolean; stop?:boolean; running?:boolean; question?:boolean }
 type Device = {online?:boolean; id: string; name: string; hostName?: string; serviceAlias?:string; instanceId?: string }
 type Catalogue = { available:boolean; syncedAt?:number; unavailableReason?:'unauthorized'|'offline'; createScope?:string; sessions:Session[]; availableGroups?:string[] }
 const archiveDetail='将从 DSH 和 VACP 的会话列表移除。聊天记录保留，可在原 DSH 客户端恢复。'
@@ -340,6 +341,9 @@ function ScopedChat({ source,group,groups, groupName, deviceHeading, userId, dev
   }, [api, source, group, groupIds, deviceId, revision, pageVisible,compact])
 
   const session = catalogue?.sessions.find(item => item.id === selectedSession)
+  // 状态点：蓝=执行中、黄=待回答、绿=执行完未读；阅读键按用户+设备+会话隔离。
+  const readKeyOf=(item:Session)=>userId+':'+deviceId+':'+item.id
+  const statusOf=(item:Session)=>dshSessionStatus(item,readKeyOf(item))
   const sessionAvailable=(item:Session)=>Boolean(catalogue?.available && device?.online!==false &&
     (!compact || catalogue.availableGroups?.includes(item.group??'')))
   const channel = session
@@ -376,7 +380,9 @@ function ScopedChat({ source,group,groups, groupName, deviceHeading, userId, dev
   }
   const conversations: ConversationsProps = {
     groupable: true,
-    items: search.matches.map(session => ({ key: session.id, label: session.title, icon:<MessageOutlined />,
+    items: search.matches.map(session => ({ key: session.id,
+      label:<span className="vacp-session-label"><DshSessionDot status={statusOf(session)}/>{session.title}</span>,
+      icon:<MessageOutlined />,
       group:conversationDateGroup(session.updatedAt) })),
     activeKey: selectedSession || undefined,
     onActiveChange(key) {
@@ -451,7 +457,7 @@ function ScopedChat({ source,group,groups, groupName, deviceHeading, userId, dev
       {!matches.length && (term ? <div className="mw-empty" role="status">没有匹配的会话</div>
         : <div className="mw-empty" role="status"><strong>{selectedGroup && catalogue?.available?'当前工作区暂无会话':welcome.title}</strong>{welcome.description&&<p>{welcome.description}</p>}</div>)}
       {groups?.map(item=>{
-        const items=matches.filter(session=>session.group===item.id)
+        const items=matches.filter(session=>session.group===item.id).map(session=>({...session,status:statusOf(session)}))
         return <DshSessionGroup key={item.id} title={item.name} items={items} listKey={listKey+'/'+item.id} onSelect={openThread}
           rowActions={id=>{
         const item=catalogue?.sessions.find(candidate=>candidate.id===id)
@@ -483,6 +489,7 @@ function ScopedChat({ source,group,groups, groupName, deviceHeading, userId, dev
         stop={session?.stop===true}
         steer={session?.steer===true} chatImages={session?.chatImages===true}
         onFork={session?.forkChat===true && sessionAvailable(session) ? atSeq=>forkSession(session,atSeq) : undefined}
+        onActivity={session ? ()=>markSessionRead(readKeyOf(session),session.updatedAt) : undefined}
         onRename={session?.canRename && sessionAvailable(session) ? title=>renameSession(session,title) : undefined}
         onArchive={!compact && session?.canArchive && catalogue?.available ? ()=>setPendingArchive(session) : undefined}
         fileRelay={session?.files === true ? fileRelay : undefined} title={session?.title}
@@ -543,6 +550,26 @@ function DshDraftComposer({ drafts, channel, commands, onEmptyChange, onSubmit, 
     setSlashIndex(0)
     input.current?.focus({ cursor: 'end' })
   }
+  // 电灯泡菜单：会话有命令目录时，把 DSH 斜杠命令（如 /compact 压缩）与输入建议合并展示。
+  // 点命令 = 选中该命令（填入 '/name '，回车走既有 /command 执行路径）；点建议 = 追加到草稿。
+  const bulbSuggestions = (commands?.length ?? 0) > 0 ? {
+    items: [
+      ...commands!.map(command => ({ key: 'cmd-' + command.name,
+        label: <span className="dsh-bulb-command" title={command.description}>/{command.name}
+          {command.description && <small>{command.description}</small>}</span>,
+        value: '/' + command.name + ' ', icon: <CodeOutlined /> })),
+      ...defaultPromptItems,
+    ],
+    onSelect: (phrase: string) => {
+      if (phrase.startsWith('/')) {
+        const command = commands!.find(item => '/' + item.name + ' ' === phrase)
+        if (command) pickSlash(command)
+        return
+      }
+      apply(text + (text && !/\s$/.test(text) ? '\n' : '') + phrase)
+      input.current?.focus({ cursor: 'end' })
+    },
+  } : undefined
   return <div className="dsh-composer-anchor">
     {slashItems.length>0 && <div className="dsh-slash-menu" role="listbox" aria-label="斜杠命令" ref={slashList}>
       {slashItems.map((command,index)=><button key={command.name} type="button" role="option"
@@ -553,7 +580,7 @@ function DshDraftComposer({ drafts, channel, commands, onEmptyChange, onSubmit, 
         {command.hint && <span className="dsh-slash-hint">{command.hint}</span>}
       </button>)}
     </div>}
-    <ChatComposer {...rest} value={text} senderRef={input}
+    <ChatComposer {...rest} value={text} senderRef={input} suggestions={bulbSuggestions}
       onChange={value => { current.current = value; setText(value); saveDraft(drafts, channel, { text: value });
         const isEmpty = !value.trim()
         if (isEmpty !== empty.current) { empty.current = isEmpty; last.current?.(isEmpty) } }}
@@ -590,12 +617,14 @@ function DshReasoning({text,streaming,compact}:{text:string;streaming:boolean;co
   </details>
 }
 
-function Conversation({ channel, userId, online, api, fileRelay, title, groupName, deviceLabel, conversations, conversationActions, conversationFilter, conversationFooter, writable, modelPicker, canChangePermissions, queueDock, queueEdit, slashCommands, stop, steer, chatImages, onRename,onArchive,onFork,
+function Conversation({ channel, userId, online, api, fileRelay, title, groupName, deviceLabel, conversations, conversationActions, conversationFilter, conversationFooter, writable, modelPicker, canChangePermissions, queueDock, queueEdit, slashCommands, stop, steer, chatImages, onRename,onArchive,onFork, onActivity,
   mobileThreadOpen, onMobileBack }: {
   channel: string; userId: string; online: boolean; api: Api; fileRelay?: ChatFileLimits; title?: string; groupName?: string; conversations: ConversationsProps;
   conversationActions?:ReactNode; conversationFilter?:ReactNode; conversationFooter?:ReactNode; modelPicker:boolean; canChangePermissions?:boolean; steer:boolean; chatImages:boolean
   queueDock:boolean; queueEdit:boolean; slashCommands:boolean; stop:boolean
   mobileThreadOpen:boolean; onMobileBack:()=>void; writable:boolean
+  /** 会话有新内容（打开或收到新帧）时回调，用于刷新列表的未读状态。 */
+  onActivity?:()=>void
   deviceLabel:string
   onRename?:(title:string)=>Promise<void>
   onArchive?:()=>void
@@ -653,6 +682,8 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
     if (messages.length) writeHistoryCache(userId,channel,messages,earlier.available!==false,historyCursor.current)
     else dropHistoryCache(userId,channel)
   },[userId,channel,messages,earlier.available])
+  // 打开与会话内来新内容都记一次阅读，供会话列表的「未读」绿点判定。
+  useEffect(() => { onActivity?.() },[onActivity,messages])
   const [draft, setDraft] = useState('')
   const [draftReasoning, setDraftReasoning] = useState('')
   const [liveThinking,setLiveThinking]=useState(false)

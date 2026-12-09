@@ -18,6 +18,8 @@ const chatSessionPrefix = 'session-vacp-chat-'
 const grantLimit = 200
 const textLimit = 48_000
 const historyWireBudget = 400 * 1024
+// 会话快照默认携带的最近对话轮数；上拉翻页每页的轮数由服务端的 rounds 字段指定。
+const snapshotRounds = 5
 const fileLimit = 256 * 1024
 
 function streamText(records) {
@@ -133,6 +135,18 @@ function transcriptPage(records,limit,budget=historyWireBudget) {
   return {messages:messages.reverse(),before:records[0]?.event?.seq,trimmed:false}
 }
 
+// 以「轮」裁剪消息页：一轮从一条用户消息开始到下一条用户消息前为止。
+// 保留最近 count 轮；用户消息不足 count 轮时整页保留。trimmed 表示前面还有被裁掉的内容。
+function trimToRounds(messages,count) {
+  let start=-1
+  for (let index=messages.length-1,seen=0;index>=0;index--) {
+    if (messages[index].role!=='user') continue
+    if (++seen===count) { start=index; break }
+  }
+  if (start<=0) return {messages,before:messages[0]?.seq,trimmed:false}
+  return {messages:messages.slice(start),before:messages[start].seq,trimmed:true}
+}
+
 export function availableSessions(items,teamRoot) {
   const sessions=new Map(items.map(item=>[item.sessionId,item]))
   const teamDirectory=/(?:^|[\\/])vacp-team[\\/](?:rooms[\\/]|[\da-f-]{36}[\\/])[\da-f-]{36}[\\/][\da-f-]{36}(?:[\\/]|$)/i
@@ -155,6 +169,8 @@ export function availableSessions(items,teamRoot) {
       title: typeof item.projections?.values?.title === 'string' ? item.projections.values.title.slice(0, 160)
         : item.sessionId.startsWith(chatSessionPrefix) ? '新会话' : item.sessionId,
       updatedAt: item.updatedAt,
+      // 宿主 list 快照自带 Agent 运行态，供 VACP 会话列表显示「执行中」蓝点。
+      running: item.running === true,
     }))
 }
 
@@ -206,6 +222,8 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     const queued = publishing.then(async () => {
       if (!online || connection!==socket) return
       const sessions = [...shares().values()].filter(entry => allowed(entry.id))
+        // 待回答（黄点）：问题桥里挂着的会话存在未决问题卡。
+        .map(entry => ({...entry, question: Boolean(questions.get(entry.id))}))
       const canCreateNow = canCreate(ungrouped)
       const groups = listGroups()
       const teamSettings = teamControl?.read()
@@ -324,7 +342,9 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           let draft=streamText(attempt?.stream).slice(0,textLimit)
           // Leave room for one complete history entry even when JSON heavily escapes the draft.
           while (Buffer.byteLength(JSON.stringify(draft))>96*1024) draft=draft.slice(0,Math.floor(draft.length/2))
-          const {messages}=transcriptPage(frame.records,32,historyWireBudget-Buffer.byteLength(JSON.stringify(draft)))
+          // 快照只带最近 5 轮对话；更早的内容由 Web/App 上拉时按轮向宿主补取。
+          const {messages}=trimToRounds(transcriptPage(frame.records,96,
+            historyWireBudget-Buffer.byteLength(JSON.stringify(draft))).messages,snapshotRounds)
           emit({ type: 'snapshot', messages,draft,
             thinking,
             running: Boolean(attempt) || latestTurn?.event.type === 'turn/start',
@@ -394,20 +414,24 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
   // One backwards history page for the web/app transcript. `before` is the exclusive
   // upper seq bound (the oldest seq the viewer already holds); the reply carries the
   // next page cursor so the server can keep paging without exposing host internals.
-  async function historyPage({id,session,before,limit},connection) {
+  // `rounds`（v3）：按「轮」取数——一轮从用户消息开始；旧服务端不带该字段时仍按消息条数计页。
+  async function historyPage({id,session,before,limit,rounds},connection) {
     const signal=AbortSignal.timeout(9000)
     const valid=()=>!signal.aborted && !disposed && socket===connection && online && allowed(session)
     if (!valid()) return
     let page
     try {
-      const max=Number.isSafeInteger(limit) && limit>=1 && limit<=48 ? limit : 24
+      const byRounds=Number.isSafeInteger(rounds) && rounds>=1 && rounds<=12
+      const max=byRounds ? 48 : Number.isSafeInteger(limit) && limit>=1 && limit<=48 ? limit : 24
       page=await controller.page({address:{kind:'session',sessionId:session},
         ...(Number.isSafeInteger(before) && before>=0 ? {beforeSeq:before} : {}),maxMessages:max},signal)
     } catch {
       return // Transient host failure: VACP surfaces a gateway timeout and the next pull-up retries.
     }
     if (socket!==connection || !online || disposed || !page || !Array.isArray(page.records)) return
-    const {messages,before:next,trimmed}=transcriptPage(page.records,96)
+    const base=transcriptPage(page.records,96)
+    const {messages,before:next,trimmed}=Number.isSafeInteger(rounds) && rounds>=1 && rounds<=12
+      ? trimToRounds(base.messages,rounds) : base
     send({type:'history-response',id,session,
       messages,
       hasMore:trimmed || page.hasMore===true && page.records.length>0,
@@ -705,6 +729,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     connection.onopen = () => send({ type: 'hello', v: 1, workspace: id, token: account.token, files: true, instance,
       steer:true,chatImages:typeof controller.page==='function' && typeof controller.attachment==='function',
       history:typeof controller.page==='function',
+      historyRounds:typeof controller.page==='function',
       renameChat:typeof controller.rename==='function' && Boolean(renameSession),
       archiveChat:Boolean(archiveSession),
       team:!teamControl && Boolean(teamDirectory),teamFiles:Boolean(teamDirectory),teamMembers:Boolean(teamDirectory),
@@ -787,6 +812,8 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       for (const [id,watch] of watches) {
         if (watch.session===session && !watch.abort.signal.aborted) send({type:'frame',id,frame:questionFrame(pending,watch.owner)})
       }
+      // 目录里的「待回答」黄点跟随问题出现/解决实时刷新（publish 自带快照去重）。
+      void publish()
     },
     refresh() {
       for (const watch of watches.values()) if (!allowed(watch.session)) watch.abort.abort()
@@ -1041,6 +1068,15 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
     const entry = nativeEntries.get(session)
     if (entry && updatedAt>entry.updatedAt) nativeEntries.set(session,{...entry,updatedAt})
     refreshSoon()
+  }, { global: true })
+  // 执行中（蓝点）：宿主推送每个 Agent 的运行态翻转，更新目录条目后立即重推。
+  ctx.on('api-session/status', (session, running) => {
+    if (typeof session!=='string' || typeof running!=='boolean') return
+    const entry = nativeEntries.get(session)
+    if (entry && entry.running!==running) {
+      nativeEntries.set(session,{...entry,running})
+      refreshSoon()
+    } else if (!entry && running) refreshSoon()
   }, { global: true })
   // 命令目录变化：各链接自行去抖后重推活跃会话的 commands 帧。
   ctx.on('commands/change', () => { for (const link of connected.values()) link.commandsChanged?.() }, { global: true })

@@ -40,13 +40,13 @@ function ComposerInput(props: ComponentPropsWithRef<typeof Input.TextArea>) {
 
 const composerComponents = { input: ComposerInput }
 const noDropOverlay = () => null
-const defaultSuggestions: NonNullable<ChatComposerProps['suggestions']> = {
-  items: [
-    { label: '总结对话', value: '请总结这段对话的重点。', icon: <FileTextOutlined /> },
-    { label: '提取待办', value: '请列出目前的待办事项。', icon: <OrderedListOutlined /> },
-    { label: '规划下一步', value: '根据目前的进展，下一步可以怎么做？', icon: <PartitionOutlined /> },
-  ],
-}
+/** 默认输入建议条目；导出供带命令目录的输入区（如 DSH 会话）与命令项合并展示。 */
+export const defaultPromptItems: { key: string; label: string; value: string; icon: ReactNode }[] = [
+  { key:'summarize', label: '总结对话', value: '请总结这段对话的重点。', icon: <FileTextOutlined /> },
+  { key:'todos', label: '提取待办', value: '请列出目前的待办事项。', icon: <OrderedListOutlined /> },
+  { key:'next', label: '规划下一步', value: '根据目前的进展，下一步可以怎么做？', icon: <PartitionOutlined /> },
+]
+const defaultSuggestions: NonNullable<ChatComposerProps['suggestions']> = { items: defaultPromptItems }
 
 function supportsDictation() {
   if (typeof window === 'undefined' || !window.isSecureContext) return false

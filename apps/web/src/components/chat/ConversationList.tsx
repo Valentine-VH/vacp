@@ -5,6 +5,7 @@ import { EditOutlined, InboxOutlined, MessageOutlined, RollbackOutlined, RightOu
 import { useNativeBack } from '@vacp/mobile-ui'
 import { useWorkbench } from '../../mobile/transport'
 import { SwipeActions } from '../SwipeActions'
+import { DshSessionDot, type DshSessionStatus } from '../../dsh-session-status'
 
 const pageSize = 5
 
@@ -31,7 +32,7 @@ export function useConversationList(key:string, total:number, showingList:boolea
   return {visible,footer,rememberPosition}
 }
 
-type RecentConversation = {id:string;title:string;updatedAt?:number|string;detail?:string;icon?:ReactNode}
+type RecentConversation = {id:string;title:string;updatedAt?:number|string;detail?:string;icon?:ReactNode;status?:DshSessionStatus}
 export type ConversationAction =
   | {kind:'rename';run:(title:string)=>Promise<void>}
   | {kind:'archive'|'restore';detail:string;run:()=>Promise<void>}
@@ -102,6 +103,7 @@ export function RecentConversations({title,items,listKey,visible,actions,notice,
     const row=<button type="button" disabled={disabled} className="mw-conversation">
         <span className="mw-conversation-icon" aria-hidden="true">{item.icon??<MessageOutlined/>}</span>
         <span className="mw-conversation-text"><strong>{item.title}</strong>{item.detail && <small>{item.detail}</small>}</span>
+        {item.status && <DshSessionDot status={item.status}/>}
         {updated && Number.isFinite(updated.getTime()) && <time dateTime={updated.toISOString()} title={updated.toLocaleString('zh-CN')}>
           {(group==='今天' || group==='昨天' ? clockFormat : dateFormat).format(updated)}
         </time>}

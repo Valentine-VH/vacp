@@ -4,7 +4,7 @@ import type { WebSocket } from 'ws'
 // 这里不持有运行状态：所有函数只依赖入参（device/access/session）。
 
 export type Scope = { id: string; userId: string; name: string; email: string; serviceAlias?: string|null }
-export type SharedSession = { id: string; title: string; updatedAt: number; groups: string[] }
+export type SharedSession = { id: string; title: string; updatedAt: number; groups: string[]; running?: boolean; question?: boolean }
 export type LocalGroup = { id: string; name: string; canCreate?: boolean; workspaceShared?: boolean; memberAccess?:'read'|'operate'; membersCanChangePermissions?: boolean }
 export type ChatSettings = {webAllowed:boolean;groups:{id:string;name:string;enabled:boolean}[]}
 export type Delivery = 'pending' | 'accepted' | 'rejected' | 'unknown'
@@ -72,6 +72,8 @@ export type Device = Scope & {
   commandQueries: Map<string,{session:string;finish:(result?:unknown)=>void}>
   forkQueries: Map<string,{session:string;finish:(result?:unknown)=>void}>
   history?: boolean
+  /** 插件 v3：历史翻页按「轮」取数（一轮从用户消息开始），而非按消息条数。 */
+  historyRounds?: boolean
   watches: Map<string, Watch>; prompts: Map<string, (status: Delivery) => void>
   catalogueAt?: number
   pendingCatalogue?: Map<string, SharedSession>

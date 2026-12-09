@@ -255,6 +255,22 @@
 .dsh-output-limit small {color:var(--muted,var(--ant-color-text-secondary,#53617a));}
 .dsh-progress-group {border:1px solid var(--ant-color-border-secondary,#e0e5ee);border-radius:8px;padding:2px 10px;background:var(--ant-color-fill-quaternary,transparent);}
 .dsh-progress-group > summary .dsh-progress-chevron {margin-inline-start:auto;}
+/* 子代理块：与普通工具调用区分的蓝色竖线；运行中摘要文字着色。 */
+.dsh-progress-agents {border-inline-start-color:var(--ant-color-primary,#1677ff);}
+.dsh-progress-agents[data-running="true"] summary {color:var(--ant-color-primary-text,#1c4fd8);}
+.dsh-progress-agents[data-running="true"] summary .anticon-loading {color:var(--ant-color-primary,#1677ff);}
+
+/* 会话列表状态点：蓝=执行中、黄=待回答、绿=执行完未读。 */
+.vacp-session-dot {flex:none;width:8px;height:8px;border-radius:50%;box-shadow:0 0 0 2px var(--ant-color-bg-container,transparent);}
+.vacp-session-dot[data-status="running"] {background:var(--ant-color-primary,#1677ff);}
+.vacp-session-dot[data-status="question"] {background:var(--ant-color-warning,#faad14);}
+.vacp-session-dot[data-status="unread"] {background:var(--ant-color-success,#52c41a);}
+.vacp-session-label {display:inline-flex;align-items:center;gap:6px;min-width:0;}
+
+/* 电灯泡菜单里的命令项：命令名 + 灰色描述小字。 */
+.dsh-bulb-command {display:inline-flex;align-items:baseline;gap:8px;min-width:0;}
+.dsh-bulb-command small {color:var(--muted,var(--ant-color-text-secondary,#53617a));font-size:12px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px;}
 
 /* 生成中的排队条：输入即排队，行右侧提供引导按钮（参考 DSH QueueDock）。 */
 .dsh-queue-dock {display:grid;gap:4px;padding:6px 10px;border:1px dashed var(--ant-color-border-secondary,#e0e5ee);

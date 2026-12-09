@@ -6,8 +6,12 @@ type RoundEvent = {seq:number;type:string;turn?:number}
 type ProgressEvent = RoundEvent & {callId?:string;name?:string;detail?:string;duration?:number;result?:string}
 type ProgressItem = {kind:'note';seq:number;text:string} |
   {kind:'tool';seq:number;name:string;detail?:string;duration?:number;status?:'loading'|'error'|'success'} |
+  {kind:'agent';seq:number;name:string;detail?:string;duration?:number;status?:'loading'|'error'|'success'} |
   {kind:'command';seq:number;name:string;detail?:string;status?:'loading'|'error'|'success'} |
   {kind:'compaction';seq:number;duration?:number;failed:boolean}
+
+/** 子代理类工具：DSH 的 subagent / subagent_fork / workflow，展示上与普通工具区分。 */
+const agentTools=new Set(['subagent','subagent_fork','workflow'])
 
 export function dshProgress(notes:readonly RoundMessage[],rows:readonly ProgressEvent[],active:boolean) {
   const calls=new Map(rows.filter(row=>row.type==='tool/call' && row.callId).map(row=>[row.callId,row]))
@@ -23,12 +27,13 @@ export function dshProgress(notes:readonly RoundMessage[],rows:readonly Progress
     }
     if (row.type==='tool/result') {
       const call=row.callId && calls.get(row.callId)
-      items.push({kind:'tool',seq:call ? call.seq : row.seq,name:row.name || (call && call.name) || '工具',
+      const name=row.name || (call && call.name) || '工具'
+      items.push({kind:agentTools.has(name)?'agent':'tool',seq:call ? call.seq : row.seq,name,
         detail:(call && call.detail) ?? (call && details.get(call.name??'')) ?? details.get(row.name??''),
         duration:row.duration,status:row.result==='error'?'error':'success'})
     }
     if (row.type==='tool/call' && !completed.has(row.callId)) {
-      items.push({kind:'tool',seq:row.seq,name:row.name??'工具',
+      items.push({kind:agentTools.has(row.name??'')?'agent':'tool',seq:row.seq,name:row.name??'工具',
         detail:row.detail ?? details.get(row.name??''),status:active?'loading':undefined})
     }
     if (row.type==='command/run') {

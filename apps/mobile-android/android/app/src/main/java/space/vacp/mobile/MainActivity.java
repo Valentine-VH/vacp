@@ -32,6 +32,12 @@ public class MainActivity extends BridgeActivity {
                     checkingBack = false;
                     if (!hasWindowFocus()) return;
                     if ("true".equals(handled)) resetBackHint();
+                    else if (getBridge().getWebView().canGoBack()) {
+                        // WebView 被相对链接（如文件下载）整体导航离开工作台后，页面里没有
+                        // vacp-back-* 监听器；此时先退回上一页而不是提示退出。
+                        resetBackHint();
+                        getBridge().getWebView().goBack();
+                    }
                     else handleRootBack();
                 });
             }

@@ -1,4 +1,4 @@
-import { DownOutlined, LoadingOutlined, ToolOutlined } from '@ant-design/icons'
+import { DownOutlined, LoadingOutlined, RobotOutlined, ToolOutlined } from '@ant-design/icons'
 import { ThoughtChain } from '@ant-design/x'
 import { MessageMarkdown } from './components/chat/MessageMarkdown'
 import { elapsed } from './DshTrajectory'
@@ -6,15 +6,20 @@ import type { dshProgress } from './dsh-chat-rounds'
 
 type Item=ReturnType<typeof dshProgress>[number]
 type Tool=Extract<Item,{kind:'tool'}>
+type Agent=Extract<Item,{kind:'agent'}>
+
+/** 子代理工具的展示名：与 DSH 客户端的委派语义对齐。 */
+const agentTitles:Record<string,string>={subagent:'委派子代理',subagent_fork:'续聊子代理',workflow:'多代理工作流'}
 
 export function DshTurnProgress({items,thinking,waiting}:{items:Item[];thinking:boolean;waiting:boolean}) {
-  const blocks:(Item | Tool[])[]=[]
+  const blocks:(Item | Tool[] | Agent[])[]=[]
   for (const item of items) {
     const last=blocks.at(-1)
-    if (item.kind==='tool' && Array.isArray(last)) last.push(item)
-    else blocks.push(item.kind==='tool'?[item]:item)
+    if (item.kind==='tool' && Array.isArray(last) && last.every(entry=>entry.kind==='tool')) last.push(item)
+    else if (item.kind==='agent' && Array.isArray(last) && last.every(entry=>entry.kind==='agent')) last.push(item)
+    else blocks.push(item.kind==='tool'?[item]:item.kind==='agent'?[item]:item)
   }
-  function show(block:Item|Tool[]) {
+  function show(block:Item|Tool[]|Agent[]) {
     if (!Array.isArray(block)) {
       if (block.kind==='note') return <div key={block.seq} className="dsh-progress-note">
         <MessageMarkdown text={block.text} live={false} collectLinks={false}/>
@@ -27,6 +32,22 @@ export function DshTurnProgress({items,thinking,waiting}:{items:Item[];thinking:
         {block.detail && ' · '+block.detail}
       </span>
       return null
+    }
+    if (block.some(entry=>entry.kind==='agent')) {
+      const agents=block as Agent[]
+      const running=agents.filter(agent=>agent.status==='loading').length
+      const failed=agents.filter(agent=>agent.status==='error').length
+      return <details key={agents[0].seq} className="dsh-progress-tools dsh-progress-agents" data-running={running>0||undefined}>
+        <summary>
+          {running>0?<LoadingOutlined/>:<RobotOutlined/>}
+          <span>{running>0?'子代理运行中':'子代理'} · {agents.length} 个{failed>0 && ' · '+failed+' 个失败'}</span>
+          <DownOutlined className="dsh-progress-chevron"/>
+        </summary>
+        <ThoughtChain items={agents.map(agent=>({
+          key:String(agent.seq),title:agentTitles[agent.name]??agent.name,status:agent.status,
+          description:[agent.detail,agent.duration===undefined?undefined:elapsed(agent.duration)].filter(Boolean).join(' · ') || undefined,
+        }))}/>
+      </details>
     }
     const failed=block.filter(tool=>tool.status==='error').length
     const pending=block.some(tool=>tool.status==='loading')

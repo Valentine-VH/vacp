@@ -319,6 +319,8 @@ function receive(device: Device, msg: Record<string, unknown>) {
       if (sessionId(item?.id) && !item.id.toLowerCase().startsWith('session-vacp-team-') && typeof item.title === 'string') {
         sessions.set(item.id, { id: item.id, title: item.title.slice(0, 160),
           updatedAt: Number.isSafeInteger(item.updatedAt) ? item.updatedAt : 0,
+          ...(item.running===true ? {running:true} : {}),
+          ...(item.question===true ? {question:true} : {}),
           groups:Array.isArray(item.groups) ? item.groups.slice(0,1000).filter(sessionId) : [] })
       }
     }
@@ -565,7 +567,7 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
           lastSeen: Date.now(), teamNode, workspace: msg.workspace, ws, ready: false, files: msg.files === true,
           sessions: new Map(), watches: new Map(), prompts: new Map(), teamFiles:new Map(), canCreate: false,
           modelRouting: msg.modelRouting===true,modelPicker:msg.modelPicker===true,modelQueries:new Map(),
-          historyQueries:new Map(),history:msg.history===true,
+          historyQueries:new Map(),history:msg.history===true,historyRounds:msg.historyRounds===true,
           steer:msg.steer===true,chatImages:msg.chatImages===true,renameChat:msg.renameChat===true,archiveChat:msg.archiveChat===true,
           queueDock:msg.queueDock===true,slashCommands:msg.slashCommands===true,queueEdit:msg.queueEdit===true,
           stopChat:msg.stopChat===true,
@@ -970,14 +972,27 @@ export class DshConversationsController {
   @Header('Cache-Control','no-store')
   async history(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
     @Param('device') id:string,@Param('session') session:string,
-    @Query('before') before?:string,@Query('limit') limit?:string) {
-    // 历史分页：DSH 快照只带最近一屏消息，向上翻页时按 seq 向宿主按需取更早的一页。
+    @Query('before') before?:string,@Query('limit') limit?:string,@Query('rounds') rounds?:string) {
+    // 历史分页：DSH 快照只带最近几轮消息，向上翻页时按 seq 向宿主按需取更早的一页。
+    // 插件 v3 起按「轮」取数（默认每页 3 轮）；旧插件仍按消息条数（默认 24 条）。
     const {device}=await getDevice(req,workspace,id,session)
     if (!device.history) throw new ConflictException('请更新 DSH 插件后加载更早的消息')
     const cut=before===undefined ? undefined : Number(before)
     if (cut!==undefined && (!Number.isSafeInteger(cut) || cut<0)) throw new BadRequestException('历史消息位置无效')
+    if (device.historyRounds) {
+      const count=rounds===undefined ? 3 : Number(rounds)
+      if (!Number.isSafeInteger(count) || count<1 || count>12) throw new BadRequestException('每页对话轮数无效')
+      const size=limit===undefined ? 48 : Number(limit)
+      if (!Number.isSafeInteger(size) || size<1 || size>48) throw new BadRequestException('每页消息数量无效')
+      return this.historyPage(device,session,cut,{rounds:count,limit:size})
+    }
     const size=limit===undefined ? 24 : Number(limit)
     if (!Number.isSafeInteger(size) || size<1 || size>48) throw new BadRequestException('每页消息数量无效')
+    return this.historyPage(device,session,cut,{limit:size})
+  }
+
+  private async historyPage(device:Awaited<ReturnType<typeof getDevice>>['device'],session:string,
+    cut:number|undefined,{limit,rounds}:{limit:number;rounds?:number}) {
     if (device.historyQueries.size>=4) throw new HttpException('客户端正忙，请稍后重试',HttpStatus.TOO_MANY_REQUESTS)
     const requestId=randomUUID()
     const result=await new Promise<unknown>(resolve=>{
@@ -988,7 +1003,7 @@ export class DshConversationsController {
         resolve(value)
       }
       device.historyQueries.set(requestId,{session,finish})
-      if (!tell(device,{type:'history-request',id:requestId,session,...(cut!==undefined?{before:cut}:{}),limit:size})) finish()
+      if (!tell(device,{type:'history-request',id:requestId,session,...(cut!==undefined?{before:cut}:{}),limit,...(rounds!==undefined?{rounds}:{})})) finish()
     })
     const page=object(result)
     if (result===undefined || !Array.isArray(page.messages))
