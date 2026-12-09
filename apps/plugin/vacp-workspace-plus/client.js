@@ -251,11 +251,15 @@ window.__ModuleLoader__.load({
           h('button', { className: 'wp-btn', disabled: paged.page >= paged.pages - 1, onClick: () => paged.setPage(paged.page + 1) }, '下一页')))
     }
 
-    function StatusStrip({ state, connected, children }) {
+    function StatusStrip({ state, connected, sessionActive, children }) {
       const acp = state?.acp
+      const label = !state ? '正在读取 ACP 状态' : connected ? 'ACP 已连接' : sessionActive ? '检测到 ACP 会话活动'
+        : acp?.processes > 0 ? '本机 ACP 进程运行中'
+          : acp?.available || acp?.monitored ? 'ACP 未连接' : '未检测到 ACP 活动'
       return h('div', { className: 'wp-strip' },
-        h('span', { className: 'wp-dot', 'data-on': connected ? 'true' : 'false' }),
-        h('strong', null, connected ? 'ACP 已连接' : (acp?.available ? 'ACP 空闲' : 'ACP 状态不可读')),
+        h('span', { className: 'wp-dot', 'data-on': connected || sessionActive || acp?.processes > 0 ? 'true' : 'false' }),
+        h('strong', null, label),
+        acp?.processes > 0 ? h('span', { className: 'wp-muted' }, `本机进程 ${acp.processes}`) : null,
         (acp?.connections ?? []).map((entry, index) => h('span', { key: index, className: 'wp-muted' },
           `${entry.clientName ?? '未知客户端'}${entry.clientVersion ? ` v${entry.clientVersion}` : ''}`)),
         children,
@@ -331,7 +335,8 @@ window.__ModuleLoader__.load({
       const hiddenCount = acpRows.filter(row => row.hidden).length
       const blanks = acpRows.filter(row => row.blank && !row.running && !row.live && !row.statusUnknown)
       const running = acpRows.filter(row => row.running).length
-      const connected = (state?.acp?.connections?.length ?? 0) > 0 || acpRows.some(row => row.external)
+      const connected = (state?.acp?.connections?.length ?? 0) > 0
+      const sessionActive = acpRows.some(row => row.external)
       const sidebarReady = Array.isArray(state?.sidebar)
 
       const toggle = id => setSelected(previous => {
@@ -368,12 +373,12 @@ window.__ModuleLoader__.load({
       const unhideTargets = targets.filter(row => row.hidden).map(row => row.sessionId)
 
       return h('div', { className: 'wp-inner' },
-        h('details', { className: 'wp-help' }, h('summary', null, 'ACP 介绍'), h(AboutTab)),
+        h('details', { className: 'wp-help' }, h('summary', null, 'ACP 介绍'), h(AboutTab, { launcher: state?.acp?.launcher })),
         h(StatusStrip, {
-          state, connected,
+          state, connected, sessionActive,
           children: h('span', { className: 'wp-muted' },
             `运行中 ${running} · 共 ${acpRows.length}` + (hiddenCount > 0 ? ` · 已隐藏 ${hiddenCount}` : '')
-            + (state?.acp?.available ? '' : '（按 agentPreset 为空推断）')),
+            + (state?.acp?.available || connected ? '' : '（历史会话按来源特征推断）')),
         }),
         h('div',{className:'wp-scope',role:'group','aria-label':'会话范围'},
           ...[['acp','ACP 会话'],['all','全部会话']].map(([id,label])=>h('button',{
@@ -588,7 +593,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function AboutTab() {
+    function AboutTab({ launcher }) {
       const Section = ({ title, children }) => h('section', null, h('h2', null, title), children)
       return h('div', { className: 'wp-inner' },
         h('div', { className: 'wp-about' },
@@ -597,7 +602,9 @@ window.__ModuleLoader__.load({
               '客户端（例如 Codex）创建、恢复、提示、取消一个会话，agent 把思考、工具调用、用量以事件流回传。它不管界面——界面由 agent 自己提供。')),
           h(Section, { title: '这里的接法' },
             h('ul', null,
-              h('li', null, '看板也能读取同一 DSH 数据目录下由独立 ACP 宿主运行的会话。'),
+              h('li', null, '独立进程要显示客户端连接，需将 ACP 客户端的启动命令改为下面的格式，并保留原命令和参数。启动器与桌面端使用同一个 DSH_HOME。'),
+              launcher && h('li', null, h('code', { style: { overflowWrap: 'anywhere' } },
+                `node ${JSON.stringify(launcher).replace(/\\\\/g, '\\')} -- <原 DSH 可执行文件> <原参数>`)),
               h('li', null, '同宿主模式可使用 ', h('code', null, 'acpweb'), ' profile。'))),
           h(Section, { title: '数据放在哪' },
             h('p', null, '所有状态都在插件自己的目录里：', h('code', null, '<DSH home>/plugin-data/va-workspace-plus/')),
@@ -611,7 +618,7 @@ window.__ModuleLoader__.load({
               h('li', null, '正在使用或无法确认状态的会话不会被移动。'),
               h('li', null, '彻底清空回收站 = 手动删除 ', h('code', null, 'trash/'), ' 目录。'))),
           h(Section, { title: '关于来源判定' },
-            h('p', null, '当前宿主提供 ACP 连接信息时，看板使用会话 ID 判断来源。独立宿主的会话通过 agentPreset 推断。'))))
+            h('p', null, '启动器直接报告连接及会话状态。其他历史会话通过 agentPreset 推断，运行状态可从会话写锁和已保存的回合事件读取。'))))
     }
 
     function WorkspacePlus({ ctx,menu,visibility }) {

@@ -23,14 +23,17 @@
 import { promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createSessionOwnershipProbe, readStoredSession } from './session-activity.js'
+import { readAcpStatus, validSessionId as safeSessionId } from './acp-status.js'
+import { createAcpProcessProbe } from './acp-processes.js'
 
 export const name = 'va-workspace-plus'
 
 const BASE = '/api/vector-workspace-plus'
 const MAX_ROWS = 200
 const MAX_BODY = 65536
-const safeSessionId = id => typeof id==='string' && /^[\w-][\w.-]{0,199}$/.test(id) && !id.endsWith('.')
+const acpLauncher = fileURLToPath(new URL('./acp-launcher.js', import.meta.url))
 
 const dshHome = () => process.env.DSH_HOME || path.join(homedir(), '.dsh')
 const dataDir = () => path.join(dshHome(), 'plugin-data', 'va-workspace-plus')
@@ -143,12 +146,15 @@ function acpState(ctx) {
 
 export function apply(ctx) {
   const probeOwnership = createSessionOwnershipProbe(dshHome())
+  const probeAcpProcesses = createAcpProcessProbe()
   const storedRows = new Map()
 
   async function activityOf(sessionId) {
     const session = ctx.get('sessions')?.get?.(sessionId)
     const agent = ctx.get('agents')?.get?.(sessionId)
     if (session || agent) return { live: true, running: agent?.status === 'running' }
+    const external = (await readAcpStatus(dshHome())).sessions.get(sessionId)
+    if (external !== undefined) return { live: true, running: external }
     const stored = await ctx.get('sessionPersistence')?.stat?.(sessionId).catch(() => null)
     const owned = await probeOwnership(stored?.location)
     return { live: owned === true, running: false, unknown: stored === null || stored?.location?.kind === 'jsonl' && owned === undefined }
@@ -191,10 +197,16 @@ export function apply(ctx) {
     }
 
     const acp = acpState(ctx)
+    const [external, processes] = await Promise.all([readAcpStatus(dshHome()), probeAcpProcesses()])
+    acp.connections.push(...external.connections)
+    acp.sessionIds = [...new Set([...acp.sessionIds, ...external.sessions.keys()])]
+    acp.monitored = external.monitored
+    acp.processes = processes
+    acp.launcher = acpLauncher
     const acpIds = new Set(acp.sessionIds)
     const records = query === undefined ? [] : await query.listSessions()
     // Keep older hidden sessions reachable through "显示已隐藏" for restoration.
-    const shown = records.filter(({ header }, index) => index < MAX_ROWS || hidden.has(header.id) || pinned.has(header.id))
+    const shown = records.filter(({ header }, index) => index < MAX_ROWS || hidden.has(header.id) || pinned.has(header.id) || acpIds.has(header.id))
     const persisted = shown.some(({ header }) => !sessions?.get?.(header.id))
       ? await persistence?.list?.().catch(() => []) ?? [] : []
     const byId = new Map(persisted.map(row => [row.header.id, row]))
@@ -204,6 +216,7 @@ export function apply(ctx) {
       const session = sessions?.get?.(header.id)
       const agent = agents?.get?.(header.id)
       const stored = byId.get(header.id)
+      const externalState = external.sessions.get(header.id)
       const owned = session || agent ? false : await probeOwnership(stored?.location)
       // Bare ACP hosts may have no projection cache writer. Read their durable
       // model and usage even after disconnect, reusing unchanged log revisions.
@@ -217,10 +230,10 @@ export function apply(ctx) {
         cwd: header.cwd ?? null,
         agentPreset: header.agentPreset ?? null,
         acp: isAcp,
-        external: owned === true,
-        live: Boolean(session || agent || owned),
-        running: agent?.status === 'running' || owned === true && observed?.running === true,
-        statusUnknown: !session && !agent && (owned === true ? !observed
+        external: externalState !== undefined || owned === true,
+        live: externalState !== undefined || Boolean(session || agent || owned),
+        running: externalState === true || agent?.status === 'running' || owned === true && observed?.running === true,
+        statusUnknown: externalState === undefined && !session && !agent && (owned === true ? !observed
           : owned === undefined && (stored?.location?.kind === 'jsonl' || !stored && record.persisted === true)),
         blank: (session ? query?.getListMetadata?.(session) : value('sessionListMetadata'))?.blank ?? false,
         hidden: hidden.has(header.id),
@@ -232,6 +245,11 @@ export function apply(ctx) {
     }
     for (let start = 0; start < shown.length; start += 8) {
       rows.push(...await Promise.all(shown.slice(start, start + 8).map(readRow)))
+    }
+    const shownIds = new Set(rows.map(row => row.sessionId))
+    for (const [sessionId, running] of external.sessions) {
+      if (shownIds.has(sessionId)) continue
+      rows.push({ sessionId, acp: true, external: true, live: true, running, hidden: hidden.has(sessionId) })
     }
     return {
       at: Date.now(),

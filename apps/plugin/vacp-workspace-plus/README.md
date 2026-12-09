@@ -25,6 +25,22 @@ DSH 可以用 ACP（Agent Client Protocol）把会话交给外部客户端（例
 
 本地开发时把仓库 junction 进 profile 的 `node_modules` 即可，无需 `pnpm install`。
 
+## 连接独立 ACP 进程
+
+看板会自动检测本机通过 `acp` 或 `acpweb` profile 启动的 DSH 进程，显示「本机 ACP 进程运行中」。如果同一 DSH_HOME 已有会话在活动，看板还会根据会话写锁和落盘事件显示其状态。客户端名称和连接确认由下述启动器提供。
+
+安装或更新插件后，从「ACP → ACP 介绍」取得 `acp-launcher.js` 的本机路径。在 ACP 客户端的 Agent 启动配置中，以 `node` 为启动命令，把启动器路径、`--`、原 DSH 可执行文件和原参数依次放入参数列表。例如原来使用 `dsh --profile acp` 时：
+
+```text
+node "/path/to/acp-launcher.js" -- /path/to/dsh --profile acp
+```
+
+客户端和看板需要使用同一 DSH_HOME。Windows 的 DSH Desktop 如果通过 `dsh.cmd` 启动，在 ACP 客户端的环境变量内设置 `ELECTRON_RUN_AS_NODE=1`，并将 `dsh.cmd` 展开为它调用的 `DeepSeek Harness.exe` 和后面的参数（包括 `--expose-internals` 及 `app.asar` 内的 CLI 路径）。源码构建或 npm 安装则可使用对应的 `node.exe` 和 DSH CLI 脚本路径。
+
+改好后，从 ACP 客户端重新连接。客户端初始化成功即显示连接，发起请求时会话显示运行中，回复或取消完成后显示空闲。进程异常退出后，超过 12 秒未更新的状态会被忽略。
+
+启动器原样转发 ACP 标准输入和输出，只在同一 DSH 数据目录内保存连接名称、版本、会话 ID 和运行状态，不保存请求正文或凭据。未使用启动器的独立进程仍可通过会话写锁与落盘事件观察会话活动。
+
 ## 看板读什么
 
 | 列 | 来源 |
