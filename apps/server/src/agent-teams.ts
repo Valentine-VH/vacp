@@ -46,6 +46,16 @@ const roomFields = `r.id,r.kind,r.name,r.dsh_teamwork AS "dshTeamwork",
 const memberRoles = (alias:'a'|'roster') => `COALESCE((SELECT jsonb_agg(jsonb_build_object('id',role.id,'name',role.name) ORDER BY role.name)
   FROM vacp_team_roles role WHERE role.id=ANY(${alias}.role_ids) AND role.room_id=${alias}.room_id),'[]'::jsonb)`
 
+// Match the physical instance capacity used by the DSH dispatcher across workspaces.
+function hostWaitReason(task:'t'|'child', node:'n'|'worker') {
+  return `CASE WHEN ${task}.status='queued' AND ${task}.dispatch_until>now()
+    ${task==='t' ? 'AND NOT pending.children' : ''}
+    AND ${node}.last_seen>now()-interval '20 seconds' AND EXISTS (
+      SELECT 1 FROM vacp_mock_tasks active JOIN vacp_mock_nodes host ON host.id=active.node_id
+      WHERE host.dsh_instance_id=${node}.dsh_instance_id AND active.status='running' AND active.lease_until>=now()
+    ) THEN 'host_busy' END`
+}
+
 function optionalId(body:Record<string,unknown>, key:string) {
   const value = body[key]
   if (value === undefined || value === null) return null
@@ -404,11 +414,10 @@ export class AgentTeamsController {
             WHEN t.runtime_error IS NOT NULL THEN 'failed'
             WHEN (t.status='queued' OR (t.status='running' AND t.lease_until<now()))
               AND t.dispatch_until<=now() THEN 'expired'
-            WHEN t.status='queued' AND EXISTS (SELECT 1 FROM vacp_mock_tasks child
-                WHERE child.parent_task_id=t.id AND child.status<>'succeeded' AND
-                  (child.dispatch_until>now() OR (child.status='running' AND child.lease_until>=now()))) THEN 'waiting'
+            WHEN t.status='queued' AND pending.children THEN 'waiting'
             WHEN t.status='queued' AND n.last_seen IS NOT NULL AND n.last_seen>now()-interval '20 seconds' THEN 'queued'
             WHEN t.status='queued' AND t.dispatch_until IS NOT NULL THEN 'offline' ELSE t.status END AS "agentStatus",
+          ${hostWaitReason('t','n')} AS "agentWaitReason",
           COALESCE(t.result,t.runtime_error) AS "agentReply",
           CASE WHEN t.status='running' AND t.lease_until>=now() THEN t.live_text END AS "agentDraft",
           t.team_process AS "agentProcess",
@@ -417,6 +426,8 @@ export class AgentTeamsController {
             ORDER BY f.position) FROM vacp_team_files f LEFT JOIN vacp_team_file_cache c ON c.file_id=f.id WHERE f.message_id=m.id),'[]'::jsonb) AS files,
           CASE WHEN n.dsh_account_id IS NOT NULL THEN 'dsh' WHEN n.id IS NOT NULL THEN 'mock' END AS "agentRuntime",
           COALESCE((SELECT jsonb_agg(jsonb_build_object('id',child.id,'agentName',COALESCE(child.team_context->>'memberName',worker.name),
+            'input',child.input,'requestedRoleName',child.team_context->>'requestedRoleName',
+            'waitReason',${hostWaitReason('child','worker')},
             'status',CASE WHEN child.runtime_error IS NOT NULL THEN 'failed'
               WHEN worker.dsh_account_id IS NOT NULL AND child.status='running' AND child.lease_until<now() THEN 'unknown'
               WHEN child.status<>'succeeded' AND child.dispatch_until<=now()
@@ -432,6 +443,10 @@ export class AgentTeamsController {
         JOIN vacp_effective_members access ON access.workspace_id=r.workspace_id AND access.user_id=p.user_id
         JOIN vacp_users u ON u.id=m.sender_id
         LEFT JOIN vacp_mock_tasks t ON t.id=m.task_id LEFT JOIN vacp_mock_nodes n ON n.id=t.node_id
+        CROSS JOIN LATERAL (SELECT EXISTS (
+          SELECT 1 FROM vacp_mock_tasks child WHERE child.parent_task_id=t.id
+            AND ((child.status='queued' AND child.dispatch_until>now()) OR (child.status='running' AND child.lease_until>=now()))
+        ) AS children) pending
         WHERE r.id=$1 AND r.workspace_id=$2 ORDER BY m.sequence DESC NULLS LAST,m.created_at DESC,m.id DESC LIMIT 100
       ) message ORDER BY sequence::bigint NULLS FIRST,"createdAt",id
     `,[id,workspace,user.id])

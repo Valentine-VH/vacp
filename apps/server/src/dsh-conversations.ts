@@ -1,6 +1,8 @@
 import { BadRequestException, ConflictException, Controller, Body, ForbiddenException, Get, Header, HttpCode,
   HttpException, HttpStatus, NotFoundException, Param, Post, Put, Query, Req, Res } from '@nestjs/common'
 import { randomUUID } from 'node:crypto'
+import { StreamableFile } from '@nestjs/common'
+import { Readable } from 'node:stream'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer } from 'ws'
@@ -576,7 +578,7 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
           sessions: new Map(), watches: new Map(), prompts: new Map(), teamFiles:new Map(), canCreate: false,
           modelRouting: msg.modelRouting===true,modelPicker:msg.modelPicker===true,modelQueries:new Map(),
           historyQueries:new Map(),history:msg.history===true,historyRounds:msg.historyRounds===true,
-          steer:msg.steer===true,chatImages:msg.chatImages===true,chatFiles:msg.chatFiles===true,renameChat:msg.renameChat===true,archiveChat:msg.archiveChat===true,
+          steer:msg.steer===true,chatImages:msg.chatImages===true,chatFiles:msg.chatFiles===true,chatFileInfo:msg.chatFileInfo===true,renameChat:msg.renameChat===true,archiveChat:msg.archiveChat===true,
           queueDock:msg.queueDock===true,slashCommands:msg.slashCommands===true,queueEdit:msg.queueEdit===true,
           stopChat:msg.stopChat===true,
           forkChat:msg.forkChat===true,commandQueries:new Map(),forkQueries:new Map() }
@@ -818,7 +820,7 @@ export class DshConversationsController {
   }
 
   private async modelRequest(req:WorkspaceRequest,workspace:string,id:string,session:string,
-    update?:{question:{id:string;answers:unknown[]}}|{image:{seq:number;index:number;maxBytes:number}}|{file:{seq:number;index:number;maxBytes:number}}|{rename:string}|{archive:true}|
+    update?:{question:{id:string;answers:unknown[]}}|{image:{seq:number;index:number;maxBytes:number}}|{file:{seq:number;index:number;maxBytes:number;preview?:boolean;info?:boolean;offset?:number;version?:string}}|{rename:string}|{archive:true}|
       {teamwork:boolean}|{selection:ModelSelection}|{permission:{preset:string;confirmed:boolean}}) {
     const {device,userId,access}=await getDevice(req,workspace,id,session)
     const configurable=canConfigureChat(device,access)
@@ -910,17 +912,67 @@ export class DshConversationsController {
   @Header('X-Content-Type-Options','nosniff')
   async downloadFile(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
     @Param('device') id:string,@Param('session') session:string,@Param('seq') seq:string,@Param('index') index:string) {
-    return downloadAttachment(await this.readAttachment(req,workspace,id,session,seq,index,'file'))
+    const {device}=await getDevice(req,workspace,id,session)
+    const policy=async()=>Number((await pool.query('SELECT download_kib FROM vacp_file_relay_settings WHERE singleton')).rows[0].download_kib)*1024
+    const limit=await policy()
+    if(!device.chatFileInfo){
+      const file=await this.readAttachment(req,workspace,id,session,seq,index,'file')
+      if(file.bytes>limit)throw new HttpException('文件超过系统下载上限',413)
+      return downloadAttachment(file)
+    }
+    const meta=await this.attachmentInfo(req,workspace,id,session,seq,index)
+    if(meta.bytes>limit)throw new HttpException('文件超过系统下载上限',413)
+    if(!meta.version)return downloadAttachment(await this.readAttachment(req,workspace,id,session,seq,index,'file'))
+    const settings=await readFileRelaySettings()
+    if(!settings.enabled)throw new ForbiddenException('附件中转已停用')
+    const release=reserveFileRelay(settings.maxConcurrent)
+    if(!release)throw new HttpException('附件中转繁忙',429)
+    const read=async(offset:number)=>{
+      const maxBytes=Math.min(256*1024,meta.bytes-offset)
+      const {result}=await this.modelRequest(req,workspace,id,session,{file:{seq:Number(seq),index:Number(index),offset,maxBytes,version:meta.version}})
+      const {name,data}=object(result)
+      if(name!==meta.name || typeof data!=='string' || data.length!==4*Math.ceil(maxBytes/3))throw new ConflictException('文件已变更或不可用')
+      const buf=Buffer.from(data,'base64')
+      if(buf.length!==maxBytes || buf.toString('base64')!==data)throw new ConflictException('文件分块不完整')
+      return buf
+    }
+    try{
+      const first=await read(0)
+      const stream=Readable.from((async function*(){
+        yield first
+        for(let offset=first.length;offset<meta.bytes;offset+=256*1024)yield await read(offset)
+      })())
+      stream.once('close',release)
+      return new StreamableFile(stream,{type:'application/octet-stream',length:meta.bytes,
+        disposition:"attachment; filename*=UTF-8''"+encodeURIComponent(meta.name).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16))})
+    }catch(error){release();throw error}
+  }
+
+  @Get(':device/:session/files/:seq/:index/info')
+  @Header('Cache-Control','no-store')
+  async attachmentInfo(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
+    @Param('device') id:string,@Param('session') session:string,@Param('seq') seq:string,@Param('index') index:string) {
+    if (!/^\d{1,16}$/.test(seq) || !Number.isSafeInteger(Number(seq)) || !/^(?:[0-9]|1[01])$/.test(index))
+      throw new BadRequestException('附件编号无效')
+    const {device}=await getDevice(req,workspace,id,session)
+    if (!device.chatFileInfo) throw new ConflictException('请更新 DSH 插件后查看文件大小')
+    const settings=await readFileRelaySettings()
+    if (!settings.enabled) throw new ForbiddenException('附件中转已停用')
+    const {result}=await this.modelRequest(req,workspace,id,session,{file:{seq:Number(seq),index:Number(index),maxBytes:1,info:true}})
+    const {name,bytes}=object(result)
+    if(!validFilename(name) || typeof bytes!=='number' || !Number.isSafeInteger(bytes) || bytes<0) throw new NotFoundException('原附件不可用')
+    const version=object(result).version
+    return {name,bytes,version:typeof version==='string' && /^[0-9a-f]{64}$/.test(version)?version:undefined}
   }
 
   @Get(':device/:session/files/:seq/:index/preview')
   @Header('Cache-Control','no-store')
   async previewFile(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
     @Param('device') id:string,@Param('session') session:string,@Param('seq') seq:string,@Param('index') index:string) {
-    return previewAttachment(await this.readAttachment(req,workspace,id,session,seq,index,'file'))
+    return previewAttachment(await this.readAttachment(req,workspace,id,session,seq,index,'file',true))
   }
 
-  private async readAttachment(req:WorkspaceRequest,workspace:string,id:string,session:string,seqText:string,indexText:string,kind:'image'|'file') {
+  private async readAttachment(req:WorkspaceRequest,workspace:string,id:string,session:string,seqText:string,indexText:string,kind:'image'|'file',preview=false) {
     const seq=Number(seqText),index=Number(indexText)
     if (!/^\d+$/.test(seqText) || !/^\d+$/.test(indexText) || !Number.isSafeInteger(seq) || index>=12)
       throw new BadRequestException('附件编号无效')
@@ -931,14 +983,15 @@ export class DshConversationsController {
     if (!release) throw new HttpException('附件中转繁忙，请稍后重试',HttpStatus.TOO_MANY_REQUESTS)
     try {
       const maxBytes=Math.min(256,settings.maxTotalKiB)*1024
-      const locator={seq,index,maxBytes}
+      const locator={seq,index,maxBytes,...(preview?{preview:true}:{})}
       const {result}=await this.modelRequest(req,workspace,id,session,kind==='image' ? {image:locator} : {file:locator})
       const {name,data}=kind==='image' ? {name:'图片',data:result} : object(result)
       if (!validFilename(name) || typeof data!=='string' || !data.length || data.length>Math.ceil(maxBytes/3)*4)
         throw new NotFoundException('原附件不可用、已变更或超过中转大小限制')
       const content=Buffer.from(data,'base64')
       if (content.length>maxBytes || content.toString('base64')!==data) throw new NotFoundException('附件内容无效')
-      return {name,content,bytes:content.length}
+      const total=preview ? object(result).bytes : undefined
+      return {name,content,bytes:typeof total==='number' && Number.isSafeInteger(total) && total>=content.length ? total : content.length}
     } finally { release() }
   }
 

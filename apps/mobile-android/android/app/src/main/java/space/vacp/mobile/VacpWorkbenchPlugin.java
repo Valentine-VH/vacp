@@ -328,15 +328,32 @@ public final class VacpWorkbenchPlugin extends Plugin {
         run(call,s->{
             String owner = call.getString("downloadAccount");
             if (owner == null || !owner.equals(s.accountId())) throw new IOException("账号已切换");
-            byte[] file=s.authorized(token->{
+            java.io.File staged=java.io.File.createTempFile("vacp-download-", ".part", getContext().getCacheDir());
+            try {
+            s.authorized(token->{
                 HttpURLConnection c=s.open(MobileSession.path(call.getString("path")),"GET",token,false);
-                try {MobileEndpoint.check(c);return MobileEndpoint.bytes(c.getInputStream());} finally {s.release(c);}
+                try {
+                    MobileEndpoint.check(c);
+                    long expected=c.getContentLengthLong(), count=0;
+                    if(expected<0 || expected>256L*1024*1024)throw new IOException("文件大小无效");
+                    try(var input=c.getInputStream();var output=new java.io.FileOutputStream(staged)){
+                        byte[] buffer=new byte[65536];
+                        for(int n;(n=input.read(buffer))!=-1;){
+                            count+=n;
+                            if(count>expected || s!=active)throw new IOException("下载已中断");
+                            output.write(buffer,0,n);
+                        }
+                    }
+                    if(count!=expected)throw new IOException("下载不完整");
+                    return JSONObject.NULL;
+                } finally {s.release(c);}
             });
             if (s!=active || !owner.equals(s.accountId())) throw new IOException("连接或账号已切换");
             try (OutputStream out=getContext().getContentResolver().openOutputStream(destination,"wt")) {
                 if (out==null) throw new IOException("无法写入文件");
-                out.write(file);
+                java.nio.file.Files.copy(staged.toPath(),out);
             }
+            } finally {staged.delete();}
             return JSONObject.NULL;
         });
     }

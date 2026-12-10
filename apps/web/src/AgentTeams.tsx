@@ -15,6 +15,7 @@ import { ThoughtChain } from '@ant-design/x'
 import { deviceLabel } from './components/device-label'
 import { useConversationSearch } from './components/chat/ConversationSearch'
 import { ChatStarters } from './components/chat/ChatStarters'
+import { TeamTaskCard } from './components/chat/TeamTaskCard'
 import {deletionPrefix,visibleMessages} from './components/chat/local-message-deletion'
 import './agent-teams.css'
 
@@ -521,11 +522,22 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
       }}] : []),...(current?.memberChat ? [{key:'delete-local',label:'从本机删除',onItemClick:()=>setPendingDelete({prefix,id:msg.id})}] : [])],
     }]
     const delivery=(task?:string)=>({path:base+'/rooms/'+selected+'/files',files:msg.files?.filter(file=>file.taskId && file.taskId===task)??[]})
-    for (const child of msg.childTasks??[]) items.push({...agentBubble(child.id,child.agentName+' · 子任务',child.status,child.result,child.draft,child.process),delivery:delivery(child.id)})
-    if (msg.agentName) {
-      const response=agentBubble(msg.id+'-reply',msg.agentName,msg.agentStatus,msg.agentReply,msg.agentDraft,msg.agentProcess)
+    const showTask=current?.kind==='group' && Boolean(msg.taskId)
+    const assignments=(msg.childTasks??[]).map(task=>{
+      const reply=agentBubble(task.id,task.agentName+' · 子任务',task.status,task.result,task.draft,task.process)
+      reply.delivery=delivery(task.id)
+      if (showTask) reply.text=task.result??task.draft??''
+      else items.push(reply)
+      return {task,reply}
+    })
+    if (msg.agentName || showTask) {
+      const response=agentBubble(msg.id+'-reply',msg.agentName??'Agent',msg.agentStatus,msg.agentReply,msg.agentDraft,msg.agentProcess)
       response.delivery=delivery(msg.taskId)
-      if (msg.childTasks?.length) {
+      if (showTask) {
+        response.text=msg.agentReply??msg.agentDraft??''
+        response.progress=<TeamTaskCard message={msg} items={assignments} process={response.summary}/>
+        response.summary=undefined
+      } else if (msg.childTasks?.length) {
         response.summary=<>{response.summary}<ThoughtChain items={msg.childTasks.map(task=>({
           key:task.id, title:task.agentName, description:taskStatus[task.status]??task.status,
           status:task.status==='succeeded'?'success':task.status==='failed'||task.status==='expired'?'error':

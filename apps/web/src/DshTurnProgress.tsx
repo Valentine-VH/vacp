@@ -15,9 +15,9 @@ export function DshTurnProgress({items,thinking,waiting}:{items:Item[];thinking:
   const blocks:(Item | Tool[] | Agent[])[]=[]
   for (const item of items) {
     const last=blocks.at(-1)
+    if (item.kind==='agent') continue
     if (item.kind==='tool' && Array.isArray(last) && last.every(entry=>entry.kind==='tool')) last.push(item)
-    else if (item.kind==='agent' && Array.isArray(last) && last.every(entry=>entry.kind==='agent')) last.push(item)
-    else blocks.push(item.kind==='tool'?[item]:item.kind==='agent'?[item]:item)
+    else blocks.push(item.kind==='tool'?[item]:item)
   }
   function show(block:Item|Tool[]|Agent[]) {
     if (!Array.isArray(block)) {
@@ -40,12 +40,13 @@ export function DshTurnProgress({items,thinking,waiting}:{items:Item[];thinking:
       return <details key={agents[0].seq} className="dsh-progress-tools dsh-progress-agents" data-running={running>0||undefined}>
         <summary>
           {running>0?<LoadingOutlined/>:<RobotOutlined/>}
-          <span>{running>0?'子代理运行中':'子代理'} · {agents.length} 个{failed>0 && ' · '+failed+' 个失败'}</span>
+          <span>子代理 · {agents.length} 次调用{running>0 && ' · '+running+' 次执行中'}{failed>0 && ' · '+failed+' 次失败'}</span>
           <DownOutlined className="dsh-progress-chevron"/>
         </summary>
         <ThoughtChain items={agents.map(agent=>({
           key:String(agent.seq),title:agentTitles[agent.name]??agent.name,status:agent.status,
-          description:[agent.detail,agent.duration===undefined?undefined:elapsed(agent.duration)].filter(Boolean).join(' · ') || undefined,
+          description:[agent.status==='loading'?'执行中':agent.status==='error'?'失败':agent.status==='success'?'已完成':'未收到结果',
+            agent.detail,agent.duration===undefined?undefined:elapsed(agent.duration)].filter(Boolean).join(' · '),
         }))}/>
       </details>
     }
@@ -63,10 +64,12 @@ export function DshTurnProgress({items,thinking,waiting}:{items:Item[];thinking:
       }))}/>
     </details>
   }
+  const agents=items.filter((item):item is Agent=>item.kind==='agent')
   const tools=items.filter(item=>item.kind==='tool').length
   const commands=items.filter(item=>item.kind==='command').length
   const failed=items.filter(item=>item.kind==='compaction' && item.failed).length
   return <div className="dsh-turn-progress">
+    {agents.length>0 && show(agents)}
     {blocks.length>0 && <details className="dsh-progress-tools dsh-progress-group">
       <summary><ToolOutlined/><span>执行过程{tools>0 && ' · 工具 '+tools+' 次'}{commands>0 && ' · 命令 '+commands+' 次'}{failed>0 && ' · 整理失败 '+failed+' 次'}</span>
         <DownOutlined className="dsh-progress-chevron"/></summary>

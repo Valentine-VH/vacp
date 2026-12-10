@@ -311,12 +311,14 @@ export async function migrateIdentity() {
       ADD COLUMN IF NOT EXISTS instructions text NOT NULL DEFAULT '',
       ADD COLUMN IF NOT EXISTS role_ids uuid[] NOT NULL DEFAULT '{}',
       ADD COLUMN IF NOT EXISTS config_version integer NOT NULL DEFAULT 0;
+    ALTER TABLE vacp_chat_agents ADD COLUMN IF NOT EXISTS joined_at timestamptz NOT NULL DEFAULT now();
+    ALTER TABLE vacp_team_session_members ADD COLUMN IF NOT EXISTS joined_at timestamptz NOT NULL DEFAULT now();
     CREATE OR REPLACE VIEW vacp_team_roster_v2 AS
       SELECT a.room_id,a.node_id,a.node_id AS member_id,COALESCE(a.display_name,n.name) AS display_name,
-        a.duty,'fixed'::text AS binding,a.instructions,0 AS version,a.config_version,a.role_ids
+        a.duty,'fixed'::text AS binding,a.instructions,0 AS version,a.config_version,a.role_ids,a.joined_at
       FROM vacp_chat_agents a JOIN vacp_mock_nodes n ON n.id=a.node_id
       UNION ALL SELECT room_id,node_id,id,display_name,duty,binding,instructions,version,version,
-        ARRAY(SELECT role_id FROM vacp_team_member_roles WHERE member_id=s.id) FROM vacp_team_session_members s;
+        ARRAY(SELECT role_id FROM vacp_team_member_roles WHERE member_id=s.id),s.joined_at FROM vacp_team_session_members s;
     CREATE TABLE IF NOT EXISTS vacp_chat_messages (
       id uuid PRIMARY KEY, room_id uuid NOT NULL REFERENCES vacp_chat_rooms(id) ON DELETE CASCADE,
       sender_id uuid NOT NULL REFERENCES vacp_users(id) ON DELETE CASCADE, body text NOT NULL,
@@ -610,6 +612,7 @@ export async function migrateIdentity() {
       max_concurrent integer NOT NULL DEFAULT 4 CHECK(max_concurrent BETWEEN 1 AND 16)
     );
     INSERT INTO vacp_file_relay_settings(singleton) VALUES(true) ON CONFLICT DO NOTHING;
+    ALTER TABLE vacp_file_relay_settings ADD COLUMN IF NOT EXISTS download_kib integer NOT NULL DEFAULT 256 CHECK(download_kib BETWEEN 1 AND 262144);
     CREATE TABLE IF NOT EXISTS vacp_android_update_settings (
       singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
       enabled boolean NOT NULL DEFAULT false

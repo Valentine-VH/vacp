@@ -79,7 +79,7 @@ function TranscriptFiles({files}:{files:ChatFile[]}) {
   </>
 }
 
-const MessageContent = memo(function MessageContent({ message }: { message: ChatMessage }) {
+export const MessageContent = memo(function MessageContent({ message }: { message: ChatMessage }) {
   const assistant = message.role === 'assistant'
   const [summaryExpanded, setSummaryExpanded] = useState(false)
   const body=assistant && message.text ? <MessageMarkdown text={message.text} live={message.status==='streaming'}
@@ -100,6 +100,21 @@ const MessageContent = memo(function MessageContent({ message }: { message: Chat
     {message.sources?.length ? <MessageSources title="参考来源" items={message.sources} /> : null}
   </Flex>
 })
+
+export function MessageTextActions({message,speech}:{message:ChatMessage;speech:ReturnType<typeof useMessageSpeech>}) {
+  const audioStatus=speech.playback?.id===message.id ? speech.playback.status : 'default'
+  const audioLabel=audioStatus==='running' ? '停止朗读' : audioStatus==='error' ? '重试朗读' : '朗读回复'
+  return <>
+    <Actions.Copy text={message.text} aria-label="复制消息" />
+    {message.role==='assistant' && speech.available && <>
+      <button type="button" className="vacp-message-audio" title={audioLabel} aria-label={audioLabel}
+        aria-pressed={audioStatus==='running'} onClick={()=>speech.toggle(message.id,message.text)}>
+        <Actions.Audio status={audioStatus} aria-hidden="true" />
+      </button>
+      {audioStatus==='error' && <span role="status" className="vacp-message-status">朗读失败</span>}
+    </>}
+  </>
+}
 
 export function ChatTranscript({ messages, assistantName = '助手', assistantAvatarSize = 34, empty, loadEarlier, onFeedback, onRetry }: ChatTranscriptProps) {
   const list = useRef<ComponentRef<typeof Bubble.List>>(null)
@@ -148,21 +163,12 @@ export function ChatTranscript({ messages, assistantName = '助手', assistantAv
     const settled = !live && message.status !== 'loading'
     const feedback = assistant && onFeedback && settled && message.status !== 'error'
     const retry = assistant && onRetry && settled
-    const audioStatus = speech.playback?.id === message.id ? speech.playback.status : 'default'
-    const audioLabel = audioStatus === 'running' ? '停止朗读' : audioStatus === 'error' ? '重试朗读' : '朗读回复'
     const actions: NonNullable<ActionsProps['items']> = [
       ...(retry ? [{ key: 'retry', label: '重新生成', icon: <ReloadOutlined />, onItemClick: () => onRetry(message) }] : []),
       ...(settled ? message.actions ?? [] : []),
     ]
     const footer = settled && (message.text || feedback || actions.length) ? <Flex align="center" gap={4} wrap className="vacp-message-actions">
-      {message.text && <Actions.Copy text={message.text} aria-label="复制消息" />}
-      {assistant && message.text && speech.available && <>
-        <button type="button" className="vacp-message-audio" title={audioLabel} aria-label={audioLabel}
-          aria-pressed={audioStatus === 'running'} onClick={() => speech.toggle(message.id, message.text)}>
-          <Actions.Audio status={audioStatus} aria-hidden="true" />
-        </button>
-        {audioStatus === 'error' && <span role="status" className="vacp-message-status">朗读失败</span>}
-      </>}
+      {message.text && <MessageTextActions message={message} speech={speech} />}
       {feedback && <Actions.Feedback value={message.feedback ?? 'default'}
         onChange={value => onFeedback(message, value)} />}
       {Boolean(actions.length) && <Actions items={actions.map(accessibleAction)} />}

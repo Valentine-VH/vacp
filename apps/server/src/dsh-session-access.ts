@@ -60,6 +60,7 @@ export type Device = Scope & {
   modelPicker: boolean
   steer?: boolean
   chatImages?: boolean
+  chatFileInfo?: boolean
   chatFiles?: boolean
   renameChat?: boolean
   archiveChat?: boolean

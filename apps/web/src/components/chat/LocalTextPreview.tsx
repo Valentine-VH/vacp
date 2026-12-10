@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Alert, Button, Modal, Spin } from 'antd'
 import { useNativeBack } from '@vacp/mobile-ui'
 import { useWorkbench } from '../../mobile/transport'
+import { TextAttachmentBody } from './TextAttachmentBody'
 
 export const isTextPreviewFile=(name:string)=>/\.(?:txt|md|json|csv|tsv|log|ya?ml)$/i.test(name)
 const limit=64*1024
@@ -30,7 +31,7 @@ export function LocalTextPreview({file}:{file:File}) {
     <Button type="link" size="small" aria-label={'预览 '+file.name} onClick={()=>setOpen(true)}>预览</Button>
     <Modal open={open} title={file.name} onCancel={()=>setOpen(false)} footer={null}>
       {error ? <Alert type="warning" title={error}/> : text===undefined ? <Spin aria-label="正在读取预览"/>
-        : <><pre className="vacp-file-text-preview">{text}</pre>{file.size>limit && <p>预览仅显示前 64 KiB。</p>}</>}
+        : <><TextAttachmentBody name={file.name} text={text}/>{file.size>limit && <p>预览仅显示前 64 KiB。</p>}</>}
     </Modal>
   </>
 }

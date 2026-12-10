@@ -6,7 +6,7 @@ import { basename, isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createVacpClient } from './account-client.js'
 import { isDshOwner } from './owner.js'
-import { imageBytes, readPresented, syncTeamWorkspaces, isTeamDirectory, sessionTeamwork, recoverTeamImages, runTeamPrompt, teamPresets, teamSessionPrefix, teamStepPolicy } from './team-run.js'
+import { imageBytes, readPresentedPart, syncTeamWorkspaces, isTeamDirectory, sessionTeamwork, recoverTeamImages, runTeamPrompt, teamPresets, teamSessionPrefix, teamStepPolicy } from './team-run.js'
 import { sessionStats, traceEvent, argSummary } from './session-telemetry.js'
 
 const route = '/api/vacp-plugin/conversations'
@@ -482,18 +482,26 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
         const {records}=await controller.page({address:{kind:'session',sessionId:session},throughSeq:seq,maxMessages:1},signal)
         const event=records.find(record=>record.event?.seq===seq)?.event
         const part=attachmentParts(event).find(item=>item.index===index && (file ? item.download : item.image))
-        let data
-        if (part?.ref && part.bytes<=maxBytes && valid()) {
+        let data, totalBytes
+        if (file?.info && part?.ref && valid()) result={name:part.name,bytes:part.bytes}
+        else if (part?.ref && part.bytes<=maxBytes && valid()) {
           const stored=await controller.attachment({sessionId:session,attachment:part.ref},signal)
           data=stored.data
         } else if (part?.path && Number.isSafeInteger(event.time) && valid()) {
           const {items}=await controller.list({},signal)
           const cwd=items.find(item=>item.sessionId===session)?.cwd
-          if (cwd && isAbsolute(cwd) && valid())
-            data=(await readPresented(cwd,part.path,maxBytes,event.time+1)).toString('base64')
+          if (cwd && isAbsolute(cwd) && valid()) {
+            const prefix=file?.preview===true && /\.(?:txt|md|json|csv|tsv|log|ya?ml)$/i.test(part.name)
+            const chunk=file?.offset!==undefined
+            const read=await readPresentedPart(cwd,part.path,file?.info?0:prefix?Math.min(65536,maxBytes):maxBytes,event.time+1,prefix || file?.info===true || chunk,file?.offset??0)
+            if(file?.info)result={name:part.name,bytes:read.bytes,version:read.version}
+            else if(chunk)result=file.version===read.version ? {name:part.name,data:read.buffer.toString('base64')} : null
+            else data=read.buffer.toString('base64')
+            if(prefix)totalBytes=read.bytes
+          }
         }
         if (typeof data==='string' && data.length<=Math.ceil(maxBytes/3)*4)
-          result=file ? {name:part.name,data} : imageBytes({data}) ? data : null
+          result=file ? {name:part.name,data,...(totalBytes===undefined?{}:{bytes:totalBytes})} : imageBytes({data}) ? data : null
       } else if (typeof teamwork==='boolean') {
         result={teamwork:await sessionTeamwork(controller,session,teamwork,signal,valid)}
       } else if (permission!==undefined) {
@@ -748,7 +756,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     }
     renewHeartbeat()
     connection.onopen = () => send({ type: 'hello', v: 1, workspace: id, token: account.token, files: true, instance,
-      steer:true,chatFiles:typeof controller.page==='function',chatImages:typeof controller.page==='function' && typeof controller.attachment==='function',
+      steer:true,chatFileInfo:true,chatFiles:typeof controller.page==='function',chatImages:typeof controller.page==='function' && typeof controller.attachment==='function',
       history:typeof controller.page==='function',
       historyRounds:typeof controller.page==='function',
       renameChat:typeof controller.rename==='function' && Boolean(renameSession),

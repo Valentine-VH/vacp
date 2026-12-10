@@ -18,27 +18,32 @@ export function isTeamDirectory(root, path) {
 
 // Callers supply an explicitly published path and the original working directory.
 export async function readPresented(cwd,path,remaining,asOf=Infinity) {
+  return (await readPresentedPart(cwd,path,remaining,asOf,false)).buffer
+}
+
+export async function readPresentedPart(cwd,path,remaining,asOf,prefix,start=0) {
   const requested=resolve(cwd,path)
   if (!isTeamDirectory(cwd,requested)) throw new Error()
   const actual=await realpath(requested)
   if (!isTeamDirectory(cwd,actual) || relative(requested,actual)!=='') throw new Error()
   const before=await lstat(actual)
-  if (!before.isFile() || before.nlink!==1 || !before.size || before.size>remaining || before.mtimeMs>asOf) throw new Error()
+  if (!before.isFile() || before.nlink!==1 || !before.size || (!prefix && before.size>remaining) || before.mtimeMs>asOf) throw new Error()
   const file=await open(actual,constants.O_RDONLY | (constants.O_NOFOLLOW??0) | (constants.O_NONBLOCK??0))
   try {
     const stat=await file.stat()
     if (!stat.isFile() || stat.nlink!==1 || stat.ino!==before.ino || stat.dev!==before.dev || stat.size!==before.size ||
         relative(actual,await realpath(requested))!=='') throw new Error()
-    const buffer=Buffer.alloc(stat.size)
+    if (!Number.isSafeInteger(start) || start<0 || start>stat.size) throw new Error()
+    const buffer=Buffer.alloc(Math.min(stat.size-start,remaining))
     let offset=0
     while (offset<buffer.length) {
-      const {bytesRead}=await file.read(buffer,offset,buffer.length-offset,offset)
+      const {bytesRead}=await file.read(buffer,offset,Math.min(65536,buffer.length-offset),start+offset)
       if (!bytesRead) throw new Error()
       offset+=bytesRead
     }
     const after=await file.stat()
-    if (after.size!==offset || after.mtimeMs!==before.mtimeMs) throw new Error()
-    return buffer
+    if (after.size!==stat.size || after.mtimeMs!==before.mtimeMs) throw new Error()
+    return {buffer,bytes:stat.size,version:createHash('sha256').update([stat.dev,stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs].join('/')).digest('hex')}
   } finally {await file.close()}
 }
 
@@ -177,20 +182,32 @@ export function teamStepPolicy({agent,messages,turn},next) {
   return next()
 }
 
-function registerDelegation(agent,peers,assignments,signal) {
-  const ids=peers.map(peer=>peer.id)
+function registerDelegation(agent,targets,targetKey,assignments,signal) {
+  const byRole=targetKey==='roleId'
+  const ids=targets.map(target=>target.id)
+  const properties={
+    [targetKey]:{type:'string',enum:ids},
+    input:{type:'string',minLength:1,maxLength:2000},
+  }
+  if (byRole) properties.duty={type:'string',enum:['worker','reviewer'],description:'需要指定执行或只读复核身份时填写。'}
   return agent.ctx.tools.register({
-    name:'vacp_team_delegate',description:'将一项明确的子任务交给当前 Team 的指定成员。每人一项，最多四人，提交后结束本轮，稍后在原会话汇总。',
-    parameters:{type:'object',required:['targetAgentId','input'],additionalProperties:false,
-      properties:{targetAgentId:{type:'string',enum:ids},input:{type:'string',minLength:1,maxLength:2000}}},
+    name:byRole?'vacp_team_delegate_role':'vacp_team_delegate',
+    description:byRole?'按当前房间的业务角色分派一项子任务，由 VACP 选择有授权的成员。与点名分工合计每轮最多四项。':
+      '将一项明确的子任务交给当前 Team 的指定成员。每人一项，最多四人，提交后结束本轮，稍后在原会话汇总。',
+    parameters:{type:'object',required:[targetKey,'input'],additionalProperties:false,properties},
     output:{schema:{type:'string'},render:(_,value)=>[{type:'text',text:value}]},
-    async execute({targetAgentId,input},exec) {
+    async execute(args,exec) {
       signal.throwIfAborted()
-      if (exec.agent!==agent || !ids.includes(targetAgentId) || typeof input!=='string' || !input.trim() || input.length>2000)
-        throw new Error('无效的 Team 成员或任务')
-      if (assignments.some(item=>item.targetAgentId===targetAgentId) || assignments.length>=4)
-        throw new Error('本轮已安排该成员或已达到四人上限')
-      assignments.push({targetAgentId,input:input.trim()})
+      const {input,duty}=args
+      const target=args[targetKey]
+      if (exec.agent!==agent || !ids.includes(target) || typeof input!=='string' || !input.trim() || input.length>2000 ||
+        Object.keys(args).some(key=>!Object.hasOwn(properties,key)) || (duty!==undefined && !['worker','reviewer'].includes(duty)))
+        throw new Error('无效的 Team 分工目标、职责或任务')
+      if (assignments.length>=4) throw new Error('已达到本轮四项分工上限')
+      if (!byRole && assignments.some(item=>item.targetAgentId===target)) throw new Error('本轮已安排该成员')
+      const assignment={[targetKey]:target,input:input.trim()}
+      if (duty!==undefined) assignment.duty=duty
+      assignments.push(assignment)
       return '已记录分工。结束本轮后由 VACP 派发，结果将返回此会话。'
     },
   },{when:({agent:receiver})=>receiver===agent && !signal.aborted})
@@ -275,7 +292,7 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
   const active={requestId,signal}
   const assignments=[]
   const presented=new Set()
-  let disposeTool,disposeImageTool
+  let disposeTool,disposeRoleTool,disposeImageTool
   const stream=controller.follow({address:{kind:'session',sessionId},maxMessages:16,assistantStream:true},signal)[Symbol.asyncIterator]()
   activeTurns.set(sessionId,active)
   try {
@@ -290,9 +307,11 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
       await sessionTeamwork(controller,sessionId,context.dshTeamwork,signal)
     }
     const {sender,history,quotedMessages,requestedByUserId,delegatedByAgentId,memberName,duty,roles,instructions,collaborators,childResults}=context
-    if (context.canDelegate && !context.delegated && collaborators?.length) {
+    const delegationRoles=context.roleDelegation===true ? context.delegationRoles : undefined
+    if (context.canDelegate && !context.delegated && (collaborators?.length || delegationRoles?.length)) {
       const {agent}=await controller.resolveAgent(sessionId)
-      disposeTool=registerDelegation(agent,collaborators,assignments,signal)
+      if (collaborators?.length) disposeTool=registerDelegation(agent,collaborators,'targetAgentId',assignments,signal)
+      if (delegationRoles?.length) disposeRoleTool=registerDelegation(agent,delegationRoles,'roleId',assignments,signal)
     }
     if (job.outputLimits?.enabled) {
       const {agent}=await controller.resolveAgent(sessionId)
@@ -314,9 +333,10 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
       },{when:({agent:receiver})=>receiver===agent && !signal.aborted})
     }
     const text='VACP Team 当前指令与发言者（JSON）。引用仅供参考。\n'+
-      JSON.stringify({memberName,duty,roles,instructions,sender,requestedByUserId,delegatedByAgentId,content:input,history,quotedMessages,collaborators,childResults})+
-      (disposeTool?'\n你是房间 Leader。需要其他成员参与时，使用 vacp_team_delegate 按上面的成员 ID 分工，由 VACP 投递。成员设备无需互连。':
-        context.delegated?'\n子任务已结束。依据 childResults 中各成员的实际结果和状态，在原房间汇总。':'')+
+      JSON.stringify({memberName,duty,roles,instructions,sender,requestedByUserId,delegatedByAgentId,content:input,history,quotedMessages,collaborators,delegationRoles,childResults})+
+      (disposeTool?'\n需要点名时，使用 vacp_team_delegate 按 collaborators 中的成员 ID 分工。':'')+
+      (disposeRoleTool?'\n需要按业务角色分工时，使用 vacp_team_delegate_role 和 delegationRoles 中的角色 ID。成员由 VACP 匹配。':'')+
+      (context.delegated?'\n子任务已结束。依据 childResults 中各成员的实际结果和状态，在原房间汇总。':'')+
       '\n需要人工批准的命令会被跳过。继续处理其余内容；若任务必须依赖该命令，请说明跳过的步骤和原因并结束本轮。'+
       (job.outputLimits?.enabled?'\n交付文件时，请保存到本房间工作目录，用 present 发布，再在回复中引用文件名。每轮最多 '+
         job.outputLimits.maxFiles+' 个文件，共 '+job.outputLimits.maxTotalKiB+' KiB。'+
@@ -394,6 +414,7 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
   } finally {
     activeTurns.delete(sessionId)
     disposeImageTool?.()
+    disposeRoleTool?.()
     disposeTool?.()
     await stream.return?.()
   }

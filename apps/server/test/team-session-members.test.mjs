@@ -5,10 +5,10 @@ import pg from 'pg'
 
 // Opt in with a disposable PostgreSQL connection. Each run owns its schema.
 test('Team dispatches by member identity, preserves legacy bindings and serializes a shared host', {
-  skip: !process.env.TEAM_TEST_DATABASE_URL,
+  skip: !(process.env.TEAM_TEST_DATABASE_URL || process.env.VACP_TEST_DATABASE_URL),
 }, async t => {
   const schema='team_test_'+randomUUID().replaceAll('-','')
-  const url=new URL(process.env.TEAM_TEST_DATABASE_URL)
+  const url=new URL(process.env.TEAM_TEST_DATABASE_URL || process.env.VACP_TEST_DATABASE_URL)
   const admin=new pg.Client({connectionString:url.href})
   await admin.connect()
   await admin.query('CREATE SCHEMA '+schema)
@@ -69,8 +69,15 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
   assert.deepEqual(job.context.roles,listed.roles)
   assert.equal(job.context.collaborators[0].id,qa.id)
   const assignments=[{targetAgentId:qa.id,input:'检查摘要'}]
+  const queued=(await api.messages(request,space,room))[1]
+  assert.equal(queued.agentStatus,'queued')
+  assert.equal(queued.agentWaitReason,'host_busy')
   await Promise.all([1,2].map(()=>delegateTeamDshTask(node,job.id,job.lease,assignments)))
   const review=(await claimTeamDshTask(node)).packet
+  const waiting=(await api.messages(request,space,room))[0]
+  assert.equal(waiting.agentStatus,'waiting')
+  assert.equal(waiting.childTasks[0].waitReason,'host_busy')
+  assert.equal(waiting.childTasks[0].input,'检查摘要')
   assert.equal(review.context.targetAgentId,qa.id)
   assert.equal(review.context.duty,'reviewer')
   assert.equal(review.context.sender.displayName,'星河')
@@ -204,6 +211,81 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
   assert.equal(crossHostSummary.context.childResults[0].result,receipt)
   await finishTeamDshTask(shared,leaderJob.id,'跨账号完成',null,null,crossHostSummary.lease)
   assert.equal((await api.messages(request,space,room)).at(-1).agentReply,'跨账号完成')
+
+  await t.test('role delegation uses live host capacity, preserves pinned members and queues offline matches',async()=>{
+    const {id}=await api.create(request,space,{kind:'group',name:'角色派单',userIds:[],agentIds:[]})
+    const hostA=randomUUID(), hostB=randomUUID()
+    const a=await bindTeamDevice(space,account,hostA,'设备 A',true,true)
+    const b=await bindTeamDevice(space,account,hostB,'设备 B',true,true)
+    const leader=await api.addSessionMember(request,space,id,{...role,displayName:'负责人',roles:[]})
+    const worker=await api.addSessionMember(request,space,id,{...role,nodeId:a,displayName:'测试 A',roles:[{name:'测试'}]})
+    const reviewer=await api.addSessionMember(request,space,id,{...role,nodeId:b,duty:'reviewer',displayName:'测试 B',roles:[{name:'测试'}]})
+    await api.settings(request,space,id,{replyMode:'leader',leaderId:leader.id})
+    const [{id:roleId}]=(await api.list(request,space)).find(r=>r.id===id).roles
+    async function dispatch(actions) {
+      await api.send(request,space,id,{content:'按分工执行'})
+      const root=(await claimTeamDshTask(node)).packet
+      assert.equal(root.context.roleDelegation,true)
+      assert.deepEqual(root.context.delegationRoles,[{id:roleId,name:'测试'}])
+      await Promise.all([1,2].map(()=>delegateTeamDshTask(node,root.id,root.lease,actions)))
+      return (await api.messages(request,space,id)).at(-1)
+    }
+    async function finishChild(host,expected) {
+      const child=(await claimTeamDshTask(host)).packet
+      assert.equal(child.context.targetAgentId,expected)
+      await finishTeamDshTask(host,child.id,'完成',null,null,child.lease)
+    }
+    async function summarize() {
+      const root=(await claimTeamDshTask(node)).packet
+      assert.equal(root.context.delegated,true)
+      await finishTeamDshTask(node,root.id,'已汇总',null,null,root.lease)
+    }
+    // A lease in a different workspace occupies the same physical host as member A.
+    const otherNode=await bindTeamDevice(another.id,account,hostA,'设备 A',true,true)
+    const busyId=randomUUID()
+    await pool.query(`INSERT INTO vacp_mock_tasks(id,node_id,input,status,lease,lease_until)
+      VALUES($1,$2,'其他空间任务','running',$3,now()+interval '3 minutes')`,[busyId,otherNode,randomUUID()])
+    const idle=await dispatch([{roleId,input:'执行验证'}])
+    assert.equal(idle.childTasks.length,1)
+    assert.equal(idle.childTasks[0].agentName,'测试 B')
+    const {rows:[snapshot]}=await pool.query('SELECT team_context FROM vacp_mock_tasks WHERE id=$1',[idle.childTasks[0].id])
+    assert.equal(snapshot.team_context.requestedRoleId,roleId)
+    assert.equal(snapshot.team_context.requestedRoleName,'测试')
+    await finishChild(b,reviewer.id)
+    await summarize()
+    const queued=await dispatch([{roleId,duty:'worker',input:'等待设备'}])
+    assert.equal(queued.childTasks[0].agentName,'测试 A')
+    assert.equal(queued.childTasks[0].status,'queued')
+    assert.equal(queued.childTasks[0].waitReason,'host_busy')
+    assert.equal(await claimTeamDshTask(a),undefined)
+    await pool.query("UPDATE vacp_mock_tasks SET status='succeeded' WHERE id=$1",[busyId])
+    await finishChild(a,worker.id)
+    await summarize()
+    // A flexible assignment must leave the specifically named member available.
+    const mixed=await dispatch([{roleId,input:'协作测试'},{targetAgentId:worker.id,input:'点名测试'}])
+    assert.deepEqual(mixed.childTasks.map(t=>t.agentName).sort(),['测试 A','测试 B'])
+    await finishChild(a,worker.id)
+    await finishChild(b,reviewer.id)
+    await summarize()
+    // Match the required duty even when its only eligible host is offline.
+    await pool.query("UPDATE vacp_mock_nodes SET last_seen=now()-interval '1 hour' WHERE id=$1",[b])
+    const offline=await dispatch([{roleId,duty:'reviewer',input:'复核交付'}])
+    assert.equal(offline.childTasks[0].agentName,'测试 B')
+    assert.equal(offline.childTasks[0].status,'offline')
+    await bindTeamDevice(space,account,hostB,'设备 B',true,true)
+    await finishChild(b,reviewer.id)
+    await summarize()
+    // Keep known roles discoverable even if their last eligible host has lost authorization.
+    await disableTeamDevice(space,account,hostB)
+    const denied=await dispatch([{targetAgentId:worker.id,input:'点名测试'},{roleId,duty:'reviewer',input:'复核交付'}])
+    assert.deepEqual(denied.childTasks,[])
+    assert.match(denied.agentReply,/缺少可派发的「测试」复核成员/)
+    assert.equal(denied.agentStatus,'failed')
+    const outside=await dispatch([{roleId:listed.roles[0].id,input:'其他房间的角色'}])
+    assert.deepEqual(outside.childTasks,[])
+    assert.match(outside.agentReply,/业务角色不在当前房间/)
+  })
+
   await api.send(request,space,room,{content:'检查越界委派'})
   const invalid=(await claimTeamDshTask(shared)).packet
   await delegateTeamDshTask(shared,invalid.id,invalid.lease,[{targetAgentId:localWorker.id,input:'有效'},

@@ -4,6 +4,9 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
+import { mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import pg from 'pg'
 import { connectDshChannel } from '../../../plugins/dsh/remote-conversations.js'
 
@@ -44,14 +47,21 @@ test('history pagination relays one backwards page per request', {
   const doc=Buffer.from('PK\x03\x04document')
   const attachment={name:'测试.docx',bytes:doc.length,attachmentId:'doc'}
   const delivery={event:{type:'assistant/message',seq:6,data:{content:[{type:'file',attachment}]}}}
+  const cwd=await mkdtemp(join(tmpdir(),'vacp-dsh-download-'))
+  t.after(()=>rm(cwd,{recursive:true,force:true}))
+  const payload=randomBytes(600*1024)
+  await writeFile(join(cwd,'large.bin'),payload)
+  const presented={event:{type:'deliverables/presented',seq:7,time:Date.now()+1,data:{files:[{path:'large.bin'}]}}}
   const paged=async request=>{
     if (request.throughSeq===6) return {records:[delivery]}
+    if (request.throughSeq===7) return {records:[presented]}
     const before=request.beforeSeq
     const end=before===undefined ? log.length : log.findIndex(item=>item.event.seq>=before)
     const records=log.slice(0,end===-1?log.length:end).slice(-2)
     return {records,hasMore:records.length>0 && records[0].event.seq>1,cursor:records.at(-1)?.event.seq??0}
   }
   const controller={
+    async list(){return {items:[{sessionId:'one',cwd}]}},
     page:paged,
     async attachment({attachment:ref}) {
       assert.deepEqual(ref,attachment)
@@ -111,6 +121,12 @@ test('history pagination relays one backwards page per request', {
     for await (const chunk of download.getStream()) chunks.push(chunk)
     assert.deepEqual(Buffer.concat(chunks),doc)
     assert.match(download.getHeaders().disposition,/attachment; filename\*=UTF-8''%/)
+    await assert.rejects(chat.downloadFile(req,space,device,'one','7','0'),{status:413})
+    await pool.query('UPDATE vacp_file_relay_settings SET download_kib=1024 WHERE singleton')
+    const large=await chat.downloadFile(req,space,device,'one','7','0')
+    const parts=[]
+    for await(const part of large.getStream())parts.push(part)
+    assert.deepEqual(Buffer.concat(parts),payload)
     await assert.rejects(chat.downloadFile(req,space,device,'one','6','1'),{status:404})
     await pool.query('UPDATE vacp_file_relay_settings SET enabled=false WHERE singleton')
     await assert.rejects(chat.downloadFile(req,space,device,'one','6','0'),{status:403})
