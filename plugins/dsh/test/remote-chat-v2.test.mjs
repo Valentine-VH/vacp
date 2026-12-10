@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import test from 'node:test'
 import { connectDshChannel } from '../remote-conversations.js'
@@ -25,6 +28,43 @@ function fakeChannel(t, controller, packets, commandsService) {
   t.after(()=>link.close())
   return {socket,link}
 }
+
+test('a mixed DSH delivery keeps both card positions and reads only the requested published file', async t=>{
+  const cwd=await mkdtemp(join(tmpdir(),'vacp-presented-'))
+  t.after(()=>rm(cwd,{recursive:true,force:true}))
+  const name='测试文档.docx'
+  const content=Buffer.from('PK\x03\x04document')
+  await writeFile(join(cwd,name),content)
+  const event={type:'deliverables/presented',seq:940,time:Date.now(),data:{turn:23,files:[
+    {path:join(cwd,'test-image.png')},{path:join(cwd,name)},
+  ]}}
+  let listReads=0
+  const packets=[]
+  const {socket}=fakeChannel(t,{
+    async *follow(){yield {type:'snapshot',records:[{event}]};yield {type:'event',event}},
+    async page(){return {records:[{event}]}},
+    async list(){listReads++;return {items:[{sessionId:'shared',cwd}]}},
+  },packets)
+  socket.onopen()
+  socket.receive({type:'welcome',v:1})
+  socket.receive({type:'watch',id:'viewer',session:'shared',owner:true})
+  await setImmediate()
+  const frames=packets.filter(p=>p.type==='frame').map(p=>p.frame)
+  const files=[{name:'test-image.png',bytes:0,image:0,file:0},{name,bytes:0,file:1}]
+  assert.deepEqual(frames.find(f=>f.type==='snapshot').messages[0].files,files)
+  assert.deepEqual(frames.find(f=>f.type==='message').message.files,files)
+  assert.equal(listReads,0)
+  async function request(id,seq,index,maxBytes){
+    socket.receive({type:'model-request',id,session:'shared',file:{seq,index,maxBytes}})
+    const deadline=Date.now()+2000
+    while(!packets.some(p=>p.id===id) && Date.now()<deadline) await setImmediate()
+    return packets.find(p=>p.id===id).result
+  }
+  assert.deepEqual(await request('doc',940,1,512),{name,data:content.toString('base64')})
+  assert.equal(await request('unlisted',940,2,512),null)
+  assert.equal(await request('different-event',941,1,512),null)
+  assert.equal(await request('too-large',940,1,4),null)
+})
 
 test('assistant messages carry reasoning, tool-call details and whitelisted usage; drafts stream reasoning', async t=>{
   const packets=[]

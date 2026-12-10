@@ -230,7 +230,7 @@ export default function App() {
     })
   }
 
-  return <Layout className={showNavigation ? 'console-shell console-shell--workspace' : 'console-shell'}>
+  return <Layout className={showNavigation ? 'console-shell console-shell--workspace' : 'console-shell'} data-section={user && activeSection}>
     {context}
     <Modal title="最近 50 条所有权交接记录" open={historyOpen} footer={null}
       onCancel={() => { setHistoryOpen(false); setHistory([]) }}>

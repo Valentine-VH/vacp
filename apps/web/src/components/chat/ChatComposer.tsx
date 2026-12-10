@@ -141,7 +141,7 @@ export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入�
         onSubmit(text)
       }
     }} disabled={disabled || undefined} loading={submitting}
-      placeholder={placeholder} autoSize={{ minRows: compact ? 1 : 2, maxRows: compact ? 4 : 6 }}
+      placeholder={placeholder} autoSize={{ minRows: 1, maxRows: compact ? 4 : 6 }}
       allowSpeech={speech} suffix={speech || nearLimit ? (_, { components: { SpeechButton } }) =>
         <Flex align="center" gap={4}>
           {nearLimit && <span className="vacp-compose-count" aria-label={`已输入 ${value.length} 字，上限 ${maxLength} 字`}>

@@ -7,7 +7,7 @@ import { playPetCompletion, useNativeBack } from '@vacp/mobile-ui'
 import { forwardRef, memo, useContext, useDeferredValue, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ComponentProps, ReactNode } from 'react'
 import { Alert, Button, Card, Drawer, Dropdown, Flex, Input, Menu, Modal, Select, Tag, Tooltip, Typography, type MenuProps } from 'antd'
-import { ArrowLeftOutlined, CheckOutlined, CodeOutlined, CommentOutlined, DeleteOutlined, DownOutlined, EditOutlined, InboxOutlined, MessageOutlined, NodeIndexOutlined, PaperClipOutlined, PlusOutlined, ReloadOutlined, RightOutlined, SafetyOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, CheckOutlined, CodeOutlined, DeleteOutlined, DownOutlined, EditOutlined, InboxOutlined, MessageOutlined, NodeIndexOutlined, PaperClipOutlined, PlusOutlined, ReloadOutlined, RightOutlined, SafetyOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import type { ConversationsProps } from '@ant-design/x'
 import { ChatComposer, ChatHeading, ChatPanel, RecentConversations, useConversationList, useChatAttachments, defaultPromptItems, type ChatMessage, type ChatFileLimits, type ChatSenderRef, type ChatComposerProps } from './components/chat'
 import { agentOption, IdentityOptionRow, IdentitySelect } from './components/IdentitySelect'
@@ -37,7 +37,7 @@ type DshGroup = {id:string;name:string}
 type DiscoveredDevice = Device & { online?:boolean; chatAllowed?:boolean; own?:boolean; email?:string; nickname?:string|null; groups:DshGroup[]; supportsGroups:boolean; tags?:AgentTag[] }
 type AgentSelection = {id?:string;group:string}
 type MessageAuthor = {wireId:string;name:string;own:boolean}
-type Message = RoundMessage & { cacheTag?:string; files?: { name: string; bytes: number; image?:number }[]; wireId?:string; author?:MessageAuthor }
+type Message = RoundMessage & { cacheTag?:string; files?: { name: string; bytes: number; image?:number; file?:number }[]; wireId?:string; author?:MessageAuthor }
 type ModelSelection = {provider:string;model:string;reasoningEffort?:string}
 type Choice = {id:string;name:string}
 type ModelCatalogue = {teamwork?:boolean;current:ModelSelection|null;fallback:ModelSelection|null;
@@ -59,7 +59,7 @@ type Frame = { type: 'snapshot'; retained?:number[]; messages: Message[]; draft:
 const scopePath = (scope:string) => scope==='default' ? 'dsh-conversations' : 'workspaces/'+scope+'/dsh-conversations'
 const modelKey = ({provider,model}:ModelSelection) => JSON.stringify([provider,model])
 function turnNotice(result?:string) {
-  if (!result || result==='completed') return ''
+  if (!result || result==='completed' || result==='forked') return ''
   if (result==='max-tokens') return '已达到输出 token 上限。可发送「继续」接着当前会话。'
   if (result==='upstream_error' || result==='model_gateway_unavailable') return '模型上游暂不可用。请在「模型」中检查网关线路，或选择其他模型。'
   if (result==='model_not_found') return '所选模型已不可用，请在输入框选择其他模型。'
@@ -80,6 +80,7 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
   const [discovery,setDiscovery]=useState<{source:string;devices:DiscoveredDevice[]}>()
   const devices=discovery?.source===source ? discovery.devices : []
   const [loading,setLoading]=useState(true)
+  const [editingSource,setEditingSource]=useState(false)
   const [error,setError] = useState('')
   const [tagId,setTagId]=useState<string>()
   const [mobileDevice,setMobileDevice]=useState(initialDevice)
@@ -217,31 +218,40 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
       </>}
     </Flex>
   </Card>
-  return <Card title={<h1 className="chat-page-title"><CommentOutlined />DSH 会话</h1>} className="chat-workbench dsh-workbench">
-    <Flex vertical gap={16} className="dsh-conversations">
-      {scopeControl}
-      <Flex align="center" wrap="wrap" gap={8} className="dsh-scope-field">
-        <Typography.Text strong>Agent 客户端</Typography.Text>
-        <IdentitySelect aria-label="Agent 客户端" className="dsh-client-select" value={device?.id} loading={loading}
-          placeholder={selectedDevice&&!device&&!loading&&!activeTag?'所选客户端不可用':'选择 Agent 客户端'}
-          notFoundContent={space?'当前工作空间暂无可用客户端':'暂无自己的客户端'}
-          options={deviceOptions} virtual={false} searchable={!compact}
-          onChange={id=>setSelection({id,group:storedGroup(view,id)})} />
-      </Flex>
-      <Flex align="center" wrap="wrap" gap={8} className="dsh-scope-field">
-        <Typography.Text strong>DSH 工作区</Typography.Text>
-        <Select aria-label="DSH 工作区" className="dsh-client-select" value={group?.id} disabled={!device || offline || device.chatAllowed===false}
-          placeholder={!device?'请先选择 Agent 客户端':selectedGroup&&!group?'所选工作区暂不可用':'选择 DSH 工作区或未分组'}
-          options={device?.groups?.map(item=>({value:item.id,label:item.name}))??[]}
-          onChange={group=>setSelection(previous=>({...previous,group}))} />
-      </Flex>
+  const sourceSelected=Boolean(device && group)
+  const sourceName=device && formatDeviceLabel(device,device.name)
+  return <>
+    <div className="desktop-chat-context">
+      {sourceSelected && <button type="button" className="desktop-chat-source" aria-controls="dsh-desktop-source"
+        aria-label={`切换客户端或工作区，当前为 ${sourceName} · ${group?.name}`}
+        aria-expanded={editingSource} onClick={()=>setEditingSource(!editingSource)}>
+        <span><strong>{sourceName}</strong><small>{group?.name}</small></span><DownOutlined/>
+      </button>}
+      <div id="dsh-desktop-source" className="desktop-chat-fields" hidden={sourceSelected && !editingSource}>
+        {scopeControl}
+        <div className="desktop-chat-field">
+          <label htmlFor="dsh-desktop-client">Agent 客户端</label>
+          <IdentitySelect id="dsh-desktop-client" aria-label="Agent 客户端" value={device?.id} loading={loading}
+            placeholder={selectedDevice&&!device&&!loading&&!activeTag?'所选客户端不可用':'选择 Agent 客户端'}
+            notFoundContent={space?'当前工作空间暂无可用客户端':'暂无自己的客户端'}
+            options={deviceOptions} virtual={false} searchable={!compact}
+            onChange={id=>setSelection({id,group:storedGroup(view,id)})} />
+        </div>
+        <div className="desktop-chat-field">
+          <label htmlFor="dsh-desktop-group">DSH 工作区</label>
+          <Select id="dsh-desktop-group" aria-label="DSH 工作区" value={group?.id} disabled={!device || offline || device.chatAllowed===false}
+            placeholder={!device?'请先选择 Agent 客户端':selectedGroup&&!group?'所选工作区暂不可用':'选择 DSH 工作区或未分组'}
+            options={device?.groups?.map(item=>({value:item.id,label:item.name}))??[]}
+            onChange={group=>setSelection(previous=>({...previous,group}))} />
+        </div>
+      </div>
       {error && <Alert type="error" title={error} showIcon />}
+    </div>
       {device && (offline || device.chatAllowed!==false) && selectedDevice && selectedGroup ? <ScopedChat
         key={source+'/'+selectedDevice+'/'+selectedGroup} source={source} group={selectedGroup} groupName={group?.name}
         userId={user.id} device={device} deviceId={selectedDevice} api={api} />
         : <ChatPanel messages={[]} welcome={loading?{title:'正在查找在线客户端…'}:welcome} />}
-    </Flex>
-  </Card>
+  </>
 }
 
 function DshSessionGroup({title,items,listKey,onSelect,rowActions}:Pick<ComponentProps<typeof RecentConversations>,
@@ -481,11 +491,17 @@ function ScopedChat({ source,group,groups, groupName, deviceHeading, userId, dev
       </Modal>}
     </section>
   }
+  const listFilters = !compact && <>
+    {error && <Alert type="error" title={error} showIcon />}
+    {creationError && <Alert type="warning" title={creationError} showIcon />}
+    <div className="desktop-chat-search-tools">{search.filter}{questionFilter}</div>
+    {onlyQuestions && !filteredSessions.length && <span role="status">暂无待处理会话</span>}
+  </>
   return <>
       {pendingArchive && <ConversationActionDialog item={pendingArchive} onClose={()=>setPendingArchive(undefined)}
         action={{kind:'archive',detail:archiveDetail,run:()=>archiveSession(pendingArchive)}}/>}
-      {error && <Alert type="error" title={error} showIcon />}
-      {creationError && <Alert type="warning" title={creationError} showIcon />}
+      {compact && error && <Alert type="error" title={error} showIcon />}
+      {compact && creationError && <Alert type="warning" title={creationError} showIcon />}
       {channel ? <Conversation key={channel} channel={channel} userId={userId} online={Boolean(session && sessionAvailable(session))}
         deviceLabel={[device && formatDeviceLabel(device,device.name),device?.instanceId?.slice(0,8)].filter(Boolean).join(' · ')}
         writable={session?.writable!==false} modelPicker={session?.modelPicker===true} canChangePermissions={session?.canChangePermissions}
@@ -498,10 +514,10 @@ function ScopedChat({ source,group,groups, groupName, deviceHeading, userId, dev
         fileRelay={session?.files === true ? fileRelay : undefined} title={session?.title}
         groupName={groupName??groups?.find(item=>item.id===session?.group)?.name} conversations={conversations}
         mobileThreadOpen={mobileThreadOpen} onMobileBack={back}
-        conversationActions={<>{refresh}{conversationActions}</>} conversationFilter={!compact && <>{search.filter}{questionFilter}{onlyQuestions && !filteredSessions.length && <span role="status">暂无待处理会话</span>}</>}
+        conversationActions={<>{conversationActions}{refresh}</>} conversationFilter={listFilters}
         conversationFooter={!search.searching && conversationFooter} api={api} />
-        : <ChatPanel messages={[]} conversations={conversations} conversationActions={<>{refresh}{conversationActions}</>}
-          conversationFilter={!compact && <>{search.filter}{questionFilter}{onlyQuestions && !filteredSessions.length && <span role="status">暂无待处理会话</span>}</>} conversationFooter={!search.searching && conversationFooter} welcome={welcome} />}
+        : <ChatPanel messages={[]} conversations={conversations} conversationActions={<>{conversationActions}{refresh}</>}
+          conversationFilter={listFilters} conversationFooter={!search.searching && conversationFooter} welcome={welcome} />}
   </>
 }
 
@@ -1251,7 +1267,13 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
       const items=dshProgress(publicProgress,roundRows,active)
       const thinking=active && liveThinking
       const waiting=round.active && Boolean(question || waitingMessage)
-      const files=round.replies.flatMap(filesFor)
+      const files=round.replies.flatMap(reply=>filesFor(reply).filter((file,i)=>reply.files?.[i]?.file===undefined && !file.previewPath))
+      const deliverables=round.replies.flatMap(reply=>(reply.files??[]).flatMap(file=>{
+        const legacy=file.file===undefined
+        if (legacy && (file.image===undefined || !chatImages)) return []
+        const id=(legacy?'images/':'files/')+reply.seq+'/'+(file.file??file.image)
+        return [{id,name:file.name,bytes:file.bytes,image:file.image!==undefined,previewOnly:legacy}]
+      }))
       const text=liveText || round.answer?.text || ''
       // 思考过程：历史回合拼接 replies 的 reasoning；活动回合再接上流式 draftReasoning。
       const reasoningText=[...round.replies.map(reply=>reply.reasoning ?? '').filter(Boolean),
@@ -1271,7 +1293,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
         onItemClick:()=>{ const atSeq=round.answer?.seq ?? round.position
           void forkRef.current?.(atSeq).then(error=>{ if (error) setNotice(error) }) },
       } : undefined
-      if (!text && !progress && !files.length && !round.active && !outputNotice && !reasoningText && !usage) continue
+      if (!text && !progress && !files.length && !deliverables.length && !round.active && !outputNotice && !reasoningText && !usage) continue
       history.push({position:round.position,message:{
         id:'dsh-'+round.id,role:'assistant',text,progress:round.active?progress:undefined,
         reasoning:reasoningText ? <DshReasoning text={reasoningText} streaming={active && Boolean(draftReasoning)} compact={compact}/> : undefined,
@@ -1279,10 +1301,8 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
         actions:fork?[fork]:undefined,
         timestamp:round.answer && timestamp(round.answer.seq),
         status:active ? liveText ? 'streaming' : 'loading' : undefined,
-        files:files.filter(file=>!file.previewPath),
-        delivery:files.some(file=>file.previewPath) ? {path:channel+'/images',imagesOnly:true,
-          files:files.flatMap(file=>file.previewPath ? [{id:file.previewPath.slice((channel+'/images/').length,-'/preview'.length),
-            name:file.name,bytes:file.byte}] : [])} : undefined,
+        files,
+        delivery:deliverables.length ? {path:channel,files:deliverables} : undefined,
       }})
     }
     return history.sort((a,b)=>a.position-b.position).map(({message})=>message)

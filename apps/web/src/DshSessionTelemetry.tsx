@@ -2,7 +2,7 @@ import { ServerLinkContext } from './mobile/transport'
 import { useNativeBack } from '@vacp/mobile-ui'
 import { useContext, useState } from 'react'
 import { Drawer, Flex, Tooltip, Typography } from 'antd'
-import { DashboardOutlined, DatabaseOutlined, PieChartOutlined, CheckCircleFilled, ClockCircleOutlined, UpOutlined } from '@ant-design/icons'
+import { DashboardOutlined, DatabaseOutlined, PieChartOutlined, LinkOutlined, ClockCircleOutlined, UpOutlined } from '@ant-design/icons'
 
 export type SessionStats = {
   turns?:number;steps?:number;totalTokens?:number;tokensPerSecond?:number;cachePercent?:number;contextPercent?:number
@@ -35,7 +35,7 @@ export function DshSessionTelemetry({stats,online,compact=false}:{stats:SessionS
           {stats.totalTokens !== undefined && <span>{shortNumber.format(stats.totalTokens)} tok</span>}
           {stats.contextPercent !== undefined && <span><span className="dsh-context-label">上下文 </span>{percent(stats.contextPercent)}</span>}
         </span>
-        {link ? (link.state==='已连接' ? <CheckCircleFilled aria-label='服务器已连接' style={{fontSize:16,color:'#269562'}}/> : <ClockCircleOutlined aria-label={'服务器'+link.state} style={{fontSize:16,color:'var(--muted)'}}/>) : <UpOutlined/>}
+        {link ? (link.state==='已连接' ? <LinkOutlined aria-label="服务器已连接" title="服务器已连接"/> : <ClockCircleOutlined aria-label={'服务器'+link.state}/>) : <UpOutlined/>}
       </button>
       <Drawer placement="bottom" size="auto" title={link?'会话统计与服务器连接':'会话统计'} open={open} onClose={()=>setOpen(false)}>
         {link && <dl className="dsh-stat-details">

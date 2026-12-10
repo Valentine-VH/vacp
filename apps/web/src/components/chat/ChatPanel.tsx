@@ -26,6 +26,18 @@ export type ChatPanelProps = ChatTranscriptProps & {
   petState?: PetState
 }
 
+export function DesktopChatWorkbench({title, controls, children}:{
+  title:string; controls?:ReactNode; children:ReactNode
+}) {
+  return <section className="desktop-chat-workbench" aria-label={title}>
+    <header className="desktop-chat-controls">
+      <h1>{title}</h1>
+      {controls}
+    </header>
+    {children}
+  </section>
+}
+
 export function ChatHeading({title,subtitle,actions}:{title:string;subtitle?:ReactNode;actions?:ReactNode}) {
   return <div className="vacp-chat-heading">
     <div className="vacp-chat-identity"><strong title={title}>{title}</strong>{subtitle && <small>{subtitle}</small>}</div>

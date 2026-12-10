@@ -53,8 +53,6 @@ export type ChatTranscriptProps = {
   onRetry?: (message: ChatMessage) => void
 }
 
-const bubbleListStyles = { root: { height: '100%' } }
-
 function accessibleAction(action: NonNullable<ActionsProps['items']>[number]) {
   if (action.actionRender) return action
   if (action.subItems) return { ...action, icon: action.icon ?? action.label }
@@ -200,7 +198,7 @@ export function ChatTranscript({ messages, assistantName = '助手', assistantAv
           : <Button size="small" type="text" loading={loadEarlier.loading}
               aria-label="加载更早的消息" onClick={loadHistory}>加载更早的消息</Button>}
       </div>}
-      <Bubble.List ref={list} items={items} autoScroll={false} classNames={{scroll:'vacp-transcript-scroll'}} styles={bubbleListStyles} tabIndex={-1}
+      <Bubble.List ref={list} items={items} autoScroll={false} classNames={{scroll:'vacp-transcript-scroll'}} tabIndex={-1}
         onScroll={event => {
           const el = event.currentTarget
           const extent = el.scrollHeight - el.clientHeight

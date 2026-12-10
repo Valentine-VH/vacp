@@ -1,9 +1,10 @@
-import { Body, Controller, Delete, GoneException, ForbiddenException, Get, Header, NotFoundException, PayloadTooLargeException, Query, Param, Patch, Post, Put, Req, Res, StreamableFile, BadRequestException, ConflictException } from '@nestjs/common'
+import { previewMaxBytes, previewAttachment, downloadAttachment } from './file-preview.js'
+import { Body, Controller, Delete, GoneException, ForbiddenException, Get, Header, NotFoundException, Query, Param, Patch, Post, Put, Req, Res, BadRequestException, ConflictException } from '@nestjs/common'
 import {agentOnline} from './agent-presence.js'
 import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import type { Pool, PoolClient } from 'pg'
-import { digest as digestBytes, sniffImageType } from './crypto.js'
+import { digest as digestBytes } from './crypto.js'
 import { pool, inTransaction } from './database.js'
 import { actor, field, uuid } from './identity.js'
 import type { WorkspaceRequest } from './workspace-access.js'
@@ -16,7 +17,6 @@ type Room = { dshTeamwork:boolean; id:string; kind:'group'|'direct'; name:string
 type Participant = { id:string; name:string; kind:'human'|'agent'; online:boolean; runtime:'mock'|'dsh'|null; canInvoke?:boolean }
 const checkId = (id:string) => { if (!uuid.test(id)) throw new NotFoundException() }
 
-const previewMaxBytes = 256 * 1024
 
 function ids(body:unknown, key:string) {
   const value = body && typeof body === 'object' ? Reflect.get(body,key) : undefined
@@ -464,28 +464,14 @@ export class AgentTeamsController {
   @Header('X-Content-Type-Options','nosniff')
   async download(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('id') id:string,@Param('fileId') fileId:string) {
     const file=await this.roomFile(req,workspace,id,fileId)
-    return new StreamableFile(file.content,{type:'application/octet-stream',length:file.content.length,
-      disposition:"attachment; filename*=UTF-8''"+encodeURIComponent(file.name).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16))})
+    return downloadAttachment(file)
   }
 
   @Get('rooms/:id/files/:fileId/preview')
   @Header('Cache-Control','no-store')
   async preview(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('id') id:string,@Param('fileId') fileId:string) {
     const {name,content,bytes}=await this.roomFile(req,workspace,id,fileId,previewMaxBytes)
-    if (/\.(?:txt|md|json|csv|tsv|log|ya?ml)$/i.test(name)) {
-      const limit=64*1024
-      const part=content.subarray(0,limit)
-      try {
-        if (part.includes(0)) throw new Error()
-        const truncated=bytes>limit
-        const text=new TextDecoder('utf-8',{fatal:true}).decode(part,{stream:truncated})
-        return {type:'text/plain',text,truncated}
-      } catch {throw new BadRequestException('无法预览此编码，请下载后打开。')}
-    }
-    if (bytes>previewMaxBytes) throw new PayloadTooLargeException('文件超过 '+Math.floor(previewMaxBytes/1024)+' KiB 预览上限，请下载后打开。')
-    const type=sniffImageType(content)
-    if (!type) throw new BadRequestException('无法预览此文件，请下载后打开。')
-    return {type,data:content.toString('base64')}
+    return previewAttachment({name,content,bytes})
   }
 
   private async roomFile(req:Request,workspace:string,id:string,fileId:string,headBytes?:number) {

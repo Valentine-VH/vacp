@@ -306,7 +306,9 @@ public final class VacpWorkbenchPlugin extends Plugin {
             String owner = session(call).accountId();
             if (owner == null) throw new IOException("请重新登录");
             call.getData().put("downloadAccount", owner);
-            if (!call.getString("path","").matches("workspaces/[0-9a-f-]{36}/agent-teams/rooms/[0-9a-f-]{36}/files/[0-9a-f-]{36}"))
+            String path=call.getString("path","");
+            if (!path.matches("workspaces/[0-9a-f-]{36}/agent-teams/rooms/[0-9a-f-]{36}/files/[0-9a-f-]{36}") &&
+                !path.matches("(?:workspaces/[0-9a-fA-F-]{36}/)?dsh-conversations/[a-zA-Z0-9_~-]+/[a-zA-Z0-9_-]+/files/[0-9]{1,16}/(?:[0-9]|1[01])"))
                 throw new IOException("无效附件");
             String name=call.getString("name","attachment").replace('/','_').replace('\\','_');
             Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)

@@ -13,7 +13,7 @@ const chat = '(?:' + workspace + ')?dsh-conversations/'
 const rooms = workspace + 'agent-teams/rooms'
 const routes: Record<string, RegExp> = {
   GET: new RegExp('^(?:auth/me|workspaces|' + workspace + 'dsh-conversations/team-hosts|' + chat + '(?:devices|devices/' + id + '/catalogue|file-relay-settings)|' +
-    chat + id + '/' + id + '/(?:stream|history|model|messages/[0-9a-fA-F-]{36}|images/[0-9]{1,16}/[0-9]{1,2}/preview)|' + workspace + '(?:projects|agent-plugin-sessions|dsh-conversations/' + id + '/chat-settings|agent-teams/(?:directory|file-relay-settings))|' +
+    chat + id + '/' + id + '/(?:stream|history|model|messages/[0-9a-fA-F-]{36}|images/[0-9]{1,16}/[0-9]{1,2}/preview|files/[0-9]{1,16}/(?:[0-9]|1[01])(?:/preview)?)|' + workspace + '(?:projects|agent-plugin-sessions|dsh-conversations/' + id + '/chat-settings|agent-teams/(?:directory|file-relay-settings))|' +
     rooms + '(?:/' + id + '/(?:messages|updates|files/' + id + '(?:/preview)?))?)$'),
   POST: new RegExp('^(?:workspaces|' + workspace + 'projects|' + chat + id + '/sessions|' + chat + id + '/' + id + '/(?:messages|command|fork|cancel)|' + rooms + '(?:/' + id + '/(?:messages|agent-members|participants))?)$'),
   PUT: new RegExp('^(?:' + chat + id + '/' + id + '/(?:permission|model|question|teamwork|title|archive|queue)|' + workspace + 'dsh-conversations/'+id+'/(?:team-execution|chat-settings)|' +

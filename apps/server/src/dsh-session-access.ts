@@ -14,7 +14,7 @@ export type FileCard = { name: string; bytes: number }
 export type TokenUsage = {inputTokens?:number;outputTokens?:number;reasoningTokens?:number;cacheReadTokens?:number;cacheWriteTokens?:number}
 /** assistant 消息中 tool-call 块的有序摘要（detail 为参数摘要）。 */
 export type ToolCallCard = {name:string;detail?:string}
-export type Message = { seq: number; role: 'user' | 'assistant'; text: string; files?: (FileCard & {image?:number})[]; wireId?:string
+export type Message = { seq: number; role: 'user' | 'assistant'; text: string; files?: (FileCard & {image?:number;file?:number})[]; wireId?:string
   turn?:number; tools?:boolean; thinking?:boolean; outputLimited?:boolean
   reasoning?:string; toolCalls?:ToolCallCard[]; usage?:TokenUsage; cacheTag?:string }
 export type ModelSelection = { provider:string; model:string; reasoningEffort?:string }
@@ -60,6 +60,7 @@ export type Device = Scope & {
   modelPicker: boolean
   steer?: boolean
   chatImages?: boolean
+  chatFiles?: boolean
   renameChat?: boolean
   archiveChat?: boolean
   queueDock?: boolean

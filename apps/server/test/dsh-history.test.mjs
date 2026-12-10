@@ -41,7 +41,11 @@ test('history pagination relays one backwards page per request', {
   const record=(seq,text)=>({event:{type:'assistant/message',seq,data:{content:[{type:'text',text}]}}})
   // A short five-message log; pages are cut at the exclusive beforeSeq bound.
   const log=[1,2,3,4,5].map(seq=>record(seq,'消息 '+seq))
+  const doc=Buffer.from('PK\x03\x04document')
+  const attachment={name:'测试.docx',bytes:doc.length,attachmentId:'doc'}
+  const delivery={event:{type:'assistant/message',seq:6,data:{content:[{type:'file',attachment}]}}}
   const paged=async request=>{
+    if (request.throughSeq===6) return {records:[delivery]}
     const before=request.beforeSeq
     const end=before===undefined ? log.length : log.findIndex(item=>item.event.seq>=before)
     const records=log.slice(0,end===-1?log.length:end).slice(-2)
@@ -49,6 +53,10 @@ test('history pagination relays one backwards page per request', {
   }
   const controller={
     page:paged,
+    async attachment({attachment:ref}) {
+      assert.deepEqual(ref,attachment)
+      return {data:doc.toString('base64')}
+    },
     async *follow(_request,signal) {
       yield {type:'snapshot',records:log.slice(-2)}
       if (!signal.aborted) await once(signal,'abort')
@@ -94,5 +102,17 @@ test('history pagination relays one backwards page per request', {
     // A malformed cursor is rejected before reaching the device.
     await assert.rejects(chat.history(req,space,device,'one','not-a-seq'),{status:400})
     await assert.rejects(chat.history(req,space,device,'one','4',undefined,undefined,'4'),{status:400})
+    log.push(delivery)
+    const latestFiles=(await chat.history(req,space,device,'one')).messages.at(-1).files
+    assert.deepEqual(latestFiles,[{name:attachment.name,bytes:doc.length,file:0}])
+    await pool.query('UPDATE vacp_file_relay_settings SET enabled=true WHERE singleton')
+    const download=await chat.downloadFile(req,space,device,'one','6','0')
+    const chunks=[]
+    for await (const chunk of download.getStream()) chunks.push(chunk)
+    assert.deepEqual(Buffer.concat(chunks),doc)
+    assert.match(download.getHeaders().disposition,/attachment; filename\*=UTF-8''%/)
+    await assert.rejects(chat.downloadFile(req,space,device,'one','6','1'),{status:404})
+    await pool.query('UPDATE vacp_file_relay_settings SET enabled=false WHERE singleton')
+    await assert.rejects(chat.downloadFile(req,space,device,'one','6','0'),{status:403})
   } finally {link.close();legacy.close();stop();server.closeAllConnections();server.close()}
 })

@@ -65,17 +65,21 @@ function firstText(event) {
 const imageName = /\.(?:png|jpe?g|gif|webp)$/i
 const imageType = /^image\/(?:png|jpeg|gif|webp)$/
 
-function imageParts(event) {
+function attachmentParts(event) {
   if (event?.type === 'deliverables/presented') {
     return (event.data?.files ?? []).slice(0,12).flatMap((file,index)=>
-      typeof file?.path === 'string' && imageName.test(file.path) ? [{index,name:basename(file.path),bytes:0,path:file.path}] : [])
+      typeof file?.path === 'string' && file.path ? [{index,name:basename(file.path),bytes:0,path:file.path,
+        image:imageName.test(file.path),download:true}] : [])
   }
   if (!event || !['user/message','assistant/message'].includes(event.type) ||
       (event.type==='user/message' && event.data?.source?.kind!=='user')) return []
   const source=event.data?.message ?? event.data
   return (source?.content ?? []).slice(0,12).flatMap((part,index)=>{
-    const ref=part.type==='image' ? part.attachment : undefined
-    return imageType.test(ref?.mediaType) ? [{index,name:ref.name??'图片',bytes:ref.bytes,ref}] : []
+    const ref=part.attachment
+    if (!ref) return []
+    const image=part.type==='image' && imageType.test(ref.mediaType)
+    if (!image && part.type!=='file') return []
+    return [{index,name:ref.name??(image?'图片':'附件'),bytes:ref.bytes,ref,image,download:event.type==='assistant/message'}]
   })
 }
 
@@ -99,9 +103,9 @@ function message(record) {
   if (event.type === 'user/message' && event.data?.source?.kind !== 'user') return
   const text = firstText(event).slice(0, textLimit)
   const source = event.data?.message ?? event.data
-  const files = (source?.content ?? []).filter(part => part.type === 'file' && part.attachment)
-    .slice(0, 12).map(({ attachment }) => ({ name: attachment.name, bytes: attachment.bytes }))
-  files.push(...imageParts(event).map(({index,name,bytes})=>({name,bytes,image:index})))
+  const files = attachmentParts(event).map(({index,name,bytes,image,download})=>({
+    name,bytes,...(image ? {image:index} : {}),...(download ? {file:index} : {}),
+  }))
   const tools = source?.content?.some(part=>part.type==='tool-call') === true
   const thinking = source?.content?.some(part=>part.type==='reasoning') === true
   if (!text && !files.length && !tools && !thinking) return
@@ -452,7 +456,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       ...(Number.isSafeInteger(next) ? {before:next} : {})})
   }
 
-  async function modelRequest({id,session,selection,permission,teamwork,image,rename,archive,owner},connection) {
+  async function modelRequest({id,session,selection,permission,teamwork,image,file,rename,archive,owner},connection) {
     const signal=AbortSignal.timeout(9000)
     const valid=()=>!signal.aborted && !disposed && socket===connection && online && allowed(session)
     if (!valid()) return
@@ -471,23 +475,25 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           result=await renameSession(session,rename.trim(),valid)
           await publish()
         }
-      } else if (image) {
-        const {seq,index,maxBytes}=image
+      } else if (image || file) {
+        const {seq,index,maxBytes}=file ?? image
         if (!Number.isSafeInteger(seq) || seq<0 || !Number.isInteger(index) || index<0 || index>=12 ||
             !Number.isSafeInteger(maxBytes) || maxBytes<1 || maxBytes>fileLimit) return
         const {records}=await controller.page({address:{kind:'session',sessionId:session},throughSeq:seq,maxMessages:1},signal)
         const event=records.find(record=>record.event?.seq===seq)?.event
-        const part=imageParts(event).find(item=>item.index===index)
+        const part=attachmentParts(event).find(item=>item.index===index && (file ? item.download : item.image))
+        let data
         if (part?.ref && part.bytes<=maxBytes && valid()) {
           const stored=await controller.attachment({sessionId:session,attachment:part.ref},signal)
-          result=stored.data
-        } else if (part?.path && valid()) {
+          data=stored.data
+        } else if (part?.path && Number.isSafeInteger(event.time) && valid()) {
           const {items}=await controller.list({},signal)
           const cwd=items.find(item=>item.sessionId===session)?.cwd
           if (cwd && isAbsolute(cwd) && valid())
-            result=(await readPresented(cwd,part.path,maxBytes,event.time+1)).toString('base64')
+            data=(await readPresented(cwd,part.path,maxBytes,event.time+1)).toString('base64')
         }
-        if (typeof result!=='string' || result.length>Math.ceil(maxBytes/3)*4 || !imageBytes({data:result})) result=null
+        if (typeof data==='string' && data.length<=Math.ceil(maxBytes/3)*4)
+          result=file ? {name:part.name,data} : imageBytes({data}) ? data : null
       } else if (typeof teamwork==='boolean') {
         result={teamwork:await sessionTeamwork(controller,session,teamwork,signal,valid)}
       } else if (permission!==undefined) {
@@ -742,7 +748,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     }
     renewHeartbeat()
     connection.onopen = () => send({ type: 'hello', v: 1, workspace: id, token: account.token, files: true, instance,
-      steer:true,chatImages:typeof controller.page==='function' && typeof controller.attachment==='function',
+      steer:true,chatFiles:typeof controller.page==='function',chatImages:typeof controller.page==='function' && typeof controller.attachment==='function',
       history:typeof controller.page==='function',
       historyRounds:typeof controller.page==='function',
       renameChat:typeof controller.rename==='function' && Boolean(renameSession),
@@ -1112,7 +1118,8 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
       const page=await ctx.sessionController.page({address:{kind:'session',sessionId:session},maxMessages:2},AbortSignal.timeout(8000))
       const last=page.records.findLast(record=>['turn/start','turn/end'].includes(record.event?.type))
       if (outcomes.get(session)!==pending || last?.event.type!=='turn/end') return
-      pending.value=turnOutcome(last.event).result==='completed'?'completed':'error'
+      const result=turnOutcome(last.event).result
+      pending.value=result==='forked' ? undefined : result==='completed' ? 'completed' : 'error'
       persistOutcomes()
       syncConnections()
     } catch { /* Older hosts may not provide history. */ }

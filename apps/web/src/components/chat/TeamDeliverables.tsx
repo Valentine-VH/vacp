@@ -1,16 +1,18 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
-import { Alert, Button, Modal, Space, Spin } from 'antd'
-import { FileOutlined } from '@ant-design/icons'
+import { Alert, Button, Modal, Spin } from 'antd'
+import { FileCard } from '@ant-design/x'
 import { useNativeBack } from '@vacp/mobile-ui'
 import type { ComponentProps } from '@ant-design/x-markdown'
 import { useWorkbench } from '../../mobile/transport'
 import { InlineImage } from './InlineImage'
 import { isTextPreviewFile } from './LocalTextPreview'
 
-export type TeamFile = {id:string;name:string;bytes:number;expired?:boolean;taskId?:string|null}
-export type TeamDelivery = {files:TeamFile[];path:string;imagesOnly?:boolean}
+export type TeamFile = {id:string;name:string;bytes:number;expired?:boolean;taskId?:string|null;image?:boolean;previewOnly?:boolean}
+export type TeamDelivery = {files:TeamFile[];path:string}
 const FileLinkContext=createContext<(name:string,label:string)=>void>(()=>{})
-const isImage=(name:string)=>/\.(?:png|jpe?g|gif|webp)$/i.test(name)
+const imageName=(name:string)=>/\.(?:png|jpe?g|gif|webp)$/i.test(name)
+
+const isImage=(file:TeamFile)=>file.image ?? imageName(file.name)
 
 export function TeamFileLink({children,href}:ComponentProps) {
   const open=useContext(FileLinkContext)
@@ -31,8 +33,8 @@ export function TeamDeliverables({delivery,children}:{delivery:TeamDelivery;chil
   const [retry,setRetry]=useState(0)
   const [error,setError]=useState('')
   const filePath=selected && delivery.path+'/'+selected.id
-  const textFile=selected && !delivery.imagesOnly && isTextPreviewFile(selected.name)
-  const preview=selected && (delivery.imagesOnly || isImage(selected.name) || textFile)
+  const textFile=selected && !selected.previewOnly && isTextPreviewFile(selected.name)
+  const preview=selected && (isImage(selected) || textFile)
   const tooLarge=preview && !textFile && selected && selected.bytes>256*1024
   const close=()=>{setSelected(undefined);setText(undefined);setNotice('');setImage('');setError('')}
   useNativeBack('popup',compact && Boolean(selected || notice),close)
@@ -55,11 +57,16 @@ export function TeamDeliverables({delivery,children}:{delivery:TeamDelivery;chil
   },[filePath,preview,tooLarge,transport,retry])
   return <FileLinkContext.Provider value={(name,label)=>choose(delivery.files.find(f=>f.name===name)??delivery.files.find(f=>f.name===label))}>
     {children}
-    {delivery.files.filter(file=>!file.expired && file.bytes<=256*1024 && (delivery.imagesOnly || isImage(file.name))).map(file=>
+    {delivery.files.filter(file=>!file.expired && file.bytes<=256*1024 && isImage(file)).map(file=>
       <InlineImage key={file.id} name={file.name} path={delivery.path+'/'+file.id+'/preview'}/>)}
-    {!delivery.imagesOnly && delivery.files.length>0 && <Space wrap>{delivery.files.map(file=><Button key={file.id} icon={<FileOutlined/>}
-      className="team-file-card" onClick={()=>choose(file)}>{file.name}{file.expired?'（已过期）':''}</Button>)}</Space>}
-    <Modal open={Boolean(selected||notice)} title={selected?.name??'文件未就绪'} onCancel={close} footer={!delivery.imagesOnly && selected && filePath
+    {delivery.files.some(file=>!file.previewOnly) && <div className="vacp-delivery-files">
+      {delivery.files.filter(file=>!file.previewOnly).map(file=><button key={file.id} type="button"
+        aria-label={'查看 '+file.name} onClick={()=>choose(file)}>
+        <FileCard name={file.name} type="file" byte={file.bytes || undefined}
+          description={file.expired?'已过期':file.bytes ? undefined : '查看文件'}/>
+      </button>)}
+    </div>}
+    <Modal open={Boolean(selected||notice)} title={selected?.name??'文件未就绪'} onCancel={close} footer={selected && !selected.previewOnly && filePath
       ? transport.download ? <Button onClick={()=>void transport.download!(filePath,selected.name).catch(()=>setError('下载失败，请检查连接和文件有效期。'))}>保存文件</Button>
         : <Button href={'/api/v1/'+filePath} download={selected.name}>下载文件</Button> : null}>
       {notice && <p>{notice}</p>}

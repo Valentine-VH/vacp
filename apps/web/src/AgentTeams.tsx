@@ -10,7 +10,7 @@ import { playPetCompletion, useNativeBack, type PetState } from '@vacp/mobile-ui
 import { ChatHeading, ChatPanel, RecentConversations, useConversationList, useChatAttachments, type ChatFileLimits, type ChatMessage, type ChatSenderRef } from './components/chat'
 import { ConversationActionDialog,type ConversationAction } from './components/chat/ConversationList'
 import { AgentDeviceViewSwitch,type AgentDeviceView } from './AgentPluginLogins'
-import { ChatReconnect } from './components/chat/ChatPanel'
+import { ChatReconnect, DesktopChatWorkbench } from './components/chat/ChatPanel'
 import { ThoughtChain } from '@ant-design/x'
 import { deviceLabel } from './components/device-label'
 import { useConversationSearch } from './components/chat/ConversationSearch'
@@ -614,6 +614,45 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
       ]}}><Button type="text" size="small" aria-label="会话操作" aria-haspopup="menu" disabled={busy}>⋯</Button></Dropdown>
     </>}/>
   const threadOpen=Boolean(current && mobileThreadOpen)
+  const filters=<Space wrap>
+    {!memberChatsOnly && <AgentDeviceViewSwitch value={view} onChange={setRoomView} mineLabel="我的" size="small" ariaLabel="Team 会话范围"/>}
+    <Button size="small" aria-pressed={archived} onClick={()=>{
+      setArchived(!archived);setSelected('');setMobileThreadOpen(false);setRooms([])
+    }}>{archived?'返回会话':'已归档'}</Button>
+  </Space>
+  const panel=<ChatPanel messages={messagesRoom.current===draftKey?transcript:[]} conversations={{
+      groupable:true,
+      items:search.matches.map(room=>({key:room.id,label:title(room),group:roomKind(room),disabled:busy,
+        icon:room.kind==='group'?<TeamOutlined title="群聊"/>:<UserOutlined title="私聊"/>})),
+      activeKey:selected||undefined,onActiveChange:id=>{if(!busy)openRoom(id)},
+    }} conversationActions={!archived && actions} conversationFilter={!compact && <>{listNotice}{search.filter}</>} conversationFooter={!search.searching && conversationFooter}
+      header={header} backLabel={memberChatsOnly?'返回私聊列表':'返回 Team 会话列表'} onMobileBack={current?closeRoom:undefined}
+      mobileThreadOpen={threadOpen} welcome={!current?welcome:undefined} sidePanel={!compact && members}
+      empty={current && loadedRoom===draftKey && !messageError && writable
+        ? <ChatStarters title={current.kind==='group'?'发起群聊的第一个话题':'开始这段私聊'} onChoose={!current.memberChat && !text && !busy ? value=>{
+          edit(value)
+          composer.current?.focus({cursor:'end'})
+        } : undefined}/>
+        : <Typography.Text type="secondary">{current && !messageError && loadedRoom!==draftKey?'正在读取消息…':'暂无消息'}</Typography.Text>}
+      petState={petState} assistantAvatarSize={compact ? 26 : undefined}
+      status={streamAttempt>0 ? <ChatReconnect attempt={streamAttempt} onRetry={()=>roomFeed.reconnect(draftKey)}/>
+        : messageError && <Alert type="warning" title={messageError} showIcon/>}
+        composer={current && writable ? { value:text, onChange:edit, onSubmit:value=>void send(value),
+        senderRef:composer, submitting:busy, disabled:busy, maxLength:2000, compact,
+        tools:current.kind==='group' && <TeamMentions key={current.id} room={current} leader={leader}
+          busy={busy} compact={compact} onMention={mention}/>,
+        attachments:attachments.props, context:(reply || targetAgent || fileLimits?.enabled===false) ? <>
+          {reply && <Space className="agent-teams-quote">
+            <Typography.Text>引用 {reply.sender} · {reply.body.slice(0,60)||'附件'}</Typography.Text>
+            <Button size="small" onClick={()=>{setReply(undefined);saveDraft(drafts,draftKey,{quote:undefined})}}>移除引用</Button>
+          </Space>}
+          {targetAgent && <Space wrap>
+            <Tag color="blue">@{targetAgent.name}</Tag>
+            <Button type="text" size="small" disabled={busy} onClick={()=>{setTarget(undefined);saveDraft(drafts,draftKey,{target:undefined})}}>取消点名</Button>
+          </Space>}
+          {fileLimits?.enabled===false && <Tag>附件中转已停用</Tag>}
+        </> : undefined} : undefined} />
+  const desktop=<><div className="desktop-chat-context">{filters}</div>{panel}</>
   return <>
     {roomAction && <ConversationActionDialog key={roomAction.room.id+'/'+roomAction.action.kind}
       item={{id:roomAction.room.id,title:title(roomAction.room)}} action={roomAction.action} onClose={()=>setRoomAction(undefined)}/>}
@@ -628,56 +667,15 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
         if(confirmDelete && pendingDelete) deleteLocal(pendingDelete.id)
         setPendingDelete(undefined)
       }}>对方和你在其他设备上的聊天记录会保留。</Modal>
-    <Card title={compact?<h1>{memberChatsOnly?'成员私聊':'团队会话'}</h1>:<h1 className="chat-page-title"><TeamOutlined />{memberChatsOnly?'成员私聊':'团队会话'}</h1>} className="chat-workbench agent-teams">
-      {(!compact || !threadOpen) && <Space wrap style={{marginBottom:12}}>
-        {!memberChatsOnly && <AgentDeviceViewSwitch value={view} onChange={setRoomView} mineLabel="我的" size="small" ariaLabel="Team 会话范围"/>}
-        <Button size="small" aria-pressed={archived} onClick={()=>{
-          setArchived(!archived);setSelected('');setMobileThreadOpen(false);setRooms([])
-        }}>{archived?'返回会话':'已归档'}</Button>
-      </Space>}
-      {compact && !threadOpen
-        ? <RecentConversations key={roomList} title={archived?'已归档会话':memberChatsOnly?'成员私聊':'群聊与私聊'} listKey={roomList} visible={visible} items={visibleRooms.map(room=>({id:room.id,title:title(room),
+    {compact ? <Card title={<h1>{memberChatsOnly?'成员私聊':'团队会话'}</h1>} className="chat-workbench agent-teams">
+      {!threadOpen && <div style={{marginBottom:12}}>{filters}</div>}
+      {!threadOpen ? <RecentConversations key={roomList} title={archived?'已归档会话':memberChatsOnly?'成员私聊':'群聊与私聊'} listKey={roomList} visible={visible} items={visibleRooms.map(room=>({id:room.id,title:title(room),
             updatedAt:room.updatedAt,detail:[roomKind(room),room.participants.length+' 位成员',
               room.participants.some(p=>p.kind==='agent' && !p.online)?'有 Agent 离线':null].filter(Boolean).join(' · '),
             icon:room.kind==='group'?<TeamOutlined/>:<UserOutlined/>}))}
             actions={!archived && actions} notice={listNotice} empty={welcome} disabled={busy} footer={conversationFooter} onSelect={openRoom}
-            rowActions={id=>{const room=visibleRooms.find(item=>item.id===id);return room?actionsFor(room):[]}}/>
-        : <>
-          {listNotice}
-          <ChatPanel messages={messagesRoom.current===draftKey?transcript:[]} conversations={{
-            groupable:true,
-            items:search.matches.map(room=>({key:room.id,label:title(room),group:roomKind(room),disabled:busy,
-              icon:room.kind==='group'?<TeamOutlined title="群聊"/>:<UserOutlined title="私聊"/>})),
-            activeKey:selected||undefined,onActiveChange:id=>{if(!busy)openRoom(id)},
-          }} conversationActions={!archived && actions} conversationFilter={!compact && search.filter} conversationFooter={!search.searching && conversationFooter}
-            header={header} backLabel={memberChatsOnly?'返回私聊列表':'返回 Team 会话列表'} onMobileBack={current?closeRoom:undefined}
-            mobileThreadOpen={threadOpen} welcome={!current?welcome:undefined} sidePanel={!compact && members}
-            empty={current && loadedRoom===draftKey && !messageError && writable
-              ? <ChatStarters title={current.kind==='group'?'发起群聊的第一个话题':'开始这段私聊'} onChoose={!current.memberChat && !text && !busy ? value=>{
-                edit(value)
-                composer.current?.focus({cursor:'end'})
-              } : undefined}/>
-              : <Typography.Text type="secondary">{current && !messageError && loadedRoom!==draftKey?'正在读取消息…':'暂无消息'}</Typography.Text>}
-            petState={petState} assistantAvatarSize={compact ? 26 : undefined}
-            status={streamAttempt>0 ? <ChatReconnect attempt={streamAttempt} onRetry={()=>roomFeed.reconnect(draftKey)}/>
-              : messageError && <Alert type="warning" title={messageError} showIcon/>}
-              composer={current && writable ? { value:text, onChange:edit, onSubmit:value=>void send(value),
-              senderRef:composer, submitting:busy, disabled:busy, maxLength:2000, compact,
-              tools:current.kind==='group' && <TeamMentions key={current.id} room={current} leader={leader}
-                busy={busy} compact={compact} onMention={mention}/>,
-              attachments:attachments.props, context:(reply || targetAgent || fileLimits?.enabled===false) ? <>
-                {reply && <Space className="agent-teams-quote">
-                  <Typography.Text>引用 {reply.sender} · {reply.body.slice(0,60)||'附件'}</Typography.Text>
-                  <Button size="small" onClick={()=>{setReply(undefined);saveDraft(drafts,draftKey,{quote:undefined})}}>移除引用</Button>
-                </Space>}
-                {targetAgent && <Space wrap>
-                  <Tag color="blue">@{targetAgent.name}</Tag>
-                  <Button type="text" size="small" disabled={busy} onClick={()=>{setTarget(undefined);saveDraft(drafts,draftKey,{target:undefined})}}>取消点名</Button>
-                </Space>}
-                {fileLimits?.enabled===false && <Tag>附件中转已停用</Tag>}
-              </> : undefined} : undefined} />
-        </>}
-    </Card>
+            rowActions={id=>{const room=visibleRooms.find(item=>item.id===id);return room?actionsFor(room):[]}}/> : <>{listNotice}{panel}</>}
+    </Card> : memberChatsOnly ? desktop : <DesktopChatWorkbench title="团队会话">{desktop}</DesktopChatWorkbench>}
     <Drawer title="群成员" open={mobileMembersOpen && Boolean(members)} onClose={()=>setMobileMembersOpen(false)}
       size="min(360px, 100%)" destroyOnHidden>
       {members}
