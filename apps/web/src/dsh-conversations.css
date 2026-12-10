@@ -264,7 +264,8 @@
 .vacp-session-dot {flex:none;width:8px;height:8px;border-radius:50%;box-shadow:0 0 0 2px var(--ant-color-bg-container,transparent);}
 .vacp-session-dot[data-status="running"] {background:var(--ant-color-primary,#1677ff);}
 .vacp-session-dot[data-status="question"] {background:var(--ant-color-warning,#faad14);}
-.vacp-session-dot[data-status="unread"] {background:var(--ant-color-success,#52c41a);}
+.vacp-session-dot[data-status="error"] {background:#e5484d;}
+.vacp-session-dot[data-status="completed"] {background:var(--ant-color-success,#52c41a);}
 .vacp-session-label {display:inline-flex;align-items:center;gap:6px;min-width:0;}
 
 /* 电灯泡菜单里的命令项：命令名 + 灰色描述小字。 */

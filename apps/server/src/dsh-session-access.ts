@@ -4,7 +4,7 @@ import type { WebSocket } from 'ws'
 // 这里不持有运行状态：所有函数只依赖入参（device/access/session）。
 
 export type Scope = { id: string; userId: string; name: string; email: string; serviceAlias?: string|null }
-export type SharedSession = { id: string; title: string; updatedAt: number; groups: string[]; running?: boolean; question?: boolean }
+export type SharedSession = { id: string; title: string; updatedAt: number; groups: string[]; outcome?: 'completed'|'error'; running?: boolean; question?: boolean }
 export type LocalGroup = { id: string; name: string; canCreate?: boolean; workspaceShared?: boolean; memberAccess?:'read'|'operate'; membersCanChangePermissions?: boolean }
 export type ChatSettings = {webAllowed:boolean;groups:{id:string;name:string;enabled:boolean}[]}
 export type Delivery = 'pending' | 'accepted' | 'rejected' | 'unknown'
@@ -21,7 +21,7 @@ export type ModelSelection = { provider:string; model:string; reasoningEffort?:s
 export type Choice = {id:string;name:string}
 export type PermissionSettings = { current:string; options:Choice[] }
 export type ModelCatalogue = { teamwork?:boolean; current:ModelSelection|null; fallback:ModelSelection|null;
-  groups:{id:string;name:string;models:(Choice & {reasoning?:{efforts:Choice[];defaultEffort?:string}})[]}[];
+  groups:{id:string;name:string;models:(Choice & {supportsImage?:boolean;reasoning?:{efforts:Choice[];defaultEffort?:string}})[]}[];
   permissions?:PermissionSettings }
 export const traceTypes=['turn/start','turn/end','step/start','step/end','request/header','tool/call',
   'tool/result','compaction/start','compaction/end','user/message','assistant/message','context/update',

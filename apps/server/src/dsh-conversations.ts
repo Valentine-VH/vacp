@@ -87,11 +87,11 @@ function readModelCatalogue(value:unknown):ModelCatalogue|undefined {
       const {id,name,models}=object(value)
       if (!modelField(id) || !modelField(name) || !Array.isArray(models)) return []
       return [{id,name,models:models.flatMap(value=>{
-        const {id,name,reasoning}=object(value)
+        const {id,name,reasoning,supportsImage}=object(value)
         if (!modelField(id) || !modelField(name)) return []
         const {efforts:raw,defaultEffort}=object(reasoning)
         const efforts=readChoices(raw)
-        return [{id,name,...(efforts.length?{reasoning:{efforts,
+        return [{id,name,...(typeof supportsImage==='boolean'?{supportsImage}:{}),...(efforts.length?{reasoning:{efforts,
           ...(efforts.some(effort=>effort.id===defaultEffort)?{defaultEffort:defaultEffort as string}:{})}}:{})}]
       })}]
     }) }
@@ -319,6 +319,7 @@ function receive(device: Device, msg: Record<string, unknown>) {
       if (sessionId(item?.id) && !item.id.toLowerCase().startsWith('session-vacp-team-') && typeof item.title === 'string') {
         sessions.set(item.id, { id: item.id, title: item.title.slice(0, 160),
           updatedAt: Number.isSafeInteger(item.updatedAt) ? item.updatedAt : 0,
+          ...(item.outcome==='completed' || item.outcome==='error' ? {outcome:item.outcome} : {}),
           ...(item.running===true ? {running:true} : {}),
           ...(item.question===true ? {question:true} : {}),
           groups:Array.isArray(item.groups) ? item.groups.slice(0,1000).filter(sessionId) : [] })
@@ -1206,6 +1207,17 @@ export class DshConversationsController {
     if (delivery === 'rejected') throw new ConflictException('DSH 未接受终止请求，当前回合可能刚刚结束。')
     if (delivery === 'unknown') throw new HttpException('DSH 未确认终止，请观察会话状态', HttpStatus.GATEWAY_TIMEOUT)
     return { status: delivery }
+  }
+
+  @Get(':device/:session/messages/:requestId')
+  async deliveryReceipt(@Req() req: WorkspaceRequest, @Param('workspace') workspace = defaultScope,
+    @Param('device') id:string,@Param('session') session:string,@Param('requestId') requestId:string) {
+    const {userId}=await getDevice(req,workspace,id,session)
+    if (!uuid.test(requestId)) throw new BadRequestException('消息编号无效')
+    const {rows}=await pool.query(
+      "SELECT CASE WHEN status='pending' AND created_at<now()-interval '15 seconds' THEN 'unknown' ELSE status END AS status FROM vacp_remote_prompts WHERE workspace_id IS NOT DISTINCT FROM $1::uuid AND user_id=$2 AND id=$3 AND device_route=$4 AND native_session=$5",
+      [workspace===defaultScope?null:workspace,userId,requestId,id,session])
+    return {status:rows[0]?.status??'unknown'}
   }
 
   @Post(':device/:session/messages')

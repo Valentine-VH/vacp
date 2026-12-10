@@ -106,18 +106,42 @@ const MessageContent = memo(function MessageContent({ message }: { message: Chat
 export function ChatTranscript({ messages, assistantName = '助手', assistantAvatarSize = 34, empty, loadEarlier, onFeedback, onRetry }: ChatTranscriptProps) {
   const list = useRef<ComponentRef<typeof Bubble.List>>(null)
   const [awayFromLatest, setAwayFromLatest] = useState(false)
+  const followLatest = useRef(true)
   const speech = useMessageSpeech(messages)
-  // 前插历史消息时保持阅读位置：记录上一次的首条消息与容器高度，
-  // 首条变化（向上插入了一页）时把 scrollTop 补上高度差。
-  const anchor = useRef<{ id: unknown; height: number } | undefined>(undefined)
+  const historyAnchor = useRef<{id:unknown; top:number; height:number} | null>(null)
+  const hasMessages = messages.length > 0
+  const scroller = () => list.current?.scrollBoxNativeElement ??
+    list.current?.nativeElement.querySelector<HTMLElement>('.vacp-transcript-scroll')
+
+  function loadHistory() {
+    const el = scroller()
+    if (!el || !loadEarlier || loadEarlier.loading || loadEarlier.available === false) return
+    historyAnchor.current = {id:messages[0]?.id, top:el.scrollTop, height:el.scrollHeight}
+    loadEarlier.onLoad()
+  }
   useLayoutEffect(() => {
-    const element = list.current?.nativeElement
-    if (!element) return
-    if (anchor.current && messages.length && anchor.current.id !== messages[0]?.id && anchor.current.height) {
-      element.scrollTop += element.scrollHeight - anchor.current.height
+    const el = scroller()
+    if (!el) return
+    const anchor = historyAnchor.current
+    if (anchor && messages.some(message=>message.id===anchor.id) && messages[0]?.id!==anchor.id) {
+      el.scrollTop = anchor.top + el.scrollHeight - anchor.height
+      followLatest.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 8
+      setAwayFromLatest(!followLatest.current)
+      historyAnchor.current = null
+    } else if (followLatest.current) {
+      el.scrollTop = el.scrollHeight
     }
-    anchor.current = { id: messages[0]?.id, height: element.scrollHeight }
   }, [messages])
+  useLayoutEffect(() => {
+    const el = scroller()
+    if (!el || !hasMessages) return
+    const observer = new ResizeObserver(() => {
+      if (followLatest.current) el.scrollTop = el.scrollHeight
+    })
+    observer.observe(el)
+    if (el.lastElementChild) observer.observe(el.lastElementChild)
+    return () => observer.disconnect()
+  }, [hasMessages])
   const items: BubbleItemType[] = messages.map(message => {
     const assistant = message.role === 'assistant'
     const author = message.author ?? (assistant ? assistantName : '你')
@@ -173,12 +197,17 @@ export function ChatTranscript({ messages, assistantName = '助手', assistantAv
         {loadEarlier.available === false
           ? <Typography.Text type="secondary">已加载全部消息</Typography.Text>
           : <Button size="small" type="text" loading={loadEarlier.loading}
-              aria-label="加载更早的消息" onClick={() => { if (!loadEarlier.loading) loadEarlier.onLoad() }}>加载更早的消息</Button>}
+              aria-label="加载更早的消息" onClick={loadHistory}>加载更早的消息</Button>}
       </div>}
-      <Bubble.List ref={list} items={items} autoScroll styles={bubbleListStyles} tabIndex={-1}
+      <Bubble.List ref={list} items={items} autoScroll={false} classNames={{scroll:'vacp-transcript-scroll'}} styles={bubbleListStyles} tabIndex={-1}
         onScroll={event => {
-          setAwayFromLatest(-event.currentTarget.scrollTop > 96)
-          if (loadEarlier && loadEarlier.available !== false && !loadEarlier.loading && event.currentTarget.scrollTop <= 24) loadEarlier.onLoad()
+          const el = event.currentTarget
+          const extent = el.scrollHeight - el.clientHeight
+          const fromBottom = extent - el.scrollTop
+          followLatest.current = fromBottom <= 8
+          setAwayFromLatest(!followLatest.current)
+          if (historyAnchor.current?.height === el.scrollHeight) historyAnchor.current.top = el.scrollTop
+          if (loadEarlier && loadEarlier.available !== false && !loadEarlier.loading && extent > 24 && el.scrollTop <= 24) loadHistory()
         }} />
       {awayFromLatest && <Button className="vacp-message-latest" size="small" shape="round" icon={<ArrowDownOutlined />}
         onClick={() => {

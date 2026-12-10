@@ -10,7 +10,6 @@ import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.*;
-import javax.net.ssl.SSLException;
 import org.json.*;
 
 @CapacitorPlugin(name="VacpWorkbench")
@@ -27,6 +26,14 @@ public final class VacpWorkbenchPlugin extends Plugin {
     private long lastVerifiedAt;
     private int attempt;
     private long generation;
+    private boolean verifyingLoss;
+    private static boolean certificateFailure(Throwable error) {
+        for (Throwable cause=error; cause!=null; cause=cause.getCause()) {
+            if (cause instanceof java.security.cert.CertificateException ||
+                cause instanceof javax.net.ssl.SSLPeerUnverifiedException) return true;
+        }
+        return false;
+    }
     private JSObject status() {
         JSObject value=new JSObject();
         value.put("contextId",active==null ? "" : active.contextId);
@@ -61,17 +68,23 @@ public final class VacpWorkbenchPlugin extends Plugin {
             synchronized(this) {
                 if(active!=session || generation!=epoch)return;
                 if (!(error instanceof MobileEndpoint.Failure && ((MobileEndpoint.Failure)error).status==401)) {
-                    if(error instanceof SSLException){publishState("certificate");return;}
+                    if(certificateFailure(error)){publishState("certificate");return;}
+                    if (state.equals("online") && !verifyingLoss) {
+                        verifyingLoss=true;
+                        schedule(2000);
+                        return;
+                    }
                     if(attempt>=3){publishState("stopped");return;}
                     attempt++;
                     publishState("reconnecting");
-                    schedule(1000L << (attempt-1));
+                    schedule(3000L << (attempt-1));
                     return;
                 }
             }
         }
         synchronized(this) {
             if(active!=session || generation!=epoch)return;
+            verifyingLoss=false;
             attempt=0;
             lastVerifiedAt=System.currentTimeMillis();
             publishState("online");
@@ -81,11 +94,10 @@ public final class VacpWorkbenchPlugin extends Plugin {
     private synchronized void connectionLost(MobileSession session,Exception error) {
         if(active!=session || !state.equals("online") || !(error instanceof IOException))return;
         if(error instanceof MobileEndpoint.Failure && ((MobileEndpoint.Failure)error).status<500)return;
-        cancelCheck();
-        if(error instanceof SSLException){publishState("certificate");return;}
-        attempt=1;
-        publishState("reconnecting");
-        schedule(1000);
+        if(certificateFailure(error)){cancelCheck();publishState("certificate");return;}
+        if (verifyingLoss) return;
+        verifyingLoss=true;
+        schedule(2000);
     }
     private synchronized void sleepIfDue() {
         if(active==null || backgroundAt<0 || android.os.SystemClock.elapsedRealtime()-backgroundAt<BACKGROUND_LIMIT || state.equals("sleeping"))return;
@@ -140,8 +152,8 @@ public final class VacpWorkbenchPlugin extends Plugin {
     }
     private void fail(PluginCall call,Exception error) {
         String code=error instanceof MobileEndpoint.Failure ? "HTTP_"+((MobileEndpoint.Failure)error).status :
-            error instanceof SSLException ? "CERTIFICATE_REJECTED" : "CONNECTION_FAILED";
-        call.reject(error instanceof SSLException ? "服务证书校验失败，请核对指纹和有效期" :
+            certificateFailure(error) ? "CERTIFICATE_REJECTED" : "CONNECTION_FAILED";
+        call.reject(certificateFailure(error) ? "服务证书校验失败，请核对指纹和有效期" :
             error instanceof IOException && error.getMessage()!=null ? error.getMessage() : "请求失败，请核对服务配置",code);
     }
     private void run(PluginCall call,Task work) {
@@ -159,7 +171,7 @@ public final class VacpWorkbenchPlugin extends Plugin {
             MobileEndpoint endpoint=new MobileEndpoint(call.getString("origin"),call.getString("fingerprint",""));
             clearActive();
             active=new MobileSession(endpoint,new MobileVault(getContext()));
-            attempt=0; lastVerifiedAt=0; state="online"; schedule(0); sleepIfDue();
+            verifyingLoss=false; attempt=0; lastVerifiedAt=0; state="online"; schedule(0); sleepIfDue();
             JSObject response=new JSObject();
             response.put("contextId",active.contextId);
             android.content.pm.PackageInfo info=getContext().getPackageManager().getPackageInfo(getContext().getPackageName(),0);

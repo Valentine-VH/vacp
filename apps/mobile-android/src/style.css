@@ -157,3 +157,5 @@ body { margin: 0; }
 .connection-symbol.disconnected { color: #b95645; font: bold 23px/1 system-ui; }
 @keyframes vacp-connecting { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .connection-symbol.pending { animation: none; } }
+
+.native-reconnect-notice { position: fixed; top: max(8px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 1100; pointer-events: none; background: #263348; color: white; border-radius: 16px; padding: 6px 14px; font-size: 13px; white-space: nowrap; }

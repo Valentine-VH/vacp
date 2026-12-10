@@ -195,7 +195,7 @@ async function sessionFiles(fileUploads,sessionId,files,signal,valid) {
   return content
 }
 
-export function connectDshChannel(controller, fileUploads, account, id, shares, isAvailable, instance, teamDirectory, canCreate, createSession, listGroups, prepareSessionModel, getPermissions, allowLocalResources, questions, teamControl, chatControl, renameSession, archiveSession, commandsService) {
+export function connectDshChannel(controller, fileUploads, account, id, shares, isAvailable, instance, teamDirectory, canCreate, createSession, listGroups, prepareSessionModel, getPermissions, allowLocalResources, questions, teamControl, chatControl, renameSession, archiveSession, commandsService, imageCapability) {
   const url = new URL('/api/v1/dsh-connector/ws', account.address)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   let socket
@@ -522,6 +522,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           result={teamwork,current:current??null,fallback:catalogue.default??null,
             groups:catalogue.groups.map(group=>({id:group.id,name:group.name,models:group.models.map(model=>({
               id:model.id,name:model.name,reasoning:model.reasoning,
+              supportsImage:imageCapability?.(group.id,model.id) ?? (Array.isArray(model.input)?model.input.includes('image'):undefined),
             }))})),
             ...(currentPermission?{permissions:{current:currentPermission,
               options:options.map(({value,name})=>({id:value,name}))}}:{})}
@@ -972,6 +973,18 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
   let webConfigAllowed = true
   let memberPermissionGroups = new Set()
   let shareUngrouped = false
+  let imageLimits=new Map()
+  const outcomes = new Map()
+  let outcomeWrites=Promise.resolve()
+  function persistOutcomes() {
+    if (!identity) return
+    const owner=identity
+    const entries=Array.from(outcomes,([id,item])=>[id,item.value,nativeEntries.get(id)?.updatedAt])
+      .filter(([,value,stamp])=>value && Number.isFinite(stamp)).sort((a,b)=>b[2]-a[2]).slice(0,2000)
+    outcomeWrites=outcomeWrites.then(()=>ctx.credentials.modifyRecord(key+'/outcomes',async()=>({
+      kind:'grant',payload:{owner,entries}
+    }))).catch(()=>ctx.logger?.warn?.('无法保存会话状态'))
+  }
   let nativeEntries = new Map()
   let exposed = new Map()
   let workspaceCatalogues = new Map()
@@ -1070,13 +1083,25 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
     refreshSoon()
   }, { global: true })
   // 执行中（蓝点）：宿主推送每个 Agent 的运行态翻转，更新目录条目后立即重推。
-  ctx.on('api-session/status', (session, running) => {
+  ctx.on('api-session/status', async (session, running) => {
     if (typeof session!=='string' || typeof running!=='boolean') return
+    if (running && outcomes.delete(session)) persistOutcomes()
     const entry = nativeEntries.get(session)
     if (entry && entry.running!==running) {
       nativeEntries.set(session,{...entry,running})
       refreshSoon()
     } else if (!entry && running) refreshSoon()
+    if (!entry || running) return
+    const pending={}
+    outcomes.set(session,pending)
+    try {
+      const page=await ctx.sessionController.page({address:{kind:'session',sessionId:session},maxMessages:2},AbortSignal.timeout(8000))
+      const last=page.records.findLast(record=>['turn/start','turn/end'].includes(record.event?.type))
+      if (outcomes.get(session)!==pending || last?.event.type!=='turn/end') return
+      pending.value=turnOutcome(last.event).result==='completed'?'completed':'error'
+      persistOutcomes()
+      syncConnections()
+    } catch { /* Older hosts may not provide history. */ }
   }, { global: true })
   // 命令目录变化：各链接自行去抖后重推活跃会话的 commands 帧。
   ctx.on('commands/change', () => { for (const link of connected.values()) link.commandsChanged?.() }, { global: true })
@@ -1170,7 +1195,8 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
         membersCanChangePermissions:workspaceShared && memberPermissionGroups.has(group.id)})
     }
     exposed = new Map([...workspaces].map(scope=>[scope,new Map()]))
-    for (const [id, entry] of nativeEntries) {
+    for (const [id, nativeEntry] of nativeEntries) {
+      const entry={...nativeEntry,outcome:outcomes.get(id)?.value}
       if (!isAvailable(id)) continue
       const groups = memberships.get(id)
       if (groups) {
@@ -1260,7 +1286,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
             await ctx.workspaceRegistry.archiveSession(session)
             return true
           } finally {archiving=false}
-        }) : undefined, commandsService))
+        }) : undefined, commandsService,(provider,model)=>imageLimits.get(provider)?.[model]?.supportsImage))
       }
     }
   }
@@ -1307,9 +1333,21 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
       roomSnapshot=undefined
       roomDirectories=new Map()
       if (fingerprint) await refreshNative().catch(()=>{})
+      outcomes.clear()
+      if (fingerprint) {
+        await outcomeWrites
+        const cache=await ctx.credentials.readRecord(key+'/outcomes').catch(()=>undefined)
+        if (cache?.payload?.owner===fingerprint) {
+          for (const [id,value,stamp] of cache.payload.entries??[]) {
+            const entry=nativeEntries.get(id)
+            if (entry && !entry.running && entry.updatedAt===stamp && ['completed','error'].includes(value)) outcomes.set(id,{value})
+          }
+        }
+      }
       identity = fingerprint
       if (fingerprint) await discardGroupedGrants()
     }
+    imageLimits=new Map(spaces.map(space=>['vacp-'+space.id,space.modelLimits]))
     account = current
     if (current) await reconcileRooms(spaces).catch(error=>ctx.logger?.warn?.('VACP Team 工作区同步失败：'+error.message))
     workspaces = new Set(current ? [defaultScope,...spaces.filter(space=>space.role!=='viewer').map(space=>space.id)] : [])

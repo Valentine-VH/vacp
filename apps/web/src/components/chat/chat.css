@@ -355,3 +355,39 @@
   .console-content .vacp-chat-side-panel { overflow-y: auto; padding-top: 8px; }
   .console-content .agent-teams-members-heading { flex-wrap: wrap; }
 }
+
+.vacp-chat-markdown { min-inline-size: 0; max-inline-size: 100%; }
+.vacp-chat-markdown .x-markdown :is(p, li) { line-height: 1.68; }
+.vacp-chat-markdown .x-markdown :is(h1, h2, h3, h4) {
+  line-height: 1.35;
+  margin-block: 1em .4em;
+  text-wrap: pretty;
+}
+.vacp-chat-markdown .x-markdown > :first-child { margin-block-start: 0; }
+.vacp-chat-markdown .vacp-chat-pre pre {
+  white-space: pre;
+  overflow-wrap: normal;
+  tab-size: 4;
+}
+.vacp-markdown-table {
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  margin-block: .65em;
+}
+.vacp-chat-markdown .x-markdown .vacp-markdown-table table {
+  display: table;
+  width: max-content;
+  min-width: min(100%, 22em);
+  max-width: none;
+  margin: 0;
+}
+.vacp-markdown-table :is(th, td) {
+  max-inline-size: min(48ch, 72vw);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.vacp-markdown-table:focus-visible {
+  outline: 2px solid var(--ant-color-primary, #1677ff);
+  outline-offset: -2px;
+}

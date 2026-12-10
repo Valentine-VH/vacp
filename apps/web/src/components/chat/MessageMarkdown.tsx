@@ -25,6 +25,9 @@ function MarkdownCode({ children, lang, block, streamStatus }: ComponentProps) {
 }
 
 const components = {
+  table: ({ children }: ComponentProps) => <div className="vacp-markdown-table" role="region" aria-label="消息表格" tabIndex={0}>
+    <table>{children}</table>
+  </div>,
   pre: ({ children }: ComponentProps) => <div className="vacp-chat-pre">{children}</div>,
   code: MarkdownCode,
   img: ({ src, alt, streamStatus }: ComponentProps) => {

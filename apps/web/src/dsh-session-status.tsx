@@ -1,17 +1,12 @@
-// DSH 会话列表状态点与未读跟踪。
-// 蓝点=执行中（宿主 Agent 运行态）、黄点=待回答（问题卡未决）、绿点=执行完未读。
-// 「未读」以本端 localStorage 记录的最近阅读时间与会话 updatedAt 比较；
-// 打开会话或会话内收到新帧时都会刷新阅读时间，因此仅关闭后才可能变为未读。
+export type DshSessionStatus = 'running' | 'question' | 'completed' | 'error'
 
-export type DshSessionStatus = 'running' | 'question' | 'unread'
-
-export type DshSessionStatusSource = { running?: boolean; question?: boolean; updatedAt?: number }
+export type DshSessionStatusSource = { outcome?: 'completed'|'error'; running?: boolean; question?: boolean; updatedAt?: number }
 
 const storeKey = 'vacp:dsh-read'
 const statusLabels: Record<DshSessionStatus, string> = {
   running: '执行中',
   question: '待回答',
-  unread: '有未读回复',
+  completed: '完成', error: '异常',
 }
 
 function readMap(): Record<string, number> {
@@ -43,13 +38,10 @@ export function markSessionRead(key: string, updatedAt?: number) {
   writeMap(Object.fromEntries(entries.slice(0, 500)))
 }
 
-export function dshSessionStatus(session: DshSessionStatusSource, readKey: string): DshSessionStatus | undefined {
-  if (session.running) return 'running'
+export function dshSessionStatus(session: DshSessionStatusSource): DshSessionStatus | undefined {
   if (session.question) return 'question'
-  const readAt = sessionReadAt(readKey)
-  // 从未在 VACP 打开过的会话不打点，避免历史会话全部标绿。
-  if (readAt === undefined) return undefined
-  return (session.updatedAt ?? 0) > readAt ? 'unread' : undefined
+  if (session.running) return 'running'
+  return session.outcome
 }
 
 export function dshSessionStatusLabel(status: DshSessionStatus | undefined) {

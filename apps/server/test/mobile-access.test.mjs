@@ -24,6 +24,8 @@ test('mobile Chat, Team and device requests use existing workspace handlers', ()
     ['PUT', 'workspaces/' + workspace + '/dsh-conversations/client/team-execution'],
     ['GET', 'dsh-conversations/client/session/stream'],
     ['GET', 'dsh-conversations/client/session/history'],
+    ['GET', 'dsh-conversations/client/session/messages/' + room],
+    ['GET', 'workspaces/' + workspace + '/dsh-conversations/client/session/messages/' + room],
     ['GET', 'dsh-conversations/client~instance/session/history?before=246'],
     ['GET', 'workspaces/' + workspace + '/dsh-conversations/client/session/history?before=246'],
     ['GET', 'dsh-conversations/client/session/images/42/0/preview'],

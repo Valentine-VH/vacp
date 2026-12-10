@@ -126,19 +126,24 @@ export function watch(transport: WorkbenchTransport, path: string, data: (text: 
     })
   }
   const resume = () => { failures=0; lost(0); connect() }
-  const restart = () => { failures=0;resume() }
+  let networkTimer: ReturnType<typeof setTimeout>
+  const restart = () => {
+    clearTimeout(networkTimer)
+    networkTimer=setTimeout(resume, 750)
+  }
   connect()
   if (!keepInBackground) document.addEventListener('visibilitychange', resume)
   window.addEventListener('vacp-reconnected',restart)
-  window.addEventListener('online', resume)
-  window.addEventListener('offline', resume)
+  window.addEventListener('online', restart)
+  window.addEventListener('offline', restart)
   return () => {
     stopped = true
+    clearTimeout(networkTimer)
     clearTimeout(timer)
     close()
     document.removeEventListener('visibilitychange',resume)
     window.removeEventListener('vacp-reconnected',restart)
-    window.removeEventListener('online',resume)
-    window.removeEventListener('offline',resume)
+    window.removeEventListener('online',restart)
+    window.removeEventListener('offline',restart)
   }
 }

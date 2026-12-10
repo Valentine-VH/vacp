@@ -27,7 +27,7 @@ import './dsh-conversations.css'
 
 type Session = { id: string; title: string; updatedAt?:number; scope:string; files:boolean; modelPicker:boolean; canChangePermissions?:boolean
   steer?:boolean; chatImages?:boolean; canRename?:boolean; canArchive?:boolean; writable?:boolean; queueDock?:boolean; group?:string
-  slashCommands?:boolean; queueEdit?:boolean; forkChat?:boolean; stop?:boolean; running?:boolean; question?:boolean }
+  slashCommands?:boolean; queueEdit?:boolean; forkChat?:boolean; stop?:boolean; outcome?:'completed'|'error'; running?:boolean; question?:boolean }
 type Device = {online?:boolean; id: string; name: string; hostName?: string; serviceAlias?:string; instanceId?: string }
 type Catalogue = { available:boolean; syncedAt?:number; unavailableReason?:'unauthorized'|'offline'; createScope?:string; sessions:Session[]; availableGroups?:string[] }
 const archiveDetail='将从 DSH 和 VACP 的会话列表移除。聊天记录保留，可在原 DSH 客户端恢复。'
@@ -39,7 +39,7 @@ type Message = RoundMessage & { files?: { name: string; bytes: number; image?:nu
 type ModelSelection = {provider:string;model:string;reasoningEffort?:string}
 type Choice = {id:string;name:string}
 type ModelCatalogue = {teamwork?:boolean;current:ModelSelection|null;fallback:ModelSelection|null;
-  groups:{id:string;name:string;models:(Choice & {reasoning?:{efforts:Choice[];defaultEffort?:string}})[]}[];
+  groups:{id:string;name:string;models:(Choice & {supportsImage?:boolean;reasoning?:{efforts:Choice[];defaultEffort?:string}})[]}[];
   permissions?:{current:string;options:Choice[]}}
 type Frame = { type: 'snapshot'; messages: Message[]; draft: string; running?: boolean; result?:string; thinking?:boolean }
   | { type: 'message'; message: Message } | { type: 'draft'; text?: string; reasoning?: string; reset?: boolean; thinking?:boolean }
@@ -343,7 +343,7 @@ function ScopedChat({ source,group,groups, groupName, deviceHeading, userId, dev
   const session = catalogue?.sessions.find(item => item.id === selectedSession)
   // 状态点：蓝=执行中、黄=待回答、绿=执行完未读；阅读键按用户+设备+会话隔离。
   const readKeyOf=(item:Session)=>userId+':'+deviceId+':'+item.id
-  const statusOf=(item:Session)=>dshSessionStatus(item,readKeyOf(item))
+  const statusOf=(item:Session)=>dshSessionStatus(item)
   const sessionAvailable=(item:Session)=>Boolean(catalogue?.available && device?.online!==false &&
     (!compact || catalogue.availableGroups?.includes(item.group??'')))
   const channel = session
@@ -881,7 +881,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
     type:'group',key:'provider:'+group.id,label:group.name,children:group.models.map(model=>{
       const selection={provider:group.id,model:model.id}
       const key=modelKey(selection)
-      return {key,label:model.name,extra:key===selected && <CheckOutlined aria-label="当前模型"/>,
+      return {key,label:model.name+(model.supportsImage===true?' · 支持图片':model.supportsImage===false?' · 纯文本':''),extra:key===selected && <CheckOutlined aria-label="当前模型"/>,
         onClick:()=>{if(key!==selected) void saveModel(selection)}}
     }),
   }))??[]
@@ -991,6 +991,17 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
       busy.current = false
       setPending(false)
     }
+  }
+
+  async function checkReceipt() {
+    const sent=attempt.current
+    if (!sent) return
+    try {
+      const receipt=await api<{status:string}>(channel+'/messages/'+sent.id)
+      if (sent!==attempt.current) return
+      setNotice(receipt.status==='accepted'?'DSH 已接收这条消息，无需重发。':receipt.status==='rejected'?'DSH 已拒绝这条消息。':'暂未取得最终回执，请稍后核对。')
+      if (receipt.status==='rejected') {attempt.current=undefined;saveDraft(drafts,channel,{attempt:undefined})}
+    } catch {if (sent===attempt.current) setNotice('暂时无法读取回执，请恢复连接后再查。')}
   }
 
   // 斜杠命令执行：matched 且成功 → 清草稿并提示；未命中 → 提示未知命令并保留草稿；失败 → 显示原因并保留草稿。
@@ -1212,7 +1223,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
         submit={answers=>api(channel+'/question','PUT',{id:question.id,answers})}/>
         : <Alert type="info" title="等待有操作权限的成员处理请求" showIcon/>)}
       {modelError && <Alert type="warning" title={modelError} showIcon />}
-      {notice && <Alert type="warning" title={notice} showIcon />}
+      {notice && <Alert type="warning" title={notice} action={attempt.current && !pending ? <Button size="small" onClick={()=>void checkReceipt()}>核对回执</Button>:undefined} showIcon />}
       {turnError && <Alert type="warning" title={turnError} showIcon />}
     </Flex>}
     composerNode={!writable || question || waitingMessage ? undefined : <>
@@ -1271,6 +1282,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
           : permissionName && <Tooltip title="当前会话权限。设备所有者可在 DSH 的「Chat / Team 授权」中授权成员切换。">
             <Tag aria-label="当前 DSH 权限">{permissionName}</Tag>
           </Tooltip>}
+        {attachments.hasImages && modelInfo?.supportsImage===false && <Tag color="warning">当前模型仅支持文本，请切换视觉模型</Tag>}
         {fileRelay?.enabled===false && (compact
           ? <Button size="small" type="text" disabled icon={<PaperClipOutlined/>} aria-label="附件中转已停用" title="附件中转已停用"/>
           : <Tag>附件中转已停用</Tag>)}

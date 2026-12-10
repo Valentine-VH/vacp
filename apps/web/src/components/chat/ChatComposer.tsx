@@ -1,5 +1,5 @@
 import { useNativeBack } from '@vacp/mobile-ui'
-import { useId, useImperativeHandle, useRef, useState, type ComponentPropsWithRef, type ComponentRef, type DragEvent, type ReactNode, type Ref } from 'react'
+import { useEffect, useId, useImperativeHandle, useRef, useState, type ComponentPropsWithRef, type ComponentRef, type DragEvent, type ReactNode, type Ref } from 'react'
 import { Badge, Button, Flex, Input } from 'antd'
 import { BulbOutlined, FileTextOutlined, OrderedListOutlined, PaperClipOutlined, PartitionOutlined } from '@ant-design/icons'
 import { Attachments, Prompts, Sender, Suggestion, type AttachmentsProps, type PromptsProps,
@@ -77,6 +77,7 @@ export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入�
   const cannotSend = Boolean(disabled || submitting)
   const canAttach = Boolean(attachments && !cannotSend && !attachments.disabled)
   const count = attachments?.items?.length ?? 0
+  useEffect(()=>{ setAttachmentOpen(count>0) },[count])
   const readyAttachments = attachments?.items?.some(file => file.status === 'done')
   const updateText = (text: string) => onChange(text.slice(0, maxLength))
   const showSuggestions = typeof suggestions.items === 'function' || suggestions.items.length > 0
@@ -134,7 +135,6 @@ export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入�
       }}>
     <Sender ref={inputRef} components={composerComponents} value={value} onChange={updateText} onKeyDown={onKeyDown} onSubmit={text => {
       if (!cannotSend && (text.trim() || readyAttachments)) {
-        setAttachmentOpen(false)
         onSubmit(text)
       }
     }} disabled={disabled || undefined} loading={submitting}

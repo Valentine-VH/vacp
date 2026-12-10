@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, GoneException, ForbiddenException, Get, Header, NotFoundException, Query, Param, Patch, Post, Put, Req, Res, StreamableFile, BadRequestException, ConflictException } from '@nestjs/common'
+import { Body, Controller, Delete, GoneException, ForbiddenException, Get, Header, NotFoundException, PayloadTooLargeException, Query, Param, Patch, Post, Put, Req, Res, StreamableFile, BadRequestException, ConflictException } from '@nestjs/common'
 import {agentOnline} from './agent-presence.js'
 import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
@@ -15,6 +15,8 @@ type Request = WorkspaceRequest
 type Room = { dshTeamwork:boolean; id:string; kind:'group'|'direct'; name:string|null; createdBy:string|null; replyMode:'mention'|'leader'; leaderId:string|null }
 type Participant = { id:string; name:string; kind:'human'|'agent'; online:boolean; runtime:'mock'|'dsh'|null; canInvoke?:boolean }
 const checkId = (id:string) => { if (!uuid.test(id)) throw new NotFoundException() }
+
+const previewMaxBytes = 256 * 1024
 
 function ids(body:unknown, key:string) {
   const value = body && typeof body === 'object' ? Reflect.get(body,key) : undefined
@@ -469,19 +471,23 @@ export class AgentTeamsController {
   @Get('rooms/:id/files/:fileId/preview')
   @Header('Cache-Control','no-store')
   async preview(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('id') id:string,@Param('fileId') fileId:string) {
-    const {content}=await this.roomFile(req,workspace,id,fileId)
+    const {content,bytes}=await this.roomFile(req,workspace,id,fileId,previewMaxBytes)
+    if (bytes>previewMaxBytes) throw new PayloadTooLargeException('文件超过 '+Math.floor(previewMaxBytes/1024)+' KiB 预览上限，请下载后打开。')
     const type=sniffImageType(content)
     if (!type) throw new BadRequestException('无法预览此文件，请下载后打开。')
     return {type,data:content.toString('base64')}
   }
 
-  private async roomFile(req:Request,workspace:string,id:string,fileId:string) {
+  private async roomFile(req:Request,workspace:string,id:string,fileId:string,headBytes?:number) {
     checkId(workspace)
     checkId(id)
     checkId(fileId)
     const user = await actor(req)
-    const {rows:[file]} = await pool.query<{name:string;content:Buffer}>(`
-      SELECT f.name,CASE WHEN f.cached_bytes IS NULL THEN f.content ELSE c.payload END AS content FROM vacp_team_files f
+    const {rows:[file]} = await pool.query<{name:string;bytes:number;content:Buffer}>(`
+      SELECT f.name,COALESCE(f.cached_bytes,octet_length(f.content)) AS bytes,
+        ${headBytes === undefined ? `CASE WHEN f.cached_bytes IS NULL THEN f.content ELSE c.payload END AS content` :
+          `substring(CASE WHEN f.cached_bytes IS NULL THEN f.content ELSE c.payload END from 1 for ${headBytes + 1}) AS content`}
+      FROM vacp_team_files f
       LEFT JOIN vacp_team_file_cache c ON c.file_id=f.id AND c.expires_at>now() JOIN vacp_chat_messages msg ON msg.id=f.message_id
       JOIN vacp_chat_rooms r ON r.id=msg.room_id
       JOIN vacp_chat_people p ON p.room_id=r.id AND p.user_id=$4
