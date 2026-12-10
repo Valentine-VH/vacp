@@ -251,7 +251,7 @@ public final class VacpWorkbenchPlugin extends Plugin {
         try {
             MobileSession current=session(call);
             String path=MobileSession.path(call.getString("path"));
-            if (!id.matches("[a-zA-Z0-9-]{1,80}") || !(path.endsWith("/stream") || path.endsWith("/updates"))) throw new IOException("订阅无效");
+            if (!id.matches("[a-zA-Z0-9-]{1,80}") || !(path.endsWith("/stream") || path.matches(".*/stream[?]known=[a-f0-9]{24}(-[a-f0-9]{24}){0,31}") || path.endsWith("/updates"))) throw new IOException("订阅无效");
             Watch watch=new Watch();
             if (watches.putIfAbsent(id,watch)!=null) throw new IOException("重复订阅");
             call.resolve();

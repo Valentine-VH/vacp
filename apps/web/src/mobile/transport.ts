@@ -1,5 +1,6 @@
 import { backendFetch } from '../backendConnection'
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react'
+import { persistChatDraft, type ChatReceipt } from './chat-drafts'
 
 export function chatRequestId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16))
@@ -48,15 +49,18 @@ export const webTransport: WorkbenchTransport = {
   },
 }
 
-export type Draft = { text?: string; files?: import('antd').UploadFile[]; attempt?: { key: string; id: string; mode?:'steer'|'queue' }; target?: string;
+export type Draft = { version?:number; receipts?:ChatReceipt[]; text?: string; files?: import('antd').UploadFile[]; attempt?: { key: string; id: string; mode?:'steer'|'queue' }; target?: string;
   quote?: {id:string;sender:string;body:string} }
 export type Drafts = Map<string,Draft>
 export function saveDraft(drafts: Drafts | undefined, key: string, change: Partial<Draft>) {
   if (!drafts || !key) return
-  const updated = { ...drafts.get(key), ...change }
+  const previous=drafts.get(key)
+  const updated = { ...previous, ...change }
+  if (('text' in change && previous?.text!==change.text) || ('files' in change && previous?.files!==change.files)) updated.version=(previous?.version??0)+1
   drafts.delete(key)
-  if (updated.text || updated.files?.length || updated.attempt || updated.target || updated.quote) drafts.set(key,updated)
-  if (drafts.size>16) drafts.delete(drafts.keys().next().value!)
+  if (updated.text || updated.files?.length || updated.attempt || updated.receipts?.length || updated.target || updated.quote) drafts.set(key,updated)
+  if (drafts.size>16) {const oldest=drafts.keys().next().value!;drafts.delete(oldest);persistChatDraft(drafts,oldest)}
+  persistChatDraft(drafts,key)
 }
 
 export type ServerLink = {name:string;origin:string;security:string;state:string;verifiedAt?:number}
@@ -102,7 +106,7 @@ export function useThreadBack(open:boolean, key:string, back:()=>void, layer:'de
 }
 
 // Each subscription starts with an authoritative snapshot. Resuming a stream never sends a prompt.
-export function watch(transport: WorkbenchTransport, path: string, data: (text: string) => void, lost: (attempt:number)=>void = () => {}, keepInBackground = false) {
+export function watch(transport: WorkbenchTransport, path: string, data: (text: string) => void, lost: (attempt:number)=>void = () => {}, keepInBackground = false, requestPath?:()=>string) {
   let stopped = false
   let epoch = 0
   let failures = 0
@@ -113,7 +117,7 @@ export function watch(transport: WorkbenchTransport, path: string, data: (text: 
     const current = ++epoch
     close()
     if (stopped || (!keepInBackground && document.visibilityState === 'hidden') || navigator.onLine===false) return
-    close = transport.subscribe(path, text => {
+    close = transport.subscribe(requestPath?.()??path, text => {
       if (stopped || current!==epoch) return
       failures=0
       data(text)

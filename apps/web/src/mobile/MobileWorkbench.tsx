@@ -1,4 +1,4 @@
-import { Activity, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Activity, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Flex, Form, Input, Segmented, Typography, theme } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import { XProvider } from '@ant-design/x'
@@ -12,7 +12,8 @@ import { AgentDevices } from './MobileDevices'
 import { TeamHostSettings } from '../TeamHostSettings'
 import { TeamCompletionNotifications, type TeamCompletion } from './TeamCompletionNotifications'
 import { teamFeed } from './team-refresh'
-import { ServerLinkContext, type ServerLink, WorkbenchContext, watch, type Api, type Draft, type User, type WorkbenchTransport } from './transport'
+import { openChatDrafts, forgetChatDrafts } from './chat-drafts'
+import { ServerLinkContext, type ServerLink, WorkbenchContext, watch, type Api, type User, type WorkbenchTransport } from './transport'
 import { createChatCompletionStream } from './chat-completion-stream'
 import '@vacp/mobile-ui/style.css'
 import './workbench.css'
@@ -133,8 +134,8 @@ export function MobileWorkbench({ transport, service, manage, updateSettings, se
   }
   async function logout() {
     setError('')
-    try { await transport.logout();setUser(undefined) }
-    catch(e){if(manage)setUser(undefined);setError(reason(e))}
+    try { await transport.logout();if(user) forgetChatDrafts(serverLink?.origin??window.location.origin,user.id);setUser(undefined) }
+    catch(e){if(manage){if(user)forgetChatDrafts(serverLink?.origin??window.location.origin,user.id);setUser(undefined)}setError(reason(e))}
   }
   useNativeBack('detail',!user && loginMode==='code',()=>setLoginMode('password'))
   const night=mode==='night'
@@ -188,9 +189,10 @@ function Dashboard({user,transport,api,service,manage,logout,updateSettings,noti
   const [initialDevice,setInitialDevice]=useState<{id:string;visit:number;view:'mine'|'space';workspaceId:string}>()
   const space=spaces.find(item=>item.id===spaceId)
   const canCreateSpace=user.platformRole==='super_admin' || user.platformRole==='admin'
-  const baseContext=useMemo(()=>({transport,compact:true,drafts:new Map<string,Draft>(),navigation:new Map<string,string>()}),[transport,spaceId])
+  const serviceOrigin=useContext(ServerLinkContext)?.origin??window.location.origin
+  const baseContext=useMemo(()=>({transport,compact:true,drafts:openChatDrafts(serviceOrigin,user.id),navigation:new Map<string,string>()}),[transport,spaceId,serviceOrigin,user.id])
   const chatStream=useMemo(()=>notifyChatCompletion && createChatCompletionStream(
-    (path,receive,lost)=>watch(transport,path,receive,lost,true),notifyChatCompletion
+    (path,receive,lost,requestPath)=>watch(transport,path,receive,lost,true,requestPath),notifyChatCompletion
   ),[transport,spaceId,notifyChatCompletion])
   useEffect(()=>()=>chatStream?.close(),[chatStream])
   const backgroundTeam=Boolean(notifyTeamCompletion)

@@ -111,7 +111,7 @@ function readUsage(value:unknown):TokenUsage|undefined {
 
 function readMessage(value: unknown): Message | undefined {
   const {seq, role, text, files: rawFiles, wireId, turn, tools, thinking, outputLimited,
-    reasoning, toolCalls: rawToolCalls, usage: rawUsage} = object(value)
+    reasoning, toolCalls: rawToolCalls, usage: rawUsage, cacheTag} = object(value)
   if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0 ||
     (role !== 'user' && role !== 'assistant') || typeof text !== 'string' || text.length > 48000) return
   const files = Array.isArray(rawFiles) ? rawFiles.slice(0, 12).flatMap(item => {
@@ -133,7 +133,7 @@ function readMessage(value: unknown): Message | undefined {
     ...(role==='user' && typeof wireId==='string' && uuid.test(wireId) ? {wireId} : {}),
     ...(role==='assistant' && typeof reasoning==='string' && reasoning.length<=16000 ? {reasoning} : {}),
     ...(toolCalls.length ? {toolCalls} : {}),
-    ...(usage ? {usage} : {})}
+    ...(usage ? {usage} : {}), ...(typeof cacheTag==='string' && /^[a-f0-9]{24}$/.test(cacheTag) ? {cacheTag} : {})}
 }
 
 
@@ -142,7 +142,12 @@ function readFrame(value: unknown): Frame | undefined {
   if (frame.type==='owner-action' || frame.type==='desktop-action') return {type:frame.type}
   if (frame.type === 'snapshot' && Array.isArray(frame.messages) && frame.messages.length <= 32 &&
     typeof frame.draft === 'string' && frame.draft.length <= 48000) {
+    const retained=Array.isArray(frame.retained)?frame.retained.slice(0,32-frame.messages.length).flatMap(value=>{
+      const {seq,cacheTag}=object(value)
+      return typeof seq==='number' && Number.isSafeInteger(seq) && seq>=0 && typeof cacheTag==='string' && /^[a-f0-9]{24}$/.test(cacheTag)?[{seq,cacheTag}]:[]
+    }):[]
     return { type: 'snapshot', messages: frame.messages.map(readMessage).filter(message => message !== undefined),
+      ...(retained.length?{retained}:{}),
       draft: frame.draft, ...(frame.running === true ? { running: true } : {}),
       ...(frame.thinking===true ? {thinking:true} : {}),
       ...(typeof frame.result==='string' && frame.result.length<=40 ? {result:frame.result} : {}) }
@@ -973,27 +978,31 @@ export class DshConversationsController {
   @Header('Cache-Control','no-store')
   async history(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
     @Param('device') id:string,@Param('session') session:string,
-    @Query('before') before?:string,@Query('limit') limit?:string,@Query('rounds') rounds?:string) {
+    @Query('before') before?:string,@Query('limit') limit?:string,@Query('rounds') rounds?:string,@Query('after') after?:string) {
     // 历史分页：DSH 快照只带最近几轮消息，向上翻页时按 seq 向宿主按需取更早的一页。
     // 插件 v3 起按「轮」取数（默认每页 3 轮）；旧插件仍按消息条数（默认 24 条）。
-    const {device}=await getDevice(req,workspace,id,session)
+    const {device,userId}=await getDevice(req,workspace,id,session)
+    const cacheScope=digest(JSON.stringify([userId,workspace,id,session]))
     if (!device.history) throw new ConflictException('请更新 DSH 插件后加载更早的消息')
     const cut=before===undefined ? undefined : Number(before)
     if (cut!==undefined && (!Number.isSafeInteger(cut) || cut<0)) throw new BadRequestException('历史消息位置无效')
+    const lower=after===undefined?undefined:Number(after)
+    if(lower!==undefined && (!Number.isSafeInteger(lower) || lower<0 || cut===undefined || lower>=cut))
+      throw new BadRequestException('历史区间无效')
     if (device.historyRounds) {
       const count=rounds===undefined ? 3 : Number(rounds)
       if (!Number.isSafeInteger(count) || count<1 || count>12) throw new BadRequestException('每页对话轮数无效')
       const size=limit===undefined ? 48 : Number(limit)
       if (!Number.isSafeInteger(size) || size<1 || size>48) throw new BadRequestException('每页消息数量无效')
-      return this.historyPage(device,session,cut,{rounds:count,limit:size})
+      return this.historyPage(device,session,cut,{rounds:count,limit:size},cacheScope,lower)
     }
     const size=limit===undefined ? 24 : Number(limit)
     if (!Number.isSafeInteger(size) || size<1 || size>48) throw new BadRequestException('每页消息数量无效')
-    return this.historyPage(device,session,cut,{limit:size})
+    return this.historyPage(device,session,cut,{limit:size},cacheScope,lower)
   }
 
   private async historyPage(device:Awaited<ReturnType<typeof getDevice>>['device'],session:string,
-    cut:number|undefined,{limit,rounds}:{limit:number;rounds?:number}) {
+    cut:number|undefined,{limit,rounds}:{limit:number;rounds?:number},cacheScope:string,after?:number) {
     if (device.historyQueries.size>=4) throw new HttpException('客户端正忙，请稍后重试',HttpStatus.TOO_MANY_REQUESTS)
     const requestId=randomUUID()
     const result=await new Promise<unknown>(resolve=>{
@@ -1004,7 +1013,8 @@ export class DshConversationsController {
         resolve(value)
       }
       device.historyQueries.set(requestId,{session,finish})
-      if (!tell(device,{type:'history-request',id:requestId,session,...(cut!==undefined?{before:cut}:{}),limit,...(rounds!==undefined?{rounds}:{})})) finish()
+      if (!tell(device,{type:'history-request',id:requestId,session,cacheScope,...(cut!==undefined?{before:cut}:{}),
+        ...(after!==undefined?{after}:{}),limit,...(rounds!==undefined?{rounds}:{})})) finish()
     })
     const page=object(result)
     if (result===undefined || !Array.isArray(page.messages))
@@ -1015,13 +1025,18 @@ export class DshConversationsController {
       : messages[0]?.seq
     if (next===undefined && hasMore)
       throw new HttpException('DSH 未返回历史位置，请稍后重试',HttpStatus.GATEWAY_TIMEOUT)
-    return {messages,hasMore,...(next!==undefined?{before:next}:{})}
+    const visible=messages.filter(m=>after===undefined || m.seq>after)
+    return {messages:visible.map(m=>m.cacheTag?m:{...m,cacheTag:digest(JSON.stringify([cacheScope,m])).slice(0,24)}),
+      hasMore,...(next!==undefined?{before:next}:{})}
   }
 
   @Get(':device/:session/stream')
   async stream(@Req() req: WorkspaceRequest, @Res() reply: { hijack(): void; raw: ServerResponse }, @Param('workspace') workspace = defaultScope,
-    @Param('device') id: string, @Param('session') session: string) {
+    @Param('device') id: string, @Param('session') session: string, @Query('known') known?:string) {
+    const cached=new Set(typeof known==='string' && /^[a-f0-9]{24}(?:-[a-f0-9]{24}){0,31}$/.test(known)?known.split('-'):[])
     const {device,userId} = await getDevice(req, workspace, id, session)
+    const cacheScope=digest(JSON.stringify([userId,workspace,id,session]))
+    const tag=(message:Message)=>message.cacheTag??digest(JSON.stringify([cacheScope,message])).slice(0,24)
     if (device.watches.size >= 10) throw new ConflictException('此设备已打开太多对话窗口')
     const watch = randomUUID()
     reply.hijack()
@@ -1056,7 +1071,17 @@ export class DshConversationsController {
     device.watches.set(watch, { session, userId, writable:canOperateSession(device,userId,device.sessions.get(session)), end, emit(frame) {
       if (response.writableEnded) return
       if (response.writableLength>512*1024) return end()
-      response.write('data: ' + JSON.stringify(frame) + '\n\n')
+      let outgoing:unknown=frame
+      if (frame.type==='snapshot') {
+        const retained=(frame.retained??[]).filter(row=>cached.has(row.cacheTag)).map(row=>row.seq)
+        const changed=frame.messages.flatMap(message=>{
+          const cacheTag=tag(message)
+          if (cached.has(cacheTag)) {retained.push(message.seq);return []}
+          return [{...message,cacheTag}]
+        })
+        outgoing={...frame,messages:changed,retained:retained.length?retained:undefined}
+      } else if(frame.type==='message') outgoing={...frame,message:{...frame.message,cacheTag:tag(frame.message)}}
+      response.write('data: ' + JSON.stringify(outgoing) + '\n\n')
       const messages=frame.type==='snapshot' ? frame.messages : frame.type==='message' ? [frame.message] : []
       const ids=messages.flatMap(message=>message.wireId ? [message.wireId] : [])
       if (ids.length) {
@@ -1080,7 +1105,7 @@ export class DshConversationsController {
         desktopHint=hint
       }
     } })
-    if (!tell(device, { type: 'watch', id: watch, session, owner:userId===device.userId })) end()
+    if (!tell(device, { type: 'watch', id: watch, session, owner:userId===device.userId,cacheScope,...(cached.size?{known:[...cached]}:{}) })) end()
     else response.flushHeaders()
   }
 

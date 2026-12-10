@@ -16,7 +16,7 @@ export type TokenUsage = {inputTokens?:number;outputTokens?:number;reasoningToke
 export type ToolCallCard = {name:string;detail?:string}
 export type Message = { seq: number; role: 'user' | 'assistant'; text: string; files?: (FileCard & {image?:number})[]; wireId?:string
   turn?:number; tools?:boolean; thinking?:boolean; outputLimited?:boolean
-  reasoning?:string; toolCalls?:ToolCallCard[]; usage?:TokenUsage }
+  reasoning?:string; toolCalls?:ToolCallCard[]; usage?:TokenUsage; cacheTag?:string }
 export type ModelSelection = { provider:string; model:string; reasoningEffort?:string }
 export type Choice = {id:string;name:string}
 export type PermissionSettings = { current:string; options:Choice[] }
@@ -33,7 +33,7 @@ export type QueuedItem = { id: string; text: string; placement: 'queued' | 'stee
 export type CommandItem = {name:string;description:string;hint?:string}
 export const statFields=['turns','steps','totalTokens','tokensPerSecond','cachePercent','contextPercent'] as const
 export type SessionStats = Partial<Record<typeof statFields[number],number>>
-export type Frame = { type: 'snapshot'; messages: Message[]; draft: string; running?: boolean; result?:string; thinking?:boolean }
+export type Frame = { type: 'snapshot'; messages: Message[]; retained?: {seq:number;cacheTag:string}[]; draft: string; running?: boolean; result?:string; thinking?:boolean }
   | { type: 'message'; message: Message }
   | { type: 'draft'; text: string } | { type: 'draft'; reset: true } | { type:'draft'; thinking:true }
   | { type:'draft'; reasoning: string }

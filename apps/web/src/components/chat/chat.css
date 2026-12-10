@@ -391,3 +391,9 @@
   outline: 2px solid var(--ant-color-primary, #1677ff);
   outline-offset: -2px;
 }
+
+.vacp-file-text-preview { max-block-size: 55dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+
+.vacp-delivery-row { display: flex; gap: 8px; align-items: center; min-width: 0; font-size: .85em; }
+.vacp-delivery-row > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.vacp-delivery-row > strong { flex: none; }

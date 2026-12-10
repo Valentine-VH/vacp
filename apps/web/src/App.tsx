@@ -16,6 +16,7 @@ import { AgentTeams } from './AgentTeams'
 import { WorkspaceProjects } from './WorkspaceProjects'
 import { SystemAdmin, platformRoleLabel, systemSections, type PlatformRole } from './SystemAdmin'
 import { CertificateLoginNotice, SystemCertificates } from './SystemCertificates'
+import { openChatDrafts, forgetChatDrafts } from './mobile/chat-drafts'
 import { WorkbenchContext, webApi, webTransport, type Draft } from './mobile/transport'
 import { version } from '../../../package.json'
 
@@ -74,7 +75,7 @@ const api=webApi
 export default function App() {
   const mobile = useMobileViewport()
   const [user, setUser] = useState<User>()
-  const workbench=useMemo(()=>({transport:webTransport,compact:false,drafts:new Map<string,Draft>()}),[user?.id])
+  const workbench=useMemo(()=>({transport:webTransport,compact:false,drafts:user?openChatDrafts(window.location.origin,user.id):new Map<string,Draft>()}),[user?.id])
   const [spaces, setSpaces] = useState<Workspace[]>([])
   const [selected, setSelected] = useState('')
   const [members, setMembers] = useState<Member[]>([])
@@ -116,6 +117,7 @@ export default function App() {
   function logout() {
     return run(async () => {
       await api('auth/logout', 'POST')
+      if(user) forgetChatDrafts(window.location.origin,user.id)
       setMoreOpen(false)
       setUser(undefined)
       setSpaces([])

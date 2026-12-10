@@ -107,6 +107,7 @@ export function ChatTranscript({ messages, assistantName = '助手', assistantAv
   const list = useRef<ComponentRef<typeof Bubble.List>>(null)
   const [awayFromLatest, setAwayFromLatest] = useState(false)
   const followLatest = useRef(true)
+  const nearTop = useRef(false)
   const speech = useMessageSpeech(messages)
   const historyAnchor = useRef<{id:unknown; top:number; height:number} | null>(null)
   const hasMessages = messages.length > 0
@@ -207,7 +208,9 @@ export function ChatTranscript({ messages, assistantName = '助手', assistantAv
           followLatest.current = fromBottom <= 8
           setAwayFromLatest(!followLatest.current)
           if (historyAnchor.current?.height === el.scrollHeight) historyAnchor.current.top = el.scrollTop
-          if (loadEarlier && loadEarlier.available !== false && !loadEarlier.loading && extent > 24 && el.scrollTop <= 24) loadHistory()
+          const atTop=extent>24 && el.scrollTop<=24
+          if (atTop && !nearTop.current) loadHistory()
+          nearTop.current=atTop
         }} />
       {awayFromLatest && <Button className="vacp-message-latest" size="small" shape="round" icon={<ArrowDownOutlined />}
         onClick={() => {

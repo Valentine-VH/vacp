@@ -5,6 +5,7 @@ import { useNativeBack } from '@vacp/mobile-ui'
 import type { ComponentProps } from '@ant-design/x-markdown'
 import { useWorkbench } from '../../mobile/transport'
 import { InlineImage } from './InlineImage'
+import { isTextPreviewFile } from './LocalTextPreview'
 
 export type TeamFile = {id:string;name:string;bytes:number;expired?:boolean;taskId?:string|null}
 export type TeamDelivery = {files:TeamFile[];path:string;imagesOnly?:boolean}
@@ -26,11 +27,14 @@ export function TeamDeliverables({delivery,children}:{delivery:TeamDelivery;chil
   const [selected,setSelected]=useState<TeamFile>()
   const [notice,setNotice]=useState('')
   const [image,setImage]=useState('')
+  const [text,setText]=useState<{text:string;truncated:boolean}>()
+  const [retry,setRetry]=useState(0)
   const [error,setError]=useState('')
   const filePath=selected && delivery.path+'/'+selected.id
-  const preview=selected && (delivery.imagesOnly || isImage(selected.name))
-  const tooLarge=preview && selected && selected.bytes>256*1024
-  const close=()=>{setSelected(undefined);setNotice('');setImage('');setError('')}
+  const textFile=selected && !delivery.imagesOnly && isTextPreviewFile(selected.name)
+  const preview=selected && (delivery.imagesOnly || isImage(selected.name) || textFile)
+  const tooLarge=preview && !textFile && selected && selected.bytes>256*1024
+  const close=()=>{setSelected(undefined);setText(undefined);setNotice('');setImage('');setError('')}
   useNativeBack('popup',compact && Boolean(selected || notice),close)
   function choose(file:TeamFile|undefined) {
     close()
@@ -41,13 +45,14 @@ export function TeamDeliverables({delivery,children}:{delivery:TeamDelivery;chil
   useEffect(()=>{
     if (!filePath || !preview || tooLarge) return
     let active=true
-    transport.api<{type:string;data:string}>(filePath+'/preview').then(result=>{
+    transport.api<{type:string;data:string;text?:string;truncated?:boolean}>(filePath+'/preview').then(result=>{
       if (!active) return
+      if (result.type==='text/plain' && typeof result.text==='string') {setText({text:result.text,truncated:result.truncated===true});return}
       if (!/^image\/(png|jpeg|gif|webp)$/.test(result.type)) throw new Error('无法预览此文件')
       setImage('data:'+result.type+';base64,'+result.data)
-    }).catch(()=>{if(active)setError('无法读取图片，文件可能已过期。可尝试下载或请 Agent 重新发布。')})
+    }).catch(cause=>{if(active)setError(cause instanceof Error?cause.message:'预览失败，可重试或下载文件。')})
     return ()=>{active=false}
-  },[filePath,preview,tooLarge,transport])
+  },[filePath,preview,tooLarge,transport,retry])
   return <FileLinkContext.Provider value={(name,label)=>choose(delivery.files.find(f=>f.name===name)??delivery.files.find(f=>f.name===label))}>
     {children}
     {delivery.files.filter(file=>!file.expired && file.bytes<=256*1024 && (delivery.imagesOnly || isImage(file.name))).map(file=>
@@ -58,10 +63,10 @@ export function TeamDeliverables({delivery,children}:{delivery:TeamDelivery;chil
       ? transport.download ? <Button onClick={()=>void transport.download!(filePath,selected.name).catch(()=>setError('下载失败，请检查连接和文件有效期。'))}>保存文件</Button>
         : <Button href={'/api/v1/'+filePath} download={selected.name}>下载文件</Button> : null}>
       {notice && <p>{notice}</p>}
-      {error && <Alert type="warning" title={error}/>}
+      {error && <Alert type="warning" title={error} action={preview && !tooLarge && <Button size="small" onClick={()=>{setError('');setImage('');setRetry(n=>n+1)}}>重试预览</Button>}/>}
       {tooLarge && <p>文件超过 256 KiB 预览上限，请下载后用设备上的应用打开。</p>}
-      {preview && !tooLarge && !error && (image?<img className="team-file-preview" src={image} alt={selected.name}
-        onError={()=>setError('无法显示此图片，请下载查看。')}/>:<Spin aria-label="正在读取图片"/>)}
+      {preview && !tooLarge && !error && (text?<><pre className="vacp-file-text-preview">{text.text}</pre>{text.truncated && <p>预览仅显示前 64 KiB，下载可查看全文。</p>}</>:image?<img className="team-file-preview" src={image} alt={selected.name}
+        onError={()=>setError('无法显示此图片，请下载查看。')}/>:<Spin aria-label="正在读取预览"/>)}
       {selected && !preview && <p>保存后可用设备上的应用打开。</p>}
     </Modal>
   </FileLinkContext.Provider>

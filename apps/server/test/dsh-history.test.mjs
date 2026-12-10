@@ -81,6 +81,11 @@ test('history pagination relays one backwards page per request', {
     assert.deepEqual(older.messages.map(item=>[item.seq,item.text]),[[2,'消息 2'],[3,'消息 3']])
     assert.equal(older.hasMore,true)
     assert.equal(older.before,2)
+    const gap=await chat.history(req,space,device,'one','4',undefined,undefined,'2')
+    assert.deepEqual(gap.messages.map(item=>item.seq),[3])
+    assert.match(gap.messages[0].cacheTag,/^[a-f0-9]{24}$/)
+    assert.equal(gap.messages[0].cacheTag,older.messages[1].cacheTag)
+    assert.equal(gap.before,2)
     const oldest=await chat.history(req,space,device,'one',String(older.before))
     assert.deepEqual(oldest.messages.map(item=>[item.seq,item.text]),[[1,'消息 1']])
     assert.equal(oldest.hasMore,false)
@@ -88,5 +93,6 @@ test('history pagination relays one backwards page per request', {
     await assert.rejects(chat.history(req,space,legacyDevice,'one'),{status:409})
     // A malformed cursor is rejected before reaching the device.
     await assert.rejects(chat.history(req,space,device,'one','not-a-seq'),{status:400})
+    await assert.rejects(chat.history(req,space,device,'one','4',undefined,undefined,'4'),{status:400})
   } finally {link.close();legacy.close();stop();server.closeAllConnections();server.close()}
 })

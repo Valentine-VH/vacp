@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { createElement, useCallback, useEffect, useRef, useState } from 'react'
 import { saveDraft, useWorkbench } from '../../mobile/transport'
 import { Upload } from 'antd'
 import type { AttachmentsProps } from '@ant-design/x'
+import { isTextPreviewFile, LocalTextPreview } from './LocalTextPreview'
+import { mergeAttachmentSelection } from './attachment-selection'
 
 export type ChatFileLimits = {enabled:boolean;maxFiles:number;maxTotalKiB:number}
 type Items = NonNullable<AttachmentsProps['items']>
@@ -77,14 +79,15 @@ export function useChatAttachments(limits:ChatFileLimits|undefined,disabled:bool
     setCards({})
     setPrepareError('')
     if (!items.length || !maxBytes) return
-    const files=prepareFiles(items,maxBytes)
+    const files=prepareFiles(items.filter(item=>item.originFileObj),maxBytes)
     preparation.current={items,budget:maxBytes,files}
     files.then(prepared=>{
       if (!active) return
+      const originals=items.filter(item=>item.originFileObj)
       setCards(Object.fromEntries(prepared.map((file,index)=>{
         const src=/^image\/(jpeg|png|webp|gif|avif|bmp)$/i.test(file.type)?URL.createObjectURL(file):undefined
         if (src) urls.push(src)
-        return [items[index].uid,{file,src}]
+        return [originals[index].uid,{file,src}]
       })))
     }).catch(error=>{if(active)setPrepareError(error instanceof Error?error.message:'无法准备附件')})
     return ()=>{active=false;preparation.current=null;urls.forEach(url=>URL.revokeObjectURL(url))}
@@ -97,8 +100,11 @@ export function useChatAttachments(limits:ChatFileLimits|undefined,disabled:bool
   const props:AttachmentsProps|undefined=limits?.enabled ? {
     items:items.map(({originFileObj,...item})=>{
       const card=cards[item.uid]
+      const description=card ? isTextPreviewFile(card.file.name) ? createElement(LocalTextPreview,{file:card.file})
+        : Math.ceil(card.file.size/1024)+' KiB' : !originFileObj?'需重新选择':prepareError||'准备中…'
       return {...item,src:card?.src,name:card?.file.name??item.name,
-        cardType:card?.src?'image':'file',description:card?Math.ceil(card.file.size/1024)+' KiB':prepareError||'准备中…'}
+        status:card?'done':!originFileObj || prepareError?'error':'uploading',
+        cardType:card?.src?'image':'file',description}
     }),disabled,multiple:true,overflow:'wrap',
     placeholder:{title:'添加附件',description:hint+'。超限的 JPG、PNG 会自动压缩。'},
     beforeUpload(file) {
@@ -109,10 +115,9 @@ export function useChatAttachments(limits:ChatFileLimits|undefined,disabled:bool
       return false
     },
     onChange({fileList}) {
-      const next=fileList.filter(file=>file.status!=='removed')
-      if (exceeds(next)) {onError(hint+'。');return}
+      const selected=mergeAttachmentSelection(items,fileList)
+      if (exceeds(selected)) {onError(hint+'。');return}
       onError('')
-      const selected:Items=next.map(file=>(items.find(item=>item.uid===file.uid)??{...file,status:'done'}))
       setItems(selected)
       saveDraft(drafts,draftKey,{files:selected})
     },
@@ -121,6 +126,7 @@ export function useChatAttachments(limits:ChatFileLimits|undefined,disabled:bool
     if (!items.length) return undefined
     if (!limits?.enabled) throw new Error('附件中转已停用或当前设备不支持。')
     if (exceeds(items)) throw new Error('附件超过当前限制，请移除部分文件后再发送。')
+    if(items.some(item=>!item.originFileObj)) throw new Error('请重新选择或移除上次的附件。')
     const batch=preparation.current
     if (!batch || batch.items!==items || batch.budget!==maxBytes) throw new Error('正在准备附件，请稍后重试。')
     return Promise.all((await batch.files).map(readFile))

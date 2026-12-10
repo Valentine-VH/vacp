@@ -35,10 +35,11 @@ export function mobileRoute(method: string, url: string): string | undefined {
   if (query !== undefined) {
     if(method!=='GET' || relative.indexOf('?')!==relative.lastIndexOf('?')) return
     const catalogue=path.endsWith('/catalogue') && /^group=[^&?#]{1,768}$/.test(query)
-    const history=path.endsWith('/history') && /^before=[0-9]{1,16}(?:&rounds=[0-9]{1,2})?$/.test(query)
+    const history=path.endsWith('/history') && /^before=[0-9]{1,16}(?:&rounds=[0-9]{1,2})?(?:&after=[0-9]{1,16})?$/.test(query)
     const roomFilter=path.endsWith('/agent-teams/rooms') && ['kind=member','archived=1','kind=member&archived=1'].includes(query)
     const agentInventory=path.endsWith('/agent-plugin-sessions') && query==='inventory=members'
-    if(!catalogue && !history && !roomFilter && !agentInventory) return
+    const cachedStream=path.endsWith('/stream') && /^known=[a-f0-9]{24}(?:-[a-f0-9]{24}){0,31}$/.test(query)
+    if(!cachedStream && !catalogue && !history && !roomFilter && !agentInventory) return
   }
   return '/api/v1/' + relative.slice(4)
 }

@@ -1,14 +1,14 @@
 type Stop = () => void
 type Listener = (text: string) => void
 type Disconnected = (attempt: number) => void
-type Observe = (path: string, receive: Listener, lost: Disconnected) => Stop
+type Observe = (path: string, receive: Listener, lost: Disconnected, requestPath?:()=>string) => Stop
 
 // The open thread and its notification share one stream. After leaving the
 // thread we only keep it alive long enough to observe an in-flight turn end.
 export function createChatCompletionStream(observe: Observe, notify: () => void) {
   const streams = new Map<string, { running: boolean; stop: Stop }>()
 
-  function listen(path: string, receive: Listener, lost: Disconnected) {
+  function listen(path: string, receive: Listener, lost: Disconnected, requestPath?:()=>string) {
     const previous = streams.get(path)
     const entry = { running: previous?.running ?? false, stop: () => {} }
     previous?.stop()
@@ -34,7 +34,7 @@ export function createChatCompletionStream(observe: Observe, notify: () => void)
     }, attempt => {
       if (attached) lost(attempt)
       else if (attempt > 3) release()
-    })
+    },requestPath)
     return () => {
       attached = false
       if (!entry.running) release()

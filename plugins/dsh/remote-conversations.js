@@ -22,6 +22,12 @@ const historyWireBudget = 400 * 1024
 const snapshotRounds = 5
 const fileLimit = 256 * 1024
 
+function taggedMessage(entry,scope) {
+  if (typeof scope!=='string' || !/^[a-f0-9]{64}$/.test(scope)) return entry
+  const cacheTag=createHash('sha256').update(JSON.stringify([scope,entry])).digest('hex').slice(0,24)
+  return {...entry,cacheTag}
+}
+
 function streamText(records) {
   return (records ?? []).map(record => record.type === 'text-chunks' ? record.texts.join('')
     : record.type === 'chunk' && record.chunk?.type === 'text-delta' ? record.chunk.text : '').join('')
@@ -265,7 +271,8 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     }
   }
 
-  async function follow({ id, session, owner }, connection) {
+  async function follow({ id, session, owner, cacheScope, known }, connection) {
+    const cached=new Set(Array.isArray(known) ? known.slice(0,32) : [])
     const abort = new AbortController()
     watches.set(id, { abort, session, owner:owner===true })
     const emit = frame => {
@@ -343,9 +350,15 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           // Leave room for one complete history entry even when JSON heavily escapes the draft.
           while (Buffer.byteLength(JSON.stringify(draft))>96*1024) draft=draft.slice(0,Math.floor(draft.length/2))
           // 快照只带最近 5 轮对话；更早的内容由 Web/App 上拉时按轮向宿主补取。
-          const {messages}=trimToRounds(transcriptPage(frame.records,96,
+          const tail=trimToRounds(transcriptPage(frame.records,24,
             historyWireBudget-Buffer.byteLength(JSON.stringify(draft))).messages,snapshotRounds)
-          emit({ type: 'snapshot', messages,draft,
+          const retained=[]
+          const messages=tail.messages.map(entry=>taggedMessage(entry,cacheScope)).filter(entry=>{
+            if (!entry.cacheTag || !cached.has(entry.cacheTag)) return true
+            retained.push({seq:entry.seq,cacheTag:entry.cacheTag})
+            return false
+          })
+          emit({ type: 'snapshot', messages,draft,...(retained.length?{retained}:{}),
             thinking,
             running: Boolean(attempt) || latestTurn?.event.type === 'turn/start',
             ...(latestTurn?.event.type==='turn/end' ? turnOutcome(latestTurn.event) : {}) })
@@ -364,7 +377,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
             refreshStats()
           }
           const entry = message(frame)
-          if (entry) emit({ type: 'message', message: entry })
+          if (entry) emit({ type: 'message', message: taggedMessage(entry,cacheScope) })
           // 队列只在收件箱增删与回合边界后重读；投递中的引导不需要新帧。
           if (['agent/inbox/spliced','user/message','turn/start','turn/end'].includes(frame.event?.type)) refreshQueue()
           if (frame.event?.type === 'turn/start') emit({ type: 'activity' })
@@ -415,7 +428,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
   // upper seq bound (the oldest seq the viewer already holds); the reply carries the
   // next page cursor so the server can keep paging without exposing host internals.
   // `rounds`（v3）：按「轮」取数——一轮从用户消息开始；旧服务端不带该字段时仍按消息条数计页。
-  async function historyPage({id,session,before,limit,rounds},connection) {
+  async function historyPage({id,session,before,after,limit,rounds,cacheScope},connection) {
     const signal=AbortSignal.timeout(9000)
     const valid=()=>!signal.aborted && !disposed && socket===connection && online && allowed(session)
     if (!valid()) return
@@ -430,11 +443,12 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     }
     if (socket!==connection || !online || disposed || !page || !Array.isArray(page.records)) return
     const base=transcriptPage(page.records,96)
-    const {messages,before:next,trimmed}=Number.isSafeInteger(rounds) && rounds>=1 && rounds<=12
+    const portion=Number.isSafeInteger(rounds) && rounds>=1 && rounds<=12
       ? trimToRounds(base.messages,rounds) : base
+    const next=portion.trimmed ? portion.before : base.before
     send({type:'history-response',id,session,
-      messages,
-      hasMore:trimmed || page.hasMore===true && page.records.length>0,
+      messages:portion.messages.filter(entry=>!Number.isSafeInteger(after) || entry.seq>after).map(entry=>taggedMessage(entry,cacheScope)),
+      hasMore:portion.trimmed || base.trimmed || page.hasMore===true && page.records.length>0,
       ...(Number.isSafeInteger(next) ? {before:next} : {})})
   }
 
