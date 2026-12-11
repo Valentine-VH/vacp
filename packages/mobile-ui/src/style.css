@@ -23,3 +23,13 @@
   background: var(--whale-color, #254ad6);
   mask: url('../brand/whale.svg') center / contain no-repeat;
 }
+
+.vacp-connection-wait {border:0;border-radius:14px;padding:18px 24px;background:Canvas;color:CanvasText;box-shadow:0 4px 24px #0002}
+.vacp-connection-wait::backdrop {background:#18203226}
+.vacp-connection-wait div {display:flex;align-items:center;justify-content:center;gap:10px}
+.vacp-connection-wait button {margin-top:14px;padding:6px 12px;cursor:pointer}
+.vacp-connection-wait i {width:15px;height:15px;border:2px solid #8893a655;border-top-color:currentColor;border-radius:50%;animation:vacp-wait-spin 1s linear infinite}
+@keyframes vacp-wait-spin {to {transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){.vacp-connection-wait i {animation:none}}
+
+.vacp-connection-wait[data-visible="false"], .vacp-connection-wait[data-visible="false"]::backdrop {opacity:0}

@@ -1,17 +1,17 @@
-export type DshSessionStatus = 'running' | 'question' | 'completed' | 'error'
+export type DshSessionStatus = 'running' | 'question' | 'completed' | 'error' | 'unknown'
 
 export type DshSessionStatusSource = { outcome?: 'completed'|'error'; running?: boolean; question?: boolean; updatedAt?: number }
 
 const statusLabels: Record<DshSessionStatus, string> = {
   running: '执行中',
   question: '待回答',
-  completed: '完成', error: '异常',
+  completed: '完成', error: '异常', unknown: '状态未知',
 }
 
 export function dshSessionStatus(session: DshSessionStatusSource): DshSessionStatus | undefined {
   if (session.question) return 'question'
   if (session.running) return 'running'
-  return session.outcome
+  return session.outcome ?? 'unknown'
 }
 
 export function dshSessionStatusLabel(status: DshSessionStatus | undefined) {

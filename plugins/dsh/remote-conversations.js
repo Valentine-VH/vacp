@@ -205,7 +205,7 @@ async function sessionFiles(fileUploads,sessionId,files,signal,valid) {
   return content
 }
 
-export function connectDshChannel(controller, fileUploads, account, id, shares, isAvailable, instance, teamDirectory, canCreate, createSession, listGroups, prepareSessionModel, getPermissions, allowLocalResources, questions, teamControl, chatControl, renameSession, archiveSession, commandsService, imageCapability) {
+export function connectDshChannel(controller, fileUploads, account, id, shares, isAvailable, instance, teamDirectory, canCreate, createSession, listGroups, prepareSessionModel, getPermissions, allowLocalResources, questions, teamControl, chatControl, renameSession, archiveSession, commandsService, imageCapability, requestOutcome) {
   const url = new URL('/api/v1/dsh-connector/ws', account.address)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   let socket
@@ -722,6 +722,8 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       else if (result.assignments) assignments=result.assignments
       else {text=result.text;files=result.files}
     } catch (error) {
+      if (error?.code==='VACP_MODEL_AUTH') reason='model-auth'
+      if (error?.code==='VACP_TURN_FAILED') reason='turn-failed'
       if (error?.code==='VACP_MODEL') reason='model'
       if (error?.code==='VACP_TEAMWORK') reason='teamwork'
       if (error?.code==='VACP_TEAM_PERMISSION') reason=job.context?.duty==='reviewer'?'read-only':'team-permission'
@@ -812,6 +814,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           send({type:'model-response',id:msg.id,result:accepted})
         }
         if (msg.type === 'model-request') void modelRequest(msg,connection)
+        if (msg.type==='status-request' && allowed(msg.session)) requestOutcome?.(msg.session)
         if (msg.type === 'history-request') void historyPage(msg,connection)
         if (msg.type === 'create') void create(msg, connection)
         if (msg.type === 'team-prompt') void executeTeam(msg,connection)
@@ -1120,10 +1123,14 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
       refreshSoon()
     } else if (!entry && running) refreshSoon()
     if (!entry || running) return
-    const pending={}
+    await readLastOutcome(session)
+  }, { global: true })
+
+  async function readLastOutcome(session) {
+    const pending={stamp:nativeEntries.get(session)?.updatedAt}
     outcomes.set(session,pending)
     try {
-      const page=await ctx.sessionController.page({address:{kind:'session',sessionId:session},maxMessages:2},AbortSignal.timeout(8000))
+      const page=await ctx.sessionController.page({address:{kind:'session',sessionId:session},maxMessages:8},AbortSignal.timeout(8000))
       const last=page.records.findLast(record=>['turn/start','turn/end'].includes(record.event?.type))
       if (outcomes.get(session)!==pending || last?.event.type!=='turn/end') return
       const result=turnOutcome(last.event).result
@@ -1131,7 +1138,38 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
       persistOutcomes()
       syncConnections()
     } catch { /* Older hosts may not provide history. */ }
-  }, { global: true })
+  }
+
+  const requestedOutcomes=new Set()
+  function requestOutcome(session) {
+    requestedOutcomes.add(session)
+    void fillRecentOutcomes()
+  }
+  let checkingHistory=false
+  async function fillRecentOutcomes() {
+    if (checkingHistory || !ctx.sessionController?.page) return
+    checkingHistory=true
+    try {
+      const owner=identity
+      const recent=new Map()
+      for (const catalogue of exposed.values()) {
+        for (const entry of catalogue.values()) recent.set(entry.id,entry)
+      }
+      const initial=[...recent.values()].sort((a,b)=>b.updatedAt-a.updatedAt).slice(0,50)
+      for (const entry of initial) requestedOutcomes.add(entry.id)
+      for (const id of requestedOutcomes) {
+        requestedOutcomes.delete(id)
+        const entry=nativeEntries.get(id)
+        if (!entry || ![...exposed.values()].some(rows=>rows.has(id))) continue
+        if (disposed || identity!==owner) break
+        const current=nativeEntries.get(entry.id)
+        const known=outcomes.get(entry.id)
+        if (!current || current.running || known?.value || (known && known.stamp===current.updatedAt)) continue
+        await readLastOutcome(entry.id)
+      }
+    } finally { checkingHistory=false }
+  }
+
   // 命令目录变化：各链接自行去抖后重推活跃会话的 commands 帧。
   ctx.on('commands/change', () => { for (const link of connected.values()) link.commandsChanged?.() }, { global: true })
 
@@ -1254,6 +1292,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
         catalogue.push({id:ungrouped,name:'未分组',canCreate:creationScopes.has(scope)})
       }
     }
+    void fillRecentOutcomes()
     workspaceCatalogues = catalogues
     const needsConnection=id=>workspaces.has(id) && (catalogues.get(id)?.length || teamSettings.get(id)?.enabled ||
       (webConfigAllowed && id!==defaultScope) || exposed.get(id)?.size)
@@ -1315,7 +1354,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
             await ctx.workspaceRegistry.archiveSession(session)
             return true
           } finally {archiving=false}
-        }) : undefined, commandsService,(provider,model)=>imageLimits.get(provider)?.[model]?.supportsImage))
+        }) : undefined, commandsService,(provider,model)=>imageLimits.get(provider)?.[model]?.supportsImage,requestOutcome))
       }
     }
   }

@@ -1,7 +1,7 @@
 import { Capacitor } from '@capacitor/core'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { AppearanceSettings, useAppearance, useNativeBack } from '@vacp/mobile-ui'
+import { ConnectionWait, AppearanceSettings, useAppearance, useNativeBack } from '@vacp/mobile-ui'
 import { loadConnections, parsePairing, storeConnections, validateConnection, type Connection } from './connections'
 import { LocalWorkbenchPreview, localWorkbenchUrl } from './LocalWorkbenchPreview'
 import { MobileWorkbench } from '@vacp/web/mobile-workbench'
@@ -42,7 +42,7 @@ function Connected({service,back}:{service:Connection;back:()=>void}) {
   const waiting = !error && (!client || state === 'reconnecting')
   const status = error || (state === 'stopped' ? '自动重连已停止' : state === 'certificate' ? '服务证书校验失败'
     : state === 'sleeping' ? '连接已休眠' : client ? '正在重连' : '正在连接')
-  const keepWorkbench = state==='online' || (state==='reconnecting' && Boolean(connection?.verifiedAt))
+  const keepWorkbench = state==='online' || ((state==='reconnecting' || state==='stopped' || state==='sleeping') && Boolean(connection?.verifiedAt))
   const connectionPage = <main className="native-shell connection-page" data-mode={mode}>
     <section className="connection-card">
       <span aria-hidden="true" className={'connection-symbol '+(waiting ? 'pending' : 'disconnected')}>{waiting ? '' : '×'}</span>
@@ -57,7 +57,7 @@ function Connected({service,back}:{service:Connection;back:()=>void}) {
   </main>
   return client ? <>
     {connection && !keepWorkbench && connectionPage}
-    {keepWorkbench && state==='reconnecting' && <div className="native-reconnect-notice" role="status">网络连接中断，正在重连…</div>}
+    {keepWorkbench && state!=='online' && <ConnectionWait stopped={state==='stopped'} retry={()=>void client.reconnect()} manage={back}/>}
     <div hidden={Boolean(connection && !keepWorkbench)} style={{display:connection && !keepWorkbench?'none':'contents'}}>
     <MobileWorkbench transport={client.transport} service={service.name} manage={back} updateSettings={update.settings}
       passwordAutofill={!connection || state==='online' ? setPasswordAutofill : undefined}

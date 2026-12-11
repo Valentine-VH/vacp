@@ -5,3 +5,4 @@ export type { PetState } from './pack'
 export { setAppearance, useAppearance, useMobileViewport } from './preferences'
 
 export { useNativeBack } from './nativeBack'
+export { ConnectionWait } from './ConnectionWait'

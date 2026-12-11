@@ -71,6 +71,7 @@ public final class VacpWorkbenchPlugin extends Plugin {
                     if(certificateFailure(error)){publishState("certificate");return;}
                     if (state.equals("online") && !verifyingLoss) {
                         verifyingLoss=true;
+                        publishState("reconnecting");
                         schedule(2000);
                         return;
                     }
@@ -97,6 +98,7 @@ public final class VacpWorkbenchPlugin extends Plugin {
         if(certificateFailure(error)){cancelCheck();publishState("certificate");return;}
         if (verifyingLoss) return;
         verifyingLoss=true;
+        publishState("reconnecting");
         schedule(2000);
     }
     private synchronized void sleepIfDue() {

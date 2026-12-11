@@ -423,6 +423,8 @@ function receive(device: Device, msg: Record<string, unknown>) {
     const text=typeof msg.text==='string' ? msg.text.slice(0,8000) : ''
     const error=msg.status==='completed' && text ? null : msg.reason==='model'
       ? 'DSH 无法使用已配置的网关模型，请检查模型同步、可用状态和会话。'
+      : msg.reason==='model-auth' ? '模型鉴权失败，请检查 Team 会话所用提供方的凭据。'
+      : msg.reason==='turn-failed' ? 'DSH 本轮执行失败，请在专用会话查看错误详情。'
       : msg.reason==='read-only' ? 'DSH 无法启用只读权限，本次复核未执行。'
       : msg.reason==='teamwork' ? '此设备未加载 DSH 智能体团队协作服务。'
       : msg.reason==='team-permission' ? 'DSH 无法应用 Team 命令审批设置，请在该设备的 VACP 插件检查权限预设。'
@@ -1048,6 +1050,14 @@ export class DshConversationsController {
     const {current}=object(result)
     if (!modelField(current)) throw new ConflictException('DSH 未能切换权限，请检查会话状态与宿主配置')
     return {current}
+  }
+
+  @Post(':device/:session/status-refresh')
+  async refreshStatus(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
+    @Param('device') id:string,@Param('session') session:string) {
+    const {device}=await getDevice(req,workspace,id,session)
+    tell(device,{type:'status-request',session})
+    return {requested:true}
   }
 
   @Get(':device/:session/history')

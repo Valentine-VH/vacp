@@ -1,7 +1,7 @@
 {
   "name": "@vacp/dsh-vacp",
   "version": "0.0.1",
-  "vacpBuild": 31,
+  "vacpBuild": 32,
   "private": true,
   "bin": {"vacp-dsh":"./resources-cli.js"},
   "type": "module",

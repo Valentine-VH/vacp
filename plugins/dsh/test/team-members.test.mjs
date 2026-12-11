@@ -309,3 +309,34 @@ test('native Agent Teams changes only the selected root session, and checks acce
   assert.equal(await sessionTeamwork(old,'a',false,signal),undefined)
   await assert.rejects(sessionTeamwork(old,'a',true,signal),{code:'VACP_TEAMWORK'})
 })
+
+test('Team distinguishes model authentication failures from other failed turns',async t=>{
+  const base=await mkdtemp(join(tmpdir(),'vacp-team-auth-'))
+  t.after(()=>rm(base,{recursive:true,force:true}))
+  const workspace=randomUUID(),id=randomUUID()
+  const context={workspaceId:workspace,roomId:randomUUID(),targetAgentId:randomUUID()}
+  const approval=approvalHost()
+  let prompt,reason,beforeAdmission=false
+  let agent
+  const controller={
+    list:async()=>({items:[]}),create:async input=>input,
+    resolveAgent:async sessionId=>({agent:agent={session:{id:sessionId},ctx:{get:()=>approval},runMaintenance:fn=>fn()}}),
+    prompt:async input=>{prompt=input},
+    async *follow(){
+      yield {type:'snapshot',records:[]}
+      if (beforeAdmission) {
+        teamStepPolicy({agent,messages:[{source:{kind:'user',rpcId:prompt.requestId}}],turn:7},()=>({kind:'enter'}))
+        yield {type:'event',event:{type:'turn/end',data:{turn:7,reason}}}
+        return
+      }
+      yield {type:'event',event:{type:'user/message',data:{source:{rpcId:prompt.requestId}}}}
+      yield {type:'event',event:{type:'turn/end',data:{reason}}}
+    },
+  }
+  for (const [error,code,early] of [[{status:401},'VACP_MODEL_AUTH',true],[{status:401},'VACP_MODEL_AUTH'],[{code:'invalid_api_key'},'VACP_MODEL_AUTH'],[{status:503},'VACP_TURN_FAILED']]){
+    beforeAdmission=early
+    reason={kind:'error',error}
+    await assert.rejects(runTeamPrompt(controller,base,workspace,{id,input:'test',context},new AbortController().signal,
+      ()=>undefined,async()=>[],()=>{},undefined,{setPreset:({preset})=>({currentValue:preset})}),{code})
+  }
+})

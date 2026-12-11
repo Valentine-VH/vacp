@@ -101,9 +101,8 @@ export function RecentConversations({title,items,listKey,visible,actions,notice,
     const updated = item.updatedAt != null ? new Date(item.updatedAt) : undefined
     const available=disabled?[]:rowActions?.(item.id)??[]
     const row=<button type="button" disabled={disabled} className="mw-conversation">
-        <span className="mw-conversation-icon" aria-hidden="true">{item.icon??<MessageOutlined/>}</span>
+        <span className="mw-conversation-icon"><span aria-hidden="true">{item.icon??<MessageOutlined/>}</span>{item.status && <DshSessionDot status={item.status}/>}</span>
         <span className="mw-conversation-text"><strong>{item.title}</strong>{item.detail && <small>{item.detail}</small>}</span>
-        {item.status && <DshSessionDot status={item.status}/>}
         {updated && Number.isFinite(updated.getTime()) && <time dateTime={updated.toISOString()} title={updated.toLocaleString('zh-CN')}>
           {(group==='今天' || group==='昨天' ? clockFormat : dateFormat).format(updated)}
         </time>}

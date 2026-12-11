@@ -254,9 +254,17 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
   </>
 }
 
-function DshSessionGroup({title,items,listKey,onSelect,rowActions}:Pick<ComponentProps<typeof RecentConversations>,
-  'title'|'items'|'listKey'|'onSelect'|'rowActions'>) {
+function DshSessionGroup({title,items,listKey,onSelect,rowActions,requestStatus}:Pick<ComponentProps<typeof RecentConversations>,
+  'title'|'items'|'listKey'|'onSelect'|'rowActions'> & {requestStatus:(id:string)=>Promise<unknown>}) {
   const {visible,footer}=useConversationList(listKey,items.length,true)
+  const requested=useRef(new Map<string,number|string|undefined>())
+  useEffect(()=>{
+    for (const item of items.slice(0,visible)) {
+      if (item.status!=='unknown' || (requested.current.has(item.id) && requested.current.get(item.id)===item.updatedAt)) continue
+      requested.current.set(item.id,item.updatedAt)
+      void requestStatus(item.id).catch(()=>requested.current.delete(item.id))
+    }
+  },[items,visible,requestStatus])
   if (!items.length) return null
   return <RecentConversations {...{title,items,listKey,onSelect,rowActions,visible,footer}}
     searchable={false} empty={{title:'暂无会话'}}/>
@@ -472,7 +480,7 @@ function ScopedChat({ source,group,groups, groupName, deviceHeading, userId, dev
         : <div className="mw-empty" role="status"><strong>{selectedGroup && catalogue?.available?'当前工作区暂无会话':welcome.title}</strong>{welcome.description&&<p>{welcome.description}</p>}</div>)}
       {groups?.map(item=>{
         const items=matches.filter(session=>session.group===item.id).map(session=>({...session,status:statusOf(session)}))
-        return <DshSessionGroup key={item.id} title={item.name} items={items} listKey={listKey+'/'+item.id} onSelect={openThread}
+        return <DshSessionGroup key={item.id} requestStatus={id=>api(sessionPath(items.find(row=>row.id===id)! )+'/status-refresh','POST',{})} title={item.name} items={items} listKey={listKey+'/'+item.id} onSelect={openThread}
           rowActions={id=>{
         const item=catalogue?.sessions.find(candidate=>candidate.id===id)
         if (!item || !sessionAvailable(item)) return []
@@ -663,6 +671,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
   }
   const receipts=useRef<ChatReceipt[]>(drafts?.get(channel)?.receipts??[])
   const [deliveryRows,setDeliveryRows]=useState(()=>receipts.current.map(receipt=>({...receipt,status:'unknown'})))
+  const visibleReceipts=deliveryRows.filter(row=>row.status!=='accepted' && row.status!=='sending')
   const checking=useRef(new Set<string>())
   function recordReceipt(receipt:ChatReceipt,status:string) {
     const others=(drafts?.get(channel)?.receipts??receipts.current).filter(item=>item.id!==receipt.id)
@@ -1130,11 +1139,17 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
     } catch { /* Keep the pending receipt available for a manual check. */ }
     finally {checking.current.delete(sent.id)}
   }
+  const unresolvedIds=JSON.stringify(deliveryRows.filter(row=>['pending','unknown'].includes(row.status)).map(row=>row.id))
   useEffect(()=>{
-    if (connected && online) {
-      for (const sent of receipts.current) void checkReceipt(sent)
+    const ids=new Set<string>(JSON.parse(unresolvedIds))
+    if (!connected || !online || !ids.size) return
+    function reconcile() {
+      for (const receipt of receipts.current) if (ids.has(receipt.id)) void checkReceipt(receipt)
     }
-  },[connected,online,channel])
+    reconcile()
+    const timers=[2000,8000,16000].map(delay=>setTimeout(reconcile,delay))
+    return ()=>timers.forEach(clearTimeout)
+  },[connected,online,channel,unresolvedIds])
 
   // 斜杠命令执行：matched 且成功 → 清草稿并提示；未命中 → 提示未知命令并保留草稿；失败 → 显示原因并保留草稿。
   async function sendCommand(line: string) {
@@ -1351,7 +1366,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
       } : undefined}/>
       : <Typography.Text type="secondary">暂无会话消息</Typography.Text>
       : <Typography.Text type="secondary">{online ? '正在等待会话记录…' : '设备重新在线后会恢复会话'}</Typography.Text>}
-    status={(question || waitingMessage || deliveryRows.length>0 || notice || turnError || modelError || !online || streamAttempt>0) && <Flex vertical gap={8}>
+    status={(question || waitingMessage || visibleReceipts.length>0 || notice || turnError || modelError || !online || streamAttempt>0) && <Flex vertical gap={8}>
       {!online ? <Alert type="info" title="设备离线" description="连接恢复后可以继续这段会话。" showIcon/>
         : <ChatReconnect attempt={streamAttempt} onRetry={()=>retryStream(n=>n+1)}/>}
       {waitingMessage && <Alert type="info" title={waitingMessage} description={deviceLabel || undefined} showIcon/>}
@@ -1359,11 +1374,13 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
         submit={answers=>api(channel+'/question','PUT',{id:question.id,answers})}/>
         : <Alert type="info" title="等待有操作权限的成员处理请求" showIcon/>)}
       {modelError && <Alert type="warning" title={modelError} showIcon />}
-      {deliveryRows.map(row=><div className="vacp-delivery-row" role="status" key={row.id}>
+      {visibleReceipts.map(row=><div className="vacp-delivery-row" role="status" key={row.id}>
         <span title={row.label}>{row.label}</span>
-        <strong>{{sending:'发送中',accepted:'已接收',rejected:'已拒绝'}[row.status]??'待确认'}</strong>
+        <strong>{row.status==='rejected'?'已拒绝':'待确认'}</strong>
         {['pending','unknown'].includes(row.status) && <Button size="small" onClick={()=>void checkReceipt(row)}>核对回执</Button>}
-        {['accepted','rejected'].includes(row.status) && <Button type="text" size="small" onClick={()=>setDeliveryRows(rows=>rows.filter(item=>item.id!==row.id))}>收起</Button>}
+        {row.status==='rejected' && connectedToSession && drafts?.get(channel)?.version===row.version &&
+          <Button size="small" disabled={pending || modelSaving || !writable} onClick={()=>void send(drafts?.get(channel)?.text??'',row.mode)}>重新发送</Button>}
+        {row.status==='rejected' && <Button type="text" size="small" onClick={()=>setDeliveryRows(rows=>rows.filter(item=>item.id!==row.id))}>收起</Button>}
       </div>)}
       {notice && <Alert type="warning" title={notice} showIcon />}
       {turnError && <Alert type="warning" title={turnError} showIcon />}

@@ -253,6 +253,12 @@ export async function sessionTeamwork(controller, session, enabled, signal, vali
   })
 }
 
+function teamTurnError(reason) {
+  const authCodes=['auth','invalid_api_key','authentication_error','unauthorized','401']
+  const auth=[reason?.kind,reason?.code,reason?.error?.code,reason?.error?.status,reason?.status].some(code=>authCodes.includes(String(code).toLowerCase()))
+  return Object.assign(new Error('DSH turn failed'),{code:auth?'VACP_MODEL_AUTH':'VACP_TURN_FAILED'})
+}
+
 export async function runTeamPrompt(controller, directory, workspace, job, signal, readMessage, upload, onDraft, prepareSessionModel, permissions, onSession, settings={}) {
   const {id,input,context,files=[],model}=job
   if (!uuid.test(id) || context?.workspaceId!==workspace || !uuid.test(context?.roomId) ||
@@ -370,7 +376,7 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
       if (value.type!=='event') continue
       if (value.event?.type==='user/message' && value.event.data?.source?.rpcId===requestId) started=true
       if (!started && value.event?.type==='turn/end' && active.turn!==undefined && value.event.data?.turn===active.turn)
-        throw new Error('Team request failed before admission')
+        throw teamTurnError(value.event.data?.reason)
       if (!started) continue
       if (value.event?.type==='tool/call' && /^[\w./:-]{1,100}$/.test(value.event.data?.name??''))
         addProcess('tool',value.event.data.name)
@@ -394,7 +400,10 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
         draft()
       }
       if (value.event?.type==='turn/end') {
-        if (value.event.data?.reason?.kind!=='completed') throw new Error('DSH turn failed')
+        const reason=value.event.data?.reason
+        if (reason?.kind!=='completed') {
+          throw teamTurnError(reason)
+        }
         if (assignments.length) return {assignments}
         if (!presented.size) {
           const reply=combined()
