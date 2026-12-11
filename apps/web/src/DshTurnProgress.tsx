@@ -1,6 +1,5 @@
 import { DownOutlined, LoadingOutlined, RobotOutlined, ToolOutlined } from '@ant-design/icons'
 import { ThoughtChain } from '@ant-design/x'
-import { MessageMarkdown } from './components/chat/MessageMarkdown'
 import { elapsed } from './DshTrajectory'
 import type { dshProgress } from './dsh-chat-rounds'
 
@@ -21,9 +20,6 @@ export function DshTurnProgress({items,thinking,waiting}:{items:Item[];thinking:
   }
   function show(block:Item|Tool[]|Agent[]) {
     if (!Array.isArray(block)) {
-      if (block.kind==='note') return <div key={block.seq} className="dsh-progress-note">
-        <MessageMarkdown text={block.text} live={false} collectLinks={false}/>
-      </div>
       if (block.kind==='compaction') return <span key={block.seq} className="dsh-progress-meta">
         {block.failed?'上下文整理失败':'已整理上下文'}{block.duration!==undefined && ' · '+elapsed(block.duration)}
       </span>

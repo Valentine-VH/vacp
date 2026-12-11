@@ -243,7 +243,6 @@
 .dsh-user-question small { display: block; opacity: .75; }
 .dsh-agent-tag {min-width:120px;max-width:100%;}
 .dsh-turn-progress {display:grid;gap:7px;min-width:0;}
-.dsh-progress-note {font-size:.94em;min-width:0;}
 .dsh-progress-meta,.dsh-progress-tools summary {font-size:13px;color:var(--muted,var(--ant-color-text-secondary,#53617a));}
 .dsh-progress-tools {min-width:0;border-inline-start:2px solid var(--ant-color-border-secondary,#e0e5ee);padding-inline-start:9px;}
 .dsh-progress-tools summary {display:flex;align-items:center;gap:7px;min-height:30px;cursor:pointer;list-style:none;}

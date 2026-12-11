@@ -4,16 +4,16 @@ import {
   dshProgress, groupDshRounds, formatTokens, formatUsage, sumUsage, slashMenuMatches, slashCommandTarget,
 } from '../src/dsh-chat-rounds.ts'
 
-test('one DSH turn folds tool-bound updates and retains only the final answer', () => {
+test('the visible reply includes the four options even when their message also calls a tool', () => {
   const messages=[
     {seq:2,role:'user',text:'Find the result'},
-    {seq:4,role:'assistant',turn:1,text:'Checking the file',tools:true},
+    {seq:4,role:'assistant',turn:1,text:'四个方案\n\nA. 方案一\nB. 方案二\nC. 方案三\nD. 方案四',tools:true},
     {seq:5,role:'assistant',turn:1,text:'The final result'},
     {seq:6,role:'assistant',turn:1,text:''},
   ]
   const [round]=groupDshRounds(messages,[{seq:1,type:'turn/start',turn:1},{seq:7,type:'turn/end',turn:1}],false)
   assert.equal(round.answer.text,'The final result')
-  assert.deepEqual(round.progress.map(entry=>entry.text),['Checking the file'])
+  assert.equal(round.text,messages[1].text+'\n\nThe final result')
   assert.equal(round.position,6)
 })
 
@@ -27,7 +27,7 @@ test('a mid-turn steering message splits the turn into a new bubble group', () =
   ]
   const [first,steered]=groupDshRounds(messages,[{seq:1,type:'turn/start',turn:1},{seq:11,type:'turn/end',turn:1}],true)
   assert.equal(first.answer,undefined)
-  assert.deepEqual(first.progress.map(entry=>entry.text),['Checking the file'])
+  assert.equal(first.text,'Checking the file')
   assert.equal(first.after,2)
   assert.equal(first.active,false)
   assert.equal(first.position,4)
@@ -70,17 +70,18 @@ test('progress stays in publication order, pairing a tool result with its origin
     {seq:5,role:'assistant',text:'I found a duplicate import',tools:true},
     {seq:10,role:'assistant',text:'The final report'},
   ],[],true)
-  const steps=dshProgress(round.progress,[
+  const steps=dshProgress(round.replies,[
     {seq:2,type:'assistant/message'},
     {seq:3,type:'tool/call',name:'read',callId:'one'},
     {seq:6,type:'tool/call',name:'check',callId:'two'},
     {seq:7,type:'tool/result',result:'error',callId:'one',duration:50},
   ],true)
   assert.equal(round.answer.text,'The final report')
-  assert.deepEqual(steps.map(({kind,seq})=>[kind,seq]),[['note',2],['tool',3],['note',5],['tool',6]])
-  assert.equal(steps[1].name,'read')
-  assert.equal(steps[1].status,'error')
-  assert.equal(steps[3].status,'loading')
+  assert.equal(round.text,'I will check the imports\n\nI found a duplicate import\n\nThe final report')
+  assert.deepEqual(steps.map(({kind,seq})=>[kind,seq]),[['tool',3],['tool',6]])
+  assert.equal(steps[0].name,'read')
+  assert.equal(steps[0].status,'error')
+  assert.equal(steps[1].status,'loading')
 })
 
 test('the truncated turn retains its last partial reply, including a reply carrying tool calls',()=>{
@@ -95,7 +96,7 @@ test('the truncated turn retains its last partial reply, including a reply carry
   assert.equal(first.answer.text,'The partial result')
   assert.equal(first.outputLimited,true)
   assert.equal(first.position,5)
-  assert.deepEqual(first.progress.map(message=>message.text),['Checking'])
+  assert.equal(first.text,'Checking\n\nThe partial result')
   assert.equal(next.outputLimited,false)
   assert.equal(next.answer.text,'Continued')
 })

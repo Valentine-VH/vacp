@@ -1264,11 +1264,10 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
     for (const round of groupDshRounds(messages,trace,running)) {
       const active=round.active && connected && !question && !waitingMessage
       const liveText=round.active ? draft : ''
-      const publicProgress=liveText && round.answer ? [...round.progress,round.answer] : round.progress
       const nextUser=userSequences.find(seq=>seq>round.after)??Infinity
       const roundRows=round.turn===undefined ? rows.filter(row=>row.turn===undefined && row.seq>round.after && row.seq<nextUser)
         : rows.filter(row=>row.turn===round.turn && row.seq>round.after && row.seq<nextUser)
-      const items=dshProgress(publicProgress,roundRows,active)
+      const items=dshProgress(round.replies,roundRows,active)
       const thinking=active && liveThinking
       const waiting=round.active && Boolean(question || waitingMessage)
       const files=round.replies.flatMap(reply=>filesFor(reply).filter((file,i)=>reply.files?.[i]?.file===undefined && !file.previewPath))
@@ -1278,7 +1277,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
         const id=(legacy?'images/':'files/')+reply.seq+'/'+(file.file??file.image)
         return [{id,name:file.name,bytes:file.bytes,image:file.image!==undefined,previewOnly:legacy}]
       }))
-      const text=liveText || round.answer?.text || ''
+      const text=[round.text,liveText].filter(Boolean).join('\n\n')
       // 思考过程：历史回合拼接 replies 的 reasoning；活动回合再接上流式 draftReasoning。
       const reasoningText=[...round.replies.map(reply=>reply.reasoning ?? '').filter(Boolean),
         ...(round.active && draftReasoning ? [draftReasoning] : [])].join('\n\n')

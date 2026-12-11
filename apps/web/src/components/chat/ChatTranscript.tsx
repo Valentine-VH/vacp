@@ -181,7 +181,7 @@ export function ChatTranscript({ messages, assistantName = '助手', assistantAv
       content: <MessageContent message={message} />,
       status: message.status === 'streaming' ? 'updating' : message.status === 'aborted' ? 'abort' : message.status ?? 'success',
       streaming: live,
-      loading: waiting && !message.progress && !message.summary && !message.steps?.length && !message.files?.length && !message.sources?.length,
+      loading: waiting && !message.text && !message.progress && !message.summary && !message.steps?.length && !message.files?.length && !message.sources?.length,
       loadingRender: () => <div className="vacp-message-pending" role="status"><span>{author}</span><LoadingOutlined /> 正在处理</div>,
       placement: assistant || message.own===false ? 'start' : 'end',
       shape: assistant ? 'default' : 'corner',
