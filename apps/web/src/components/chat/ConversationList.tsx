@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type Ref, type ReactNode } from 'react'
 import { Alert, Button, Input, Modal } from 'antd'
 import { Conversations, Welcome } from '@ant-design/x'
 import { EditOutlined, InboxOutlined, MessageOutlined, RollbackOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons'
@@ -82,7 +82,8 @@ export function conversationDateGroup(value?:string|number,today = new Date()):s
   return age < 0 ? '其他日期' : '更早'
 }
 
-export function RecentConversations({title,items,listKey,visible,actions,notice,footer,empty,onSelect,disabled,rowActions,searchable=true}:{
+export function RecentConversations({title,items,listKey,visible,actions,notice,footer,empty,onSelect,disabled,rowActions,searchable=true,containerRef}:{
+  containerRef?:Ref<HTMLElement>
   title:string;items:RecentConversation[];listKey:string;visible:number;actions?:ReactNode;notice?:ReactNode;footer?:ReactNode
   empty:{title:string;description?:string};onSelect:(id:string)=>void;disabled?:boolean
   rowActions?:(id:string)=>ConversationAction[];searchable?:boolean
@@ -100,7 +101,7 @@ export function RecentConversations({title,items,listKey,visible,actions,notice,
     const group = conversationDateGroup(item.updatedAt,today)
     const updated = item.updatedAt != null ? new Date(item.updatedAt) : undefined
     const available=disabled?[]:rowActions?.(item.id)??[]
-    const row=<button type="button" disabled={disabled} className="mw-conversation">
+    const row=<button data-status-session={item.status ? item.id : undefined} type="button" disabled={disabled} className="mw-conversation">
         <span className="mw-conversation-icon"><span aria-hidden="true">{item.icon??<MessageOutlined/>}</span>{item.status && <DshSessionDot status={item.status}/>}</span>
         <span className="mw-conversation-text"><strong>{item.title}</strong>{item.detail && <small>{item.detail}</small>}</span>
         {updated && Number.isFinite(updated.getTime()) && <time dateTime={updated.toISOString()} title={updated.toLocaleString('zh-CN')}>
@@ -115,7 +116,7 @@ export function RecentConversations({title,items,listKey,visible,actions,notice,
         onToggle={open=>setOpened(open?item.id:undefined)}>{row}</SwipeActions>:row,
     }
   })
-  return <section className="mw-recents" aria-label={title}>
+  return <section ref={containerRef} className="mw-recents" aria-label={title}>
     <div className="mw-section"><h2>{title}</h2>{actions}</div>
     {notice}
     {searchable && (items.length > pageSize || query) && <Input type="search" allowClear prefix={<SearchOutlined/>}

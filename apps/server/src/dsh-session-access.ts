@@ -73,6 +73,8 @@ export type Device = Scope & {
   historyQueries: Map<string,{session:string;finish:(result?:unknown)=>void}>
   commandQueries: Map<string,{session:string;finish:(result?:unknown)=>void}>
   forkQueries: Map<string,{session:string;finish:(result?:unknown)=>void}>
+  statusAck?: boolean
+  statusQueries: Map<string,(checked:boolean)=>void>
   history?: boolean
   /** 插件 v3：历史翻页按「轮」取数（一轮从用户消息开始），而非按消息条数。 */
   historyRounds?: boolean

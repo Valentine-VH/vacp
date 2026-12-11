@@ -110,6 +110,9 @@ export async function createWorkspaceModels(ctx) {
       })
       return [provider, {
         provider, displayName, workspaceId: workspace.id, workspaceName:workspace.name, streamIdleTimeoutMs: 120000,
+        // Workspace profiles bypass the DSH config parser. Supply its per-image defaults here.
+        requestImagePixelBudget: 2048 * 2048,
+        requestImageMaxBytes: 1024 * 1024,
         configuredMaxTokens: new Map(models.map(model => [model.id, model.maxTokens])), modelErrors: new Map(),
         piProvider: {
           id: provider, name: displayName, baseUrl,

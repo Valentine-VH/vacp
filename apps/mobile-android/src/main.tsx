@@ -1,7 +1,7 @@
 import { Capacitor } from '@capacitor/core'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ConnectionWait, AppearanceSettings, useAppearance, useNativeBack } from '@vacp/mobile-ui'
+import { ConnectionRecoveryContext, ConnectionWait, AppearanceSettings, useAppearance, useNativeBack } from '@vacp/mobile-ui'
 import { loadConnections, parsePairing, storeConnections, validateConnection, type Connection } from './connections'
 import { LocalWorkbenchPreview, localWorkbenchUrl } from './LocalWorkbenchPreview'
 import { MobileWorkbench } from '@vacp/web/mobile-workbench'
@@ -39,16 +39,13 @@ function Connected({service,back}:{service:Connection;back:()=>void}) {
     return ()=>{active=false;void opening.then(value=>value.close()).catch(()=>{})}
   },[service])
   const state = connection?.state
-  const waiting = !error && (!client || state === 'reconnecting')
-  const status = error || (state === 'stopped' ? '自动重连已停止' : state === 'certificate' ? '服务证书校验失败'
-    : state === 'sleeping' ? '连接已休眠' : client ? '正在重连' : '正在连接')
-  const keepWorkbench = state==='online' || ((state==='reconnecting' || state==='stopped' || state==='sleeping') && Boolean(connection?.verifiedAt))
+  const waiting=!error && !client
+  const status=error || (state==='certificate' ? '服务证书校验失败' : '正在连接')
+  const keepWorkbench = state==='online' || state==='reconnecting' || state==='stopped' || state==='sleeping'
   const connectionPage = <main className="native-shell connection-page" data-mode={mode}>
     <section className="connection-card">
       <span aria-hidden="true" className={'connection-symbol '+(waiting ? 'pending' : 'disconnected')}>{waiting ? '' : '×'}</span>
-      <div role="status"><h1>{status}</h1><p>{service.name}{state === 'reconnecting' && connection && connection.attempt > 0
-        ? ' · 第 '+connection.attempt+' / 3 次尝试' : ''}</p></div>
-      {state === 'stopped' && client && <button onClick={()=>void client.reconnect()}>重新连接</button>}
+      <div role="status"><h1>{status}</h1><p>{service.name}</p></div>
       <button className="secondary" onClick={back}>管理服务连接</button>
       {update.settings ?? <section className="mw-block"><strong>关于与更新</strong>
         <p>连接成功后可校验更新。也可以在当前服务的 App 页查看 APK。</p>
@@ -59,14 +56,16 @@ function Connected({service,back}:{service:Connection;back:()=>void}) {
     {connection && !keepWorkbench && connectionPage}
     {keepWorkbench && state!=='online' && <ConnectionWait stopped={state==='stopped'} retry={()=>void client.reconnect()} manage={back}/>}
     <div hidden={Boolean(connection && !keepWorkbench)} style={{display:connection && !keepWorkbench?'none':'contents'}}>
+    <ConnectionRecoveryContext.Provider value={Boolean(connection && state!=='online')}>
     <MobileWorkbench transport={client.transport} service={service.name} manage={back} updateSettings={update.settings}
       passwordAutofill={!connection || state==='online' ? setPasswordAutofill : undefined}
       notificationSettings={notifications.settings} notifyChatCompletion={notifications.notifyChat} notifyTeamCompletion={notifications.notifyTeam}
       serverLink={{name:service.name,origin:service.origin,
         security:service.origin.startsWith('http:')?'WebSocket 内 TLS · 指纹校验':service.fingerprint?'HTTPS · 指纹校验':'HTTPS · 系统证书校验',
         state:connection?.state==='online' && connection.verifiedAt?'已连接':'正在验证',verifiedAt:connection?.verifiedAt}}/>
+    </ConnectionRecoveryContext.Provider>
     </div>
-    {update.prompt}
+    {state==='online' && update.prompt}
   </> :
     connectionPage
 }

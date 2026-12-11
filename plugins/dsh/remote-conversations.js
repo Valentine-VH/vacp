@@ -760,7 +760,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     connection.onopen = () => send({ type: 'hello', v: 1, workspace: id, token: account.token, files: true, instance,
       steer:true,chatFileInfo:true,chatFiles:typeof controller.page==='function',chatImages:typeof controller.page==='function' && typeof controller.attachment==='function',
       history:typeof controller.page==='function',
-      historyRounds:typeof controller.page==='function',
+      statusAck:Boolean(requestOutcome && controller.page),historyRounds:typeof controller.page==='function',
       renameChat:typeof controller.rename==='function' && Boolean(renameSession),
       archiveChat:Boolean(archiveSession),
       team:!teamControl && Boolean(teamDirectory),teamFiles:Boolean(teamDirectory),teamMembers:Boolean(teamDirectory),
@@ -814,7 +814,13 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           send({type:'model-response',id:msg.id,result:accepted})
         }
         if (msg.type === 'model-request') void modelRequest(msg,connection)
-        if (msg.type==='status-request' && allowed(msg.session)) requestOutcome?.(msg.session)
+        if (msg.type==='status-request') {
+          const reply=checked=>{
+            if (!disposed && socket===connection) send({type:'status-response',id:msg.id,checked:checked===true})
+          }
+          if (!allowed(msg.session) || !requestOutcome) reply(false)
+          else void Promise.resolve(requestOutcome(msg.session)).then(reply,()=>reply(false))
+        }
         if (msg.type === 'history-request') void historyPage(msg,connection)
         if (msg.type === 'create') void create(msg, connection)
         if (msg.type === 'team-prompt') void executeTeam(msg,connection)
@@ -1010,7 +1016,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
   function persistOutcomes() {
     if (!identity) return
     const owner=identity
-    const entries=Array.from(outcomes,([id,item])=>[id,item.value,nativeEntries.get(id)?.updatedAt])
+    const entries=Array.from(outcomes,([id,item])=>[id,item.value,item.stamp])
       .filter(([,value,stamp])=>value && Number.isFinite(stamp)).sort((a,b)=>b[2]-a[2]).slice(0,2000)
     outcomeWrites=outcomeWrites.then(()=>ctx.credentials.modifyRecord(key+'/outcomes',async()=>({
       kind:'grant',payload:{owner,entries}
@@ -1123,28 +1129,41 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
       refreshSoon()
     } else if (!entry && running) refreshSoon()
     if (!entry || running) return
+    outcomes.delete(session)
     await readLastOutcome(session)
   }, { global: true })
 
   async function readLastOutcome(session) {
-    const pending={stamp:nativeEntries.get(session)?.updatedAt}
+    const entry=nativeEntries.get(session)
+    if (!entry || entry.running || !ctx.sessionController?.page) return false
+    const known=outcomes.get(session)
+    if (known && known.stamp===entry.updatedAt) {
+      if (known.reading) return known.reading
+      if (known.checked) return true
+    }
+    const pending={stamp:entry.updatedAt,checked:false}
     outcomes.set(session,pending)
-    try {
-      const page=await ctx.sessionController.page({address:{kind:'session',sessionId:session},maxMessages:8},AbortSignal.timeout(8000))
-      const last=page.records.findLast(record=>['turn/start','turn/end'].includes(record.event?.type))
-      if (outcomes.get(session)!==pending || last?.event.type!=='turn/end') return
-      const result=turnOutcome(last.event).result
-      pending.value=result==='forked' ? undefined : result==='completed' ? 'completed' : 'error'
-      persistOutcomes()
-      syncConnections()
-    } catch { /* Older hosts may not provide history. */ }
+    pending.reading=(async()=>{
+      try {
+        const page=await ctx.sessionController.page({address:{kind:'session',sessionId:session},maxMessages:8},AbortSignal.timeout(8000))
+        if (outcomes.get(session)!==pending || nativeEntries.get(session)?.updatedAt!==pending.stamp) return false
+        const last=page.records.findLast(record=>['turn/start','turn/end'].includes(record.event?.type))
+        if (last?.event.type==='turn/end') {
+          const {result}=turnOutcome(last.event)
+          pending.value=['forked','unknown'].includes(result) ? undefined : result==='completed' ? 'completed' : 'error'
+        }
+        pending.checked=true
+        if (pending.value) {
+          persistOutcomes()
+          syncConnections()
+        }
+        return true
+      } catch { return false }
+    })()
+    try { return await pending.reading }
+    finally { delete pending.reading }
   }
 
-  const requestedOutcomes=new Set()
-  function requestOutcome(session) {
-    requestedOutcomes.add(session)
-    void fillRecentOutcomes()
-  }
   let checkingHistory=false
   async function fillRecentOutcomes() {
     if (checkingHistory || !ctx.sessionController?.page) return
@@ -1155,17 +1174,12 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
       for (const catalogue of exposed.values()) {
         for (const entry of catalogue.values()) recent.set(entry.id,entry)
       }
-      const initial=[...recent.values()].sort((a,b)=>b.updatedAt-a.updatedAt).slice(0,50)
-      for (const entry of initial) requestedOutcomes.add(entry.id)
-      for (const id of requestedOutcomes) {
-        requestedOutcomes.delete(id)
-        const entry=nativeEntries.get(id)
-        if (!entry || ![...exposed.values()].some(rows=>rows.has(id))) continue
+      for (const entry of [...recent.values()].sort((a,b)=>b.updatedAt-a.updatedAt).slice(0,50)) {
         if (disposed || identity!==owner) break
+        if (![...exposed.values()].some(rows=>rows.has(entry.id))) continue
+        // A failed background read is retried only when that row is requested.
         const current=nativeEntries.get(entry.id)
-        const known=outcomes.get(entry.id)
-        if (!current || current.running || known?.value || (known && known.stamp===current.updatedAt)) continue
-        await readLastOutcome(entry.id)
+        if (current && !current.running && outcomes.get(entry.id)?.stamp!==current.updatedAt) await readLastOutcome(entry.id)
       }
     } finally { checkingHistory=false }
   }
@@ -1263,7 +1277,8 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
     }
     exposed = new Map([...workspaces].map(scope=>[scope,new Map()]))
     for (const [id, nativeEntry] of nativeEntries) {
-      const entry={...nativeEntry,outcome:outcomes.get(id)?.value}
+      const known=outcomes.get(id)
+      const entry={...nativeEntry,outcome:known?.stamp===nativeEntry.updatedAt ? known?.value : undefined}
       if (!isAvailable(id)) continue
       const groups = memberships.get(id)
       if (groups) {
@@ -1354,7 +1369,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
             await ctx.workspaceRegistry.archiveSession(session)
             return true
           } finally {archiving=false}
-        }) : undefined, commandsService,(provider,model)=>imageLimits.get(provider)?.[model]?.supportsImage,requestOutcome))
+        }) : undefined, commandsService,(provider,model)=>imageLimits.get(provider)?.[model]?.supportsImage,readLastOutcome))
       }
     }
   }
@@ -1408,7 +1423,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
         if (cache?.payload?.owner===fingerprint) {
           for (const [id,value,stamp] of cache.payload.entries??[]) {
             const entry=nativeEntries.get(id)
-            if (entry && !entry.running && entry.updatedAt===stamp && ['completed','error'].includes(value)) outcomes.set(id,{value})
+            if (entry && !entry.running && entry.updatedAt===stamp && ['completed','error'].includes(value)) outcomes.set(id,{value,stamp,checked:true})
           }
         }
       }

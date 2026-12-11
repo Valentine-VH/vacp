@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
-import { Alert, Button, Flex, Typography } from 'antd'
+import { Button, Flex, Typography } from 'antd'
 import { ArrowLeftOutlined } from '@ant-design/icons'
-import { PetCompanion, useMobileViewport, type PetState } from '@vacp/mobile-ui'
+import { PetCompanion, useMobileViewport, useServiceRecovering, type PetState } from '@vacp/mobile-ui'
 import { Conversations, Welcome, type ConversationsProps, type WelcomeProps } from '@ant-design/x'
 import { useWorkbench } from '../../mobile/transport'
 import { ChatComposer, type ChatComposerProps } from './ChatComposer'
@@ -46,11 +46,11 @@ export function ChatHeading({title,subtitle,actions}:{title:string;subtitle?:Rea
 }
 
 export function ChatReconnect({attempt,onRetry}:{attempt:number;onRetry:()=>void}) {
-  if (attempt<=0) return null
+  const recovering=useServiceRecovering()
+  if (recovering || attempt<=0) return null
   const stopped=attempt>3
-  return <Alert showIcon type={stopped?'warning':'info'}
-    title={stopped?'自动重连已停止':`正在重连（${attempt}/3）…`}
-    action={stopped && <Button size="small" onClick={onRetry}>重新连接</Button>}/>
+  return stopped ? <Button size="small" onClick={onRetry}>重连会话</Button> :
+    <Typography.Text type="secondary" role="status">{`会话重连中（${attempt}/3）`}</Typography.Text>
 }
 
 export function ChatPanel({ composer, composerNode, composerFooter, conversations, conversationActions, conversationFilter, conversationFooter, welcome, header, status, empty, sidePanel, backLabel='返回 Chat 会话列表',

@@ -1,3 +1,4 @@
+import { useServiceRecovering } from '@vacp/mobile-ui'
 import { Activity, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Flex, Form, Input, Segmented, Typography, theme } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
@@ -95,6 +96,7 @@ export function MobileWorkbench({ transport, service, manage, updateSettings, se
     viewport.addEventListener('resize',resize)
     return ()=>viewport.removeEventListener('resize',resize)
   },[])
+  const recovering=useServiceRecovering()
   const insecureWeb=!manage && !window.isSecureContext
   const [user,setUser] = useState<User>()
   const [busy,setBusy] = useState(true)
@@ -147,7 +149,7 @@ export function MobileWorkbench({ transport, service, manage, updateSettings, se
       {insecureWeb ? <div className="mw-auth"><span className="mw-brand"><span className="vacp-whale" aria-hidden="true"/>VACP</span><h1>连接工作台</h1><p>请使用 HTTPS 网页登录。仅提供 HTTP 的服务可以在 VACP APK 中配对，使用证书指纹建立加密通道。</p></div> : user ? <Dashboard key={user.id} {...{user,transport,api,service,manage,logout,updateSettings,notificationSettings,notifyChatCompletion,notifyTeamCompletion}} /> :
         <div className="mw-auth"><span className="mw-brand"><span className="vacp-whale" aria-hidden="true"/>VACP</span><div className="mw-auth-form">
           <h1>登录工作台</h1>{service && <p>{service}</p>}
-          {error && <Alert type="error" title={error} action={<Button type="text" onClick={()=>setAttempt(n=>n+1)}>重试连接</Button>} />}
+          {error && !recovering && <Alert type="error" title={error} action={<Button type="text" onClick={()=>setAttempt(n=>n+1)}>重试连接</Button>} />}
           {transport.authorization && <Segmented block aria-label="登录方式" value={loginMode} onChange={value=>{setLoginMode(value);setError('')}}
             options={[{value:'password',label:'账号密码'},{value:'code',label:'授权码登录'}]}/>}
           {transport.authorization && loginMode==='code' ? <AuthorizationCodeLogin authorization={transport.authorization} onLogin={setUser}/> : <Form layout="vertical" onFinish={login} requiredMark={false}>
@@ -225,6 +227,12 @@ function Dashboard({user,transport,api,service,manage,logout,updateSettings,noti
     window.addEventListener('hashchange',change)
     return ()=>window.removeEventListener('hashchange',change)
   },[])
+  const recovering=useServiceRecovering()
+  useEffect(()=>{
+    const refresh=()=>setReload(n=>n+1)
+    window.addEventListener('vacp-reconnected',refresh)
+    return ()=>window.removeEventListener('vacp-reconnected',refresh)
+  },[])
   const [returnToAgent,setReturnToAgent]=useState(false)
   useNativeBack('page',page==='chat' && returnToAgent,()=>go('agent'))
   function go(next:Page){setReturnToAgent(false);setPage(next);window.location.hash=next}
@@ -250,7 +258,7 @@ function Dashboard({user,transport,api,service,manage,logout,updateSettings,noti
       }}>{spaces.length ? spaces.map(item=><option key={item.id} value={item.id}>{item.name}</option>) : <option value="">无工作空间</option>}</select><DownOutlined aria-hidden="true"/></label></header>
     {!manage && user.platformRole==='super_admin' && <CertificateLoginNotice api={api}/>}
     <section key={spaceId} style={{display:'contents'}}>
-      {error && <Alert type="warning" title={error} action={<Button size="small" onClick={()=>setReload(n=>n+1)}>重试</Button>}/>}
+      {error && !recovering && <Alert type="warning" title={error} action={<Button size="small" onClick={()=>setReload(n=>n+1)}>重试</Button>}/>}
       <CachedTab active={page==='chat'}><ChatWorkbench key={initialDevice?.visit} api={tabApi}
         initialDevice={initialDevice?.workspaceId===spaceId ? initialDevice?.id : undefined}
         initialDeviceView={initialDevice?.workspaceId===spaceId ? initialDevice?.view : undefined} workspace={space} user={user} feed={roomFeed}/></CachedTab>

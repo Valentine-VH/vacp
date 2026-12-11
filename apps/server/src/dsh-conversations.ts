@@ -377,6 +377,10 @@ function receive(device: Device, msg: Record<string, unknown>) {
     } else change.finish()
     return
   }
+  if (msg.type==='status-response') {
+    device.statusQueries.get(msg.id)?.(msg.checked===true)
+    return
+  }
   if (msg.type==='model-response') {
     const pending=device.modelQueries.get(msg.id)
     if (pending && (pending.archive || device.sessions.has(pending.session))) pending.finish(msg.result)
@@ -538,6 +542,7 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
       if (devices.get(key) === device) devices.delete(key)
       for (const watch of device.watches.values()) watch.end()
       for (const query of device.modelQueries.values()) query.finish()
+      for (const finish of device.statusQueries.values()) finish(false)
       for (const query of device.historyQueries.values()) query.finish()
       for (const query of device.commandQueries.values()) query.finish()
       for (const query of device.forkQueries.values()) query.finish()
@@ -579,7 +584,7 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
           lastSeen: Date.now(), teamNode, workspace: msg.workspace, ws, ready: false, files: msg.files === true,
           sessions: new Map(), watches: new Map(), prompts: new Map(), teamFiles:new Map(), canCreate: false,
           modelRouting: msg.modelRouting===true,modelPicker:msg.modelPicker===true,modelQueries:new Map(),
-          historyQueries:new Map(),history:msg.history===true,historyRounds:msg.historyRounds===true,
+          statusAck:msg.statusAck===true,statusQueries:new Map(),historyQueries:new Map(),history:msg.history===true,historyRounds:msg.historyRounds===true,
           steer:msg.steer===true,chatImages:msg.chatImages===true,chatFiles:msg.chatFiles===true,chatFileInfo:msg.chatFileInfo===true,renameChat:msg.renameChat===true,archiveChat:msg.archiveChat===true,
           queueDock:msg.queueDock===true,slashCommands:msg.slashCommands===true,queueEdit:msg.queueEdit===true,
           stopChat:msg.stopChat===true,
@@ -1056,8 +1061,23 @@ export class DshConversationsController {
   async refreshStatus(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
     @Param('device') id:string,@Param('session') session:string) {
     const {device}=await getDevice(req,workspace,id,session)
-    tell(device,{type:'status-request',session})
-    return {requested:true}
+    const requestId=randomUUID()
+    const packet={type:'status-request',session,id:requestId}
+    if (!device.statusAck) return {requested:tell(device,packet),checked:false}
+    if (device.statusQueries.size>=8) return {requested:false,checked:false}
+    let requested=false
+    const checked=await new Promise<boolean>(resolve=>{
+      const timer=setTimeout(()=>finish(false),10000)
+      function finish(value:boolean) {
+        clearTimeout(timer)
+        device.statusQueries.delete(requestId)
+        resolve(value)
+      }
+      device.statusQueries.set(requestId,finish)
+      requested=tell(device,packet)
+      if (!requested) finish(false)
+    })
+    return {requested,checked}
   }
 
   @Get(':device/:session/history')

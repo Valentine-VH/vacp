@@ -4,7 +4,7 @@ import { useSyncExternalStore, useLayoutEffect, useEffect, useState, lazy, Suspe
 import { theme } from 'antd'
 import { XProvider } from '@ant-design/x'
 import chatZhCN from '@ant-design/x/es/locale/zh_CN'
-import { ConnectionWait, useAppearance, useMobileViewport } from '@vacp/mobile-ui'
+import { ConnectionRecoveryContext, ConnectionWait, useAppearance, useMobileViewport } from '@vacp/mobile-ui'
 import zhCN from 'antd/locale/zh_CN'
 import App from './App'
 import 'antd/dist/reset.css'
@@ -43,10 +43,10 @@ function Console() {
     components: { Table: { headerBg: night ? '#172b30' : '#f6f8fd', headerColor: night ? '#dbefea' : '#34425e' } },
   }}>
     {attempt>0 && <ConnectionWait stopped={attempt>3} retry={()=>void reconnectBackend()}/>}
-    <div style={{display:'contents'}}>
+    <ConnectionRecoveryContext.Provider value={attempt>0}>
     {hash.split('?')[0]==='authorize' ? <Suspense fallback={null}><ClientAuthorization key={hash} hash={hash}/></Suspense> :
       (mobile || (import.meta.env.DEV && new URLSearchParams(location.search).get('view')==='mobile')) && ['', 'chat','agent-teams','agent','more'].includes(hash) ? <Suspense fallback={null}><Workbench transport={webTransport}/></Suspense> : <App />}
-    </div>
+    </ConnectionRecoveryContext.Provider>
   </XProvider>
 }
 createRoot(document.getElementById('app')!).render(<Console />)

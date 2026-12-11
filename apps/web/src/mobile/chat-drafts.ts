@@ -56,3 +56,25 @@ export function persistChatDraft(drafts:Drafts,channel:string) {
     localStorage.setItem(scope,JSON.stringify(rows.slice(-16)))
   } catch { /* Keep the in-memory draft when storage is unavailable. */ }
 }
+
+export function saveDraft(drafts: Drafts | undefined, key: string, change: Partial<Draft>) {
+  if (!drafts || !key) return
+  const previous=drafts.get(key)
+  const updated = { ...previous, ...change }
+  if (('text' in change && previous?.text!==change.text) || ('files' in change && previous?.files!==change.files) ||
+    ('target' in change && previous?.target!==change.target) || ('quote' in change && previous?.quote?.id!==change.quote?.id)) updated.version=(previous?.version??0)+1
+  drafts.delete(key)
+  if (updated.text || updated.files?.length || updated.attempt || updated.receipts?.length || updated.target || updated.quote) drafts.set(key,updated)
+  if (drafts.size>16) {const oldest=drafts.keys().next().value!;drafts.delete(oldest);persistChatDraft(drafts,oldest)}
+  persistChatDraft(drafts,key)
+}
+
+export function settleTeamDraft(drafts:Drafts,key:string,id:string,version:number|undefined) {
+  const draft=drafts.get(key)
+  if (draft?.attempt?.id!==id) return false
+  const unchanged=(draft.version??0)===version
+  saveDraft(drafts,key,unchanged
+    ? {attempt:undefined,text:'',files:undefined,target:undefined,quote:undefined}
+    : {attempt:undefined})
+  return unchanged
+}

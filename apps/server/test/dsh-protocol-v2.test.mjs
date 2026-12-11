@@ -6,6 +6,7 @@ import test from 'node:test'
 import { WebSocket } from 'ws'
 import { DshConversationsController, installDshConnector } from '../dist/dsh-conversations.js'
 import { pool } from '../dist/database.js'
+import {devices,deviceKey} from '../dist/agent-presence.js'
 import { digest } from '../dist/crypto.js'
 
 // 协议 v2 中继测试：fake 设备 WebSocket 直连 connector（不依赖插件实现），
@@ -67,7 +68,7 @@ test('v2 relay: capability bits, frame validation, queue edit/remove, command an
     state.sockets=sockets
     return state
   }
-  const full={steer:true,queueDock:true,queueEdit:true,slashCommands:true,forkChat:true,stopChat:true}
+  const full={statusAck:true,steer:true,queueDock:true,queueEdit:true,slashCommands:true,forkChat:true,stopChat:true}
   const v2=connect(tokenA,'session',full)
   const legacy=connect(tokenB,'legacy',{steer:true,queueDock:true})
   const quiet=connect(tokenC,'quiet',{steer:true,queueDock:true,queueEdit:true,forkChat:true,slashCommands:true})
@@ -101,6 +102,20 @@ test('v2 relay: capability bits, frame validation, queue edit/remove, command an
     {status:409})
   await assert.rejects(api.steerQueued(req(ownerCookie),undefined,'legacy','legacy',{itemId:'q1',action:'remove'}),{status:409})
 
+  await t.test('status refresh distinguishes checked, busy and unacknowledged legacy requests',async()=>{
+    v2.respond=msg=>({type:'status-response',id:msg.id,checked:true})
+    assert.deepEqual(await api.refreshStatus(req(ownerCookie),undefined,'device','session'),{requested:true,checked:true})
+    assert.match(v2.requests.at(-1).id,/^[a-f0-9-]{36}$/)
+    v2.respond=msg=>({type:'status-response',id:msg.id,checked:false})
+    assert.deepEqual(await api.refreshStatus(req(ownerCookie),undefined,'device','session'),{requested:true,checked:false})
+    assert.deepEqual(await api.refreshStatus(req(ownerCookie),undefined,'legacy','legacy'),{requested:true,checked:false})
+    const device=devices.get(deviceKey('default','device'))
+    Object.defineProperty(device.ws,'bufferedAmount',{value:Number.MAX_SAFE_INTEGER,configurable:true})
+    try {
+      assert.deepEqual(await api.refreshStatus(req(ownerCookie),undefined,'device','session'),{requested:false,checked:false})
+      assert.equal(device.statusQueries.size,0)
+    } finally { delete device.ws.bufferedAmount }
+  })
   // ---- PUT queue：steer 向后兼容（不带 action 字段）----
   v2.respond=msg=>({type:'receipt',id:msg.id,status:'accepted'})
   assert.deepEqual(await api.steerQueued(req(ownerCookie),undefined,'device','session',{itemId:'q1'}),{status:'accepted'})
