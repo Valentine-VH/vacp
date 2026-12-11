@@ -23,7 +23,8 @@ import { Conversations } from '@ant-design/x'
 import { ChatReconnect } from './components/chat/ChatPanel'
 import {AgentDeviceViewSwitch,loginDevices,type AgentDeviceView,type PluginLogin} from './AgentPluginLogins'
 import {ChatStarters} from './components/chat/ChatStarters'
-import { ServerLinkContext, useWorkbench, useWorkbenchSelection, watch, saveDraft, chatRequestId, useThreadBack, type Api, type Drafts } from './mobile/transport'
+import { ServerLinkContext, useWorkbench, useWorkbenchSelection, saveDraft, chatRequestId, useThreadBack, type Api, type Drafts } from './mobile/transport'
+import { mobileBackgroundGraceMs, watch } from './mobile/watch'
 import { dropHistoryCache, historyPageSize, readHistoryCache, readHistoryPage, writeHistoryCache } from './components/chat/history-cache'
 import { DshSessionDot, dshSessionStatus, type DshSessionStatus } from './dsh-session-status'
 import {AgentTagLabel,type AgentTag} from './AgentTags'
@@ -831,7 +832,8 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
       advertised=new Map(cached.map(m=>[m.seq,m]))
       return cached.length?path+'?known='+cached.map(m=>m.cacheTag).join('-'):path
     }
-    const listen = chatStream?.listen ?? ((path:string,data:(text:string)=>void,lost:(n:number)=>void,url:()=>string)=>watch(transport,path,data,lost,false,url))
+    const listen = chatStream?.listen ?? ((path:string,data:(text:string)=>void,lost:(n:number)=>void,requestPath:()=>string)=>
+      watch(transport,path,data,lost,{backgroundGraceMs:compact ? mobileBackgroundGraceMs : 0,requestPath}))
     return listen(channel+'/stream', data => {
       const frame=JSON.parse(data) as Frame
       switch (frame.type) {
@@ -968,7 +970,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
           break
       }
     },attempt=>{setConnected(false);setStreamAttempt(attempt)},requestPath)
-  }, [channel, online, transport, streamRevision, chatStream])
+  }, [channel, online, transport, streamRevision, chatStream, compact])
 
   useEffect(()=>{
     if (!connected || !modelPicker) return

@@ -14,7 +14,8 @@ import { TeamHostSettings } from '../TeamHostSettings'
 import { TeamCompletionNotifications, type TeamCompletion } from './TeamCompletionNotifications'
 import { teamFeed } from './team-refresh'
 import { openChatDrafts, forgetChatDrafts } from './chat-drafts'
-import { ServerLinkContext, type ServerLink, WorkbenchContext, watch, type Api, type User, type WorkbenchTransport } from './transport'
+import { ServerLinkContext, type ServerLink, WorkbenchContext, type Api, type User, type WorkbenchTransport } from './transport'
+import { mobileBackgroundGraceMs, watch } from './watch'
 import { createChatCompletionStream } from './chat-completion-stream'
 import '@vacp/mobile-ui/style.css'
 import './workbench.css'
@@ -194,11 +195,11 @@ function Dashboard({user,transport,api,service,manage,logout,updateSettings,noti
   const serviceOrigin=useContext(ServerLinkContext)?.origin??window.location.origin
   const baseContext=useMemo(()=>({transport,compact:true,drafts:openChatDrafts(serviceOrigin,user.id),navigation:new Map<string,string>()}),[transport,spaceId,serviceOrigin,user.id])
   const chatStream=useMemo(()=>notifyChatCompletion && createChatCompletionStream(
-    (path,receive,lost,requestPath)=>watch(transport,path,receive,lost,true,requestPath),notifyChatCompletion
+    (path,receive,lost,requestPath)=>watch(transport,path,receive,lost,{backgroundGraceMs:mobileBackgroundGraceMs,requestPath}),notifyChatCompletion
   ),[transport,spaceId,notifyChatCompletion])
   useEffect(()=>()=>chatStream?.close(),[chatStream])
   const backgroundTeam=Boolean(notifyTeamCompletion)
-  const roomFeed=useMemo(()=>teamFeed(transport,api,backgroundTeam),[transport,api,backgroundTeam,spaceId])
+  const roomFeed=useMemo(()=>teamFeed(transport,api,backgroundTeam,mobileBackgroundGraceMs),[transport,api,backgroundTeam,spaceId])
   const ctx=useMemo(()=>({...baseContext,chatStream}),[baseContext,chatStream])
   const tabApi:Api=useMemo(()=>{
     let devices:Promise<unknown>|undefined
