@@ -1198,6 +1198,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
       const result=await api<{status:string}>(channel+'/messages','POST',{id,text:'继续',mode:'queue'})
       if (result.status==='accepted') {
         setContinued(seq)
+        onAccepted?.()
       } else if (result.status==='rejected') {
         drafts?.delete(key)
         setNotice('DSH 拒绝接收继续请求，请检查原会话状态。')
