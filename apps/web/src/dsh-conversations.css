@@ -317,3 +317,18 @@
 
 /* 执行轨迹行内的工具/命令参数摘要 */
 .dsh-trajectory-detail {flex:0 1 220px;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
+
+.dsh-session-group { min-width:0; }
+.dsh-session-group > h2 { margin:0; font:inherit; }
+.dsh-group-toggle {
+  display:flex; width:100%; align-items:center; gap:6px; padding:8px 2px;
+  border:0; background:transparent; color:inherit; text-align:start; font:inherit; font-weight:600; cursor:pointer;
+}
+.dsh-group-toggle > span:not(.anticon) { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dsh-group-toggle > small { font-weight:normal; }
+.dsh-group-toggle:disabled { cursor:default; }
+.dsh-desktop-filters { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px; }
+.dsh-desktop-filters .ant-select { grid-column:1/-1; }
+.dsh-desktop-list-actions { display:flex; align-items:center; justify-content:space-between; }
+.desktop-chat-workbench .dsh-session-group .vacp-chat-conversation-button { display:flex; align-items:center; gap:6px; }
+.dsh-mobile-session-list .dsh-group-toggle { min-height:44px; }

@@ -604,6 +604,7 @@ export async function migrateIdentity() {
     ALTER TABLE vacp_remote_prompts ADD COLUMN IF NOT EXISTS wire_id uuid,
       ADD COLUMN IF NOT EXISTS device_route text, ADD COLUMN IF NOT EXISTS native_session text;
     CREATE UNIQUE INDEX IF NOT EXISTS vacp_remote_prompt_wire ON vacp_remote_prompts(wire_id) WHERE wire_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS vacp_remote_prompt_sent ON vacp_remote_prompts(user_id,device_route,workspace_id,native_session,created_at DESC) WHERE status='accepted';
     CREATE TABLE IF NOT EXISTS vacp_file_relay_settings (
       singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
       enabled boolean NOT NULL DEFAULT true,

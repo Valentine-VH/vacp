@@ -82,8 +82,8 @@ export function conversationDateGroup(value?:string|number,today = new Date()):s
   return age < 0 ? '其他日期' : '更早'
 }
 
-export function RecentConversations({title,items,listKey,visible,actions,notice,footer,empty,onSelect,disabled,rowActions,searchable=true,containerRef}:{
-  containerRef?:Ref<HTMLElement>
+export function RecentConversations({title,items,listKey,visible,actions,notice,footer,empty,onSelect,disabled,rowActions,searchable=true,containerRef,hideTitle=false}:{
+  containerRef?:Ref<HTMLElement>;hideTitle?:boolean
   title:string;items:RecentConversation[];listKey:string;visible:number;actions?:ReactNode;notice?:ReactNode;footer?:ReactNode
   empty:{title:string;description?:string};onSelect:(id:string)=>void;disabled?:boolean
   rowActions?:(id:string)=>ConversationAction[];searchable?:boolean
@@ -117,7 +117,7 @@ export function RecentConversations({title,items,listKey,visible,actions,notice,
     }
   })
   return <section ref={containerRef} className="mw-recents" aria-label={title}>
-    <div className="mw-section"><h2>{title}</h2>{actions}</div>
+    {!hideTitle && <div className="mw-section"><h2>{title}</h2>{actions}</div>}
     {notice}
     {searchable && (items.length > pageSize || query) && <Input type="search" allowClear prefix={<SearchOutlined/>}
       className="mw-conversation-search" aria-label="搜索会话标题" placeholder="搜索会话标题" value={query}

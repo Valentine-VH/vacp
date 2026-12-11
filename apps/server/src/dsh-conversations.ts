@@ -768,12 +768,19 @@ export class DshConversationsController {
     const sources = online
       .filter(device=>visibleGroups(device,access.userId).some(item=>item.id===group))
       .sort((a,b)=>Number(b.workspace===defaultScope)-Number(a.workspace===defaultScope) || a.workspace.localeCompare(b.workspace))
-    const sessions = new Map<string,ReturnType<typeof sessionView> & {scope:string}>()
+    const sessions = new Map<string,ReturnType<typeof sessionView> & {scope:string;lastSentAt?:number}>()
     for (const source of sources) {
-      for (const session of source.sessions.values()) {
-        if (session.groups.includes(group) && !sessions.has(session.id)) {
-          sessions.set(session.id,{...sessionView(source,access,session),scope:source.workspace})
-        }
+      const visible=[...source.sessions.values()].filter(session=>session.groups.includes(group) && !sessions.has(session.id))
+      if (!visible.length) continue
+      const {rows}=await pool.query<{native_session:string;sent_at:Date}>(`
+        SELECT native_session, max(created_at) AS sent_at FROM vacp_remote_prompts
+        WHERE user_id=$1 AND device_route=$2 AND workspace_id IS NOT DISTINCT FROM $3::uuid
+          AND status='accepted' AND native_session=ANY($4::text[])
+        GROUP BY native_session
+      `,[access.userId,id,source.workspace===defaultScope?null:source.workspace,visible.map(session=>session.id)])
+      const sent=new Map(rows.map(row=>[row.native_session,row.sent_at.getTime()]))
+      for (const session of visible) {
+        sessions.set(session.id,{...sessionView(source,access,session),scope:source.workspace,lastSentAt:sent.get(session.id)})
       }
     }
     return { available:sources.length>0,syncedAt:sources.length ? Math.max(...sources.map(source=>source.catalogueAt??0)) : undefined,unavailableReason:sources.length ? undefined : online.length ? 'unauthorized' : 'offline',createScope:sources.find(source=>canCreateIn(source,group,access.userId))?.workspace,
