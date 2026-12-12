@@ -996,6 +996,7 @@ export function mountQuestionBridge(ctx,connected) {
 
 export function mountRemoteConversations(ctx, readAccount, run, instance, prepareSessionModel, allowLocalResources=()=>true) {
   const key = 'vacp-remote/' + ctx.profileContext.name
+  const outcomesKey = 'vacp-outcomes/' + ctx.profileContext.name
   const connected = new Map()
   const questions=mountQuestionBridge(ctx,connected)
   // 运行时探测宿主命令服务：避免 inject 硬依赖，服务缺席时斜杠命令能力位为 false。
@@ -1018,7 +1019,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
     const owner=identity
     const entries=Array.from(outcomes,([id,item])=>[id,item.value,item.stamp])
       .filter(([,value,stamp])=>value && Number.isFinite(stamp)).sort((a,b)=>b[2]-a[2]).slice(0,2000)
-    outcomeWrites=outcomeWrites.then(()=>ctx.credentials.modifyRecord(key+'/outcomes',async()=>({
+    outcomeWrites=outcomeWrites.then(()=>ctx.credentials.modifyRecord(outcomesKey,async()=>({
       kind:'grant',payload:{owner,entries}
     }))).catch(()=>ctx.logger?.warn?.('无法保存会话状态'))
   }
@@ -1419,7 +1420,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
       outcomes.clear()
       if (fingerprint) {
         await outcomeWrites
-        const cache=await ctx.credentials.readRecord(key+'/outcomes').catch(()=>undefined)
+        const cache=await ctx.credentials.readRecord(outcomesKey).catch(()=>undefined)
         if (cache?.payload?.owner===fingerprint) {
           for (const [id,value,stamp] of cache.payload.entries??[]) {
             const entry=nativeEntries.get(id)

@@ -13,6 +13,12 @@
 
 客户端使用插件账号令牌访问 `GET /api/v1/agent-plugin-auth/account/workspaces/:workspaceId/plugins` 读取 VACP 安装包版本，通过同一路径下的 `/:id/versions/:version/download` 下载。客户端的「插件仓库」通过 `/sources` 浏览工作空间的第三方插件来源。OpenCode 的安装包包含仓库工具及终端客户端，详见 [OpenCode 插件说明](../opencode/README.md)。
 
+### DSH 启动时报告 VACP 凭据键格式错误
+
+如果崩溃报告包含 `credential key "vacp-remote/desktop/outcomes" must be "<scope>/<id>"`，凭据服务会在插件更新器启动前退出。请先退出使用同一凭据库的 DSH 进程，在原目录备份 `~/.dsh/.credentials.yaml` 并保留其访问权限。在 `records` 下将 `vacp-remote/desktop/outcomes:` 重命名为 `vacp-outcomes/desktop:`，保留缩进、记录值和单独的授权记录 `vacp-remote/desktop:`。其他 profile 使用报告中的实际名称。如果目标键已经存在，请先核对两份记录，避免覆盖。
+
+恢复后使用 DSH 插件管理器安装 B35 或更高构建，再启用 VACP。必要时可暂时禁用旧版 VACP 来完成安装。B35 读写的会话状态键符合 DSH 的两段格式。
+
 ### DSH 同版本更新
 
 插件版本保留 `0.0.1`。发布新版代码时递增 `plugins/dsh/package.json` 的正整数 `vacpBuild`，再运行 `pnpm deploy:pairing`。包内构建号和按包 SHA-256 保存的发布记录来自同一份 manifest。重复部署同一构建不会触发客户端更新。
