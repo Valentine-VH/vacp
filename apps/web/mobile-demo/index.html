@@ -4,9 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="theme-color" content="#f1f2f4" />
-    <title>VACP · 移动端风格演示</title>
+    <title>VACP 移动工作台 · 本地示例</title>
+    <style>
+      aside.demo-note { background: #21375a; color: white; font: 13px/28px system-ui, sans-serif; text-align: center; }
+      #app .mobile-workbench { height: calc(min(100dvh, var(--mw-visible-height, 100dvh)) - 28px); }
+    </style>
   </head>
   <body>
+    <aside class="demo-note">本地示例 · 无需登录 · 附件不上传 · 刷新还原消息</aside>
     <div id="app"></div>
     <script type="module" src="/src/mobile-demo/index.tsx"></script>
   </body>

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Segmented } from 'antd'
 import DshConversations from './DshConversations'
-import { AgentTeams } from './AgentTeams'
+import { AgentTeams } from './mobile/secondary-pages'
 import { DesktopChatWorkbench } from './components/chat/ChatPanel'
 import { useWorkbench, type Api, type User } from './mobile/transport'
 import type { TeamRoomFeed } from './mobile/team-room-feed'
@@ -20,6 +20,9 @@ export default function ChatWorkbench({workspace,user,api,initialDevice,initialD
           memberChatsOnly writable={workspace.role!=='viewer'} canManage={false} api={api} feed={feed}/>
       : <DshConversations key={workspace?.id} workspaceId={workspace?.id} api={api} user={user}
           initialDevice={initialDevice} initialDeviceView={initialDeviceView} initialSession={initialSession}/>
-  return compact ? <>{channelSwitch}{conversations}</> :
+  return compact ? <>
+    <header className="mw-heading mw-chat-heading"><h1>会话</h1>{channelSwitch}</header>
+    {conversations}
+  </> :
     <DesktopChatWorkbench title="Chat" controls={channelSwitch}>{conversations}</DesktopChatWorkbench>
 }

@@ -1,10 +1,46 @@
 window.__ModuleLoader__.load({
   id: '@vacp/dsh-vacp',
   factory(require) {
-    const { createElement: h, Fragment, useEffect, useRef, useState } = require('react')
+    const { createElement: h, Fragment, useEffect, useRef, useState, useSyncExternalStore } = require('react')
     const { Button, Input, IconLinkOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
     const path = '/api/vacp-plugin/account'
     const panelId = 'vacp-account'
+    const consoleId = 'vacp-console'
+    const consoleSearch = '?view=dsh-console'
+    // The plugin is shipped independently of the web app. Restore only known console routes.
+    const consolePages = new Set([
+      'chat', 'agent-teams', 'projects', 'workspace', 'skills', 'mcp', 'models', 'agent', 'plugin-market', 'apps', 'more',
+      'system-status', 'system-workspaces', 'system-teams', 'system-users', 'system-roles', 'system-menus',
+      'system-file-cache', 'system-certificates',
+    ])
+    const consolePreference = 'vacp.console.enabled'
+    const browser = globalThis.dshDesktop?.protocolVersion === 1 ? globalThis.dshDesktop.browser : undefined
+    const consoleListeners = new Set()
+    let consoleEnabled = false
+    try { consoleEnabled = Boolean(browser && localStorage.getItem(consolePreference) === '1') } catch {}
+    // Non-secret partition namespace. Never reuse the general browser or an earlier plugin login.
+    function partitionKey(renew = false) {
+      if (!browser) return ''
+      const key = 'vacp.console.partition'
+      const id = crypto.randomUUID()
+      try {
+        const saved = sessionStorage.getItem(key)
+        if (!renew && saved) return saved
+        sessionStorage.setItem(key, id)
+      } catch { /* The in-memory key still isolates this renderer. */ }
+      return id
+    }
+    let consoleSession = partitionKey()
+    let lastConsolePage
+    function observeConsole(listener) {
+      consoleListeners.add(listener)
+      return () => consoleListeners.delete(listener)
+    }
+    function resetConsole() {
+      consoleSession = partitionKey(true)
+      lastConsolePage = undefined
+      for (const listener of consoleListeners) listener()
+    }
 
     async function request(method, body, signal, url = path) {
       const timeoutSignal = AbortSignal.timeout(15000)
@@ -696,6 +732,166 @@ window.__ModuleLoader__.load({
         error && h('p',{role:'alert',className:'vacp-notice'},error))
     }
 
+    function ConsoleSwitch() {
+      const enabled = useSyncExternalStore(observeConsole, () => consoleEnabled)
+      const [error, setError] = useState('')
+      function toggle(event) {
+        const next = event.target.checked
+        try { localStorage.setItem(consolePreference, next ? '1' : '0') }
+        catch { setError('无法保存本机偏好，请检查 DSH 存储权限。'); return }
+        setError('')
+        consoleEnabled = next
+        resetConsole()
+      }
+      return h(Fragment, null,
+        h('label', { className:'vacp-startup-row' },
+          h('span', null, h('strong', null, 'VACP-Console'),
+            h('small', { className:'vacp-muted' }, browser
+              ? '在侧栏显示 Web 控制台。首次打开需在面板内登录，关闭开关后不再复用该会话。'
+              : '需要支持内置浏览器的 DSH 桌面版。')),
+          h('input', { type:'checkbox', role:'switch', 'aria-label':'VACP-Console', className:'vacp-chat-switch',
+            checked:enabled, disabled:!browser, onChange:toggle })),
+        error && h('div', { role:'alert', className:'vacp-notice' }, error))
+    }
+
+    function ConsoleIcon() {
+      return h('svg', { width:16, height:16, viewBox:'0 0 16 16', fill:'none', stroke:'currentColor',
+        strokeWidth:1.35, 'aria-hidden':true },
+        h('rect', { x:1.5, y:2, width:13, height:12, rx:2.25 }), h('path', { d:'M2 5.5h12M6 6v8' }))
+    }
+
+    // DSH owns guest security policy. Attach the reserved blank document first, then navigate.
+    function ConsoleGuest({ target, onFailure }) {
+      const mount = useRef(null)
+      const [loading, setLoading] = useState(true)
+      useEffect(() => {
+        const lifetime = new AbortController()
+        const { signal } = lifetime
+        let lease, guest
+        const release = id => void browser.release(id).catch(() => {})
+        const fail = message => { if (!signal.aborted) onFailure(message) }
+        const timeout = setTimeout(() => fail('打开控制台超时，请检查 Web 服务和网络。'), 20000)
+        function rememberPage(url) {
+          // Keep the previous page while authorizing. Never retain an authorization request or setup URL.
+          if (url.origin !== target.origin || url.pathname !== '/' || url.search !== consoleSearch) return
+          if (consolePages.has(url.hash.slice(1))) {
+            lastConsolePage = { partition:target.partition, hash:url.hash }
+          } else if (!url.hash) lastConsolePage = undefined
+        }
+        async function open() {
+          const reservation = await browser.acquire(target.partition)
+          if (signal.aborted) return release(reservation.lease)
+          lease = reservation.lease
+          guest = document.createElement('webview')
+          guest.setAttribute('name', lease)
+          guest.setAttribute('partition', reservation.partition)
+          guest.setAttribute('src', 'about:blank#' + lease)
+          guest.setAttribute('aria-label', 'VACP Web 控制台')
+          guest.addEventListener('dom-ready', () => {
+            const hash = lastConsolePage?.partition === target.partition ? lastConsolePage.hash : ''
+            void guest.loadURL(target.origin + '/' + consoleSearch + hash).catch(error => {
+              if (error?.code !== 'ERR_ABORTED') fail('无法加载控制台，请检查服务地址和网络。')
+            })
+          }, { once:true, signal })
+          guest.addEventListener('did-navigate', event => {
+            if (event.url === 'about:blank#' + lease) return
+            if (!URL.canParse(event.url) || new URL(event.url).origin !== target.origin) {
+              fail('页面已离开当前 VACP 服务，请检查服务地址。')
+            } else if (event.httpResponseCode >= 400) {
+              fail('Web 控制台返回 HTTP ' + event.httpResponseCode + '。')
+            } else {
+              clearTimeout(timeout)
+              rememberPage(new URL(event.url))
+              setLoading(false)
+            }
+          }, { signal })
+          guest.addEventListener('did-navigate-in-page', event => {
+            if (event.isMainFrame && URL.canParse(event.url)) rememberPage(new URL(event.url))
+          }, { signal })
+          guest.addEventListener('did-fail-load', event => {
+            if (event.isMainFrame && event.errorCode !== -3) fail('控制台加载失败，请检查 Web 服务和网络。')
+          }, { signal })
+          guest.addEventListener('render-process-gone', () => fail('控制台已停止响应，请重新加载。'), { signal })
+          mount.current.append(guest)
+        }
+        void open().catch(() => fail('无法启动 DSH 内置浏览器，请检查桌面版是否支持。'))
+        return () => {
+          clearTimeout(timeout)
+          lifetime.abort()
+          guest?.remove()
+          if (lease) release(lease)
+        }
+      }, [target, onFailure])
+      return h('div', { className:'vacp-console-guest', ref:mount },
+        loading && h('div', { role:'status', className:'vacp-console-state' }, '正在打开 Web 控制台…'))
+    }
+
+    function ConsolePanel({ layout }) {
+      const session = useSyncExternalStore(observeConsole, () => consoleSession)
+      const [revision, refresh] = useState(0)
+      const [target, setTarget] = useState(null)
+      const [error, setError] = useState('')
+      const [confirmed, confirm] = useState('')
+      useEffect(() => {
+        const controller = new AbortController()
+        const { signal } = controller
+        setError('')
+        setTarget(null)
+        if (!consoleEnabled) return
+        request('GET', undefined, signal).then(({ account }) => {
+          if (signal.aborted) return
+          if (!account) return setError('请先在 VACP 中选择服务并登录。')
+          const url = new URL(account.address)
+          if (!['http:', 'https:'].includes(url.protocol) || url.origin !== account.address) {
+            return setError('当前服务地址无效，请在 VACP 设置中检查。')
+          }
+          const insecure = url.protocol === 'http:' && !['localhost','127.0.0.1','[::1]'].includes(url.hostname)
+          setTarget({ session, origin:url.origin, insecure,
+            partition:JSON.stringify([consoleId, session, url.origin, account.email]) })
+        }).catch(err => { if (!signal.aborted) setError(err.message) })
+        return () => controller.abort()
+      }, [session, revision])
+      const current = target?.session === session ? target : null
+      const warning = current?.insecure && confirmed !== current.partition
+      return h('section', { className:'vacp-console', 'aria-label':'VACP-Console' },
+        h('header', null, h(ConsoleIcon), h('strong', null, 'VACP-Console'),
+          h('span', { className:'vacp-muted', title:current?.origin }, current?.origin),
+          h(Button, { variant:'ghost', onClick:() => refresh(n => n+1) }, '重新加载'),
+          h(Button, { variant:'outline', onClick:() => layout.selectPanel(panelId) }, 'VACP 设置')),
+        error ? h('div', { className:'vacp-console-state', role:'alert' }, error)
+        : !current ? h('div', { className:'vacp-console-state', role:'status' }, '正在读取当前服务…')
+        : warning ? h('div', { className:'vacp-console-state' },
+          h('strong', null, '此服务通过 HTTP 打开网页'),
+          h('span', null, 'Web 登录不经过插件加密通道，账号和密码可能以明文传输。建议使用 HTTPS。'),
+          h(Button, { variant:'outline', onClick:() => confirm(current.partition) }, '继续打开'))
+        : h(ConsoleGuest, { target:current, onFailure:setError }))
+    }
+
+    function installConsole(ctx) {
+      let removeMenu, removePanel
+      function remove() {
+        removeMenu?.()
+        removePanel?.()
+        removeMenu = removePanel = undefined
+      }
+      function sync() {
+        if (consoleEnabled && !removeMenu) {
+          removePanel = ctx.slots.inject('main', () => ctx.slots.register({
+            name:'main', key:consoleId,
+          }, () => h(ConsolePanel, { layout:ctx.layout })))
+          removeMenu = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+            name:'sidebar.panellist', id:consoleId, order:20.5, label:'VACP-Console',
+          }, ConsoleIcon))
+        } else if (!consoleEnabled && removeMenu) {
+          if (ctx.layout.panelInfo.getSnapshot().activePanelId === consoleId) ctx.layout.selectPanel(panelId)
+          remove()
+        }
+      }
+      sync()
+      const unsubscribe = observeConsole(sync)
+      return () => { unsubscribe(); remove() }
+    }
+
     function DesktopSettings() {
       const url='/api/vacp-plugin/desktop-startup'
       const [state,setState]=useState(null)
@@ -718,6 +914,7 @@ window.__ModuleLoader__.load({
         catch(err){setState(previous);setError(err.message)} finally {setBusy(false)}
       }
       return h('section',{className:'vacp-card vacp-resource-list','aria-label':'本机配置'},
+        h(ConsoleSwitch),
         h('label',{className:'vacp-startup-row'},
           h('span',null,h('strong',null,'开机自启'),h('small',{className:'vacp-muted'},
             state?.supported?'登录系统时启动此实例 · '+state.label
@@ -756,6 +953,7 @@ window.__ModuleLoader__.load({
         setBusy(true)
         try {
           await request('POST',{address:target},undefined,path+'/services')
+          resetConsole()
           setAddress(target ?? '')
           setLoginAlias(undefined)
           setLoginRoute(undefined)
@@ -825,6 +1023,7 @@ window.__ModuleLoader__.load({
         setMessage('')
         try {
           const data = await request(method, body)
+          resetConsole()
           setState(data)
           setMessage(data.message ?? '')
           setUpdateAvailable(false)
@@ -1005,12 +1204,26 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist', id: panelId, order: 20, label: 'VACP',
         }, () => h(IconLinkOutlineRegular, { size: 16, 'aria-hidden': true })))
+        ctx.inject(['layout'], scope => {
+          scope.effect(() => installConsole(scope), 'VACP Console sidebar')
+        })
       },
     }
     function installAccountStyle() {
       const style = document.createElement('style')
       style.dataset.pluginCss = '@vacp/dsh-vacp/vacp-account.css'
       style.textContent = `
+        .vacp-console { display:flex; flex-direction:column; height:100%; min-height:0; min-width:0;
+          color:var(--dsw-alias-label-primary); font-size:14px; }
+        .vacp-console > header { display:flex; align-items:center; gap:10px; padding:10px 16px;
+          border-bottom:1px solid var(--dsw-alias-border-l2); flex:none; }
+        .vacp-console > header > span { flex:1; min-width:0; font-size:12px; white-space:nowrap;
+          text-overflow:ellipsis; overflow:hidden; }
+        .vacp-console-guest { position:relative; flex:1; min-height:0; }
+        .vacp-console-guest webview { display:flex; width:100%; height:100%; }
+        .vacp-console-state { margin:auto; display:flex; flex-direction:column; gap:14px; text-align:center;
+          align-items:center; max-width:440px; padding:24px; line-height:1.6; }
+        .vacp-console-guest > .vacp-console-state { position:absolute; inset:0; justify-content:center; pointer-events:none; }
         .vacp-page {
           --vacp-field-height: 38px;
           --vacp-card-gap: clamp(12px, 3vw, 20px);

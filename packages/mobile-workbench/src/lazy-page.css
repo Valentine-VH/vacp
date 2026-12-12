@@ -1,0 +1,21 @@
+.vacp-page-unavailable {
+  max-width: 28rem;
+  margin: auto;
+  padding: clamp(20px, 6vh, 64px) 20px;
+  text-align: center;
+  color: var(--ink, #162238);
+  font: 15px/1.6 system-ui, sans-serif;
+}
+.vacp-page-unavailable strong {font-size: 18px;}
+.vacp-page-unavailable p {margin: 8px 0 18px;}
+.vacp-page-unavailable button {
+  min-height: 44px;
+  padding: 0 20px;
+  border: 1px solid currentColor;
+  border-radius: 10px;
+  color: var(--accent, #254ad6);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+html[data-mobile-mode="night"] .vacp-page-unavailable {--ink: #eff8f5; --accent: #77edbf;}

@@ -1,8 +1,14 @@
 import { backendFetch } from './backendConnection'
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
-import { Alert, Button, Card, Drawer, Empty, Form, Input, Layout, Menu, Modal, Select, Space, Spin, Table, Tag, Typography } from 'antd'
-import { ApiOutlined, AppstoreOutlined, ClusterOutlined, FolderOpenOutlined, MessageOutlined,
-  MobileOutlined, RobotOutlined, SettingOutlined, TeamOutlined, ToolOutlined } from '@ant-design/icons'
+import { Suspense, useEffect, useMemo, useState } from 'react'
+import { lazyPage } from '@vacp/mobile-workbench/lazy-page'
+import { Alert, Button, Card, Empty, Form, Input, Layout, Modal, Select, Space, Spin, Table, Tabs, Tag, Typography } from 'antd'
+import { PlusOutlined } from '@ant-design/icons'
+import { consoleDirectory, systemSections } from '../../server/src/console-directory'
+import { ConsoleNavigation } from './ConsoleNavigation'
+import { preferredSpace, rememberSpace } from './navigation'
+import { TabNavigation } from '@vacp/mobile-workbench/navigation'
+import { mobilePage, routeKey } from '@vacp/mobile-workbench/routes'
+import { fixedMobileEntry, workbenchUrl } from './mobile/entry'
 import { AppearanceSettings, PetCompanion, useMobileViewport } from '@vacp/mobile-ui'
 import { Skills } from './Skills'
 import { McpServices } from './McpServices'
@@ -15,13 +21,13 @@ import { AndroidAppDownload, ConnectedApps } from './AndroidAppDownload'
 import { AgentTeams } from './AgentTeams'
 import { ProjectBoard, type PendingChat } from './ProjectBoard'
 import { WorkspaceProjects } from './WorkspaceProjects'
-import { SystemAdmin, platformRoleLabel, systemSections, type PlatformRole } from './SystemAdmin'
+import { SystemAdmin, platformRoleLabel, type PlatformRole } from './SystemAdmin'
 import { CertificateLoginNotice, SystemCertificates } from './SystemCertificates'
 import { openChatDrafts, forgetChatDrafts } from './mobile/chat-drafts'
-import { WorkbenchContext, webApi, webTransport, type Draft } from './mobile/transport'
-import { version } from '../../../package.json'
+import { WorkbenchContext, type Draft } from './mobile/transport'
+import { webApi, webTransport } from './webTransport'
 
-const ChatWorkbench = lazy(() => import('./ChatWorkbench'))
+const ChatWorkbench = lazyPage(() => import('./ChatWorkbench'))
 
 type User = { id: string; email: string; nickname?:string|null; platformRole: PlatformRole }
 type Member = { email: string; role: string }
@@ -32,49 +38,26 @@ const roleLabels: Record<string, string> = {
   owner: '所有者', admin: '管理员', maintainer: '维护', member: '默认用户', viewer: '只读',
 }
 const roleLabel = (role: string) => roleLabels[role] ?? role
-const sections = [
-  { key: 'workspace', label: '工作空间', icon:<FolderOpenOutlined /> },
-  { key: 'chat', label: 'Chat', icon:<MessageOutlined /> },
-  { key: 'agent-teams', label: 'Team', icon:<TeamOutlined /> },
-  { key: 'projects', label: '项目', icon:<AppstoreOutlined /> },
-  { key: 'agent', label: 'Agent', icon:<RobotOutlined /> },
-  { key: 'plugin-market', label: '插件', icon:<ApiOutlined /> },
-  { key: 'apps', label: 'App', icon:<MobileOutlined /> },
-  { key: 'tools', label: '工具', icon:<ToolOutlined />, children: [
-    { key: 'mcp', label: 'MCP' },
-    { key: 'skills', label: 'Skill' },
-  ] },
-  { key: 'models', label: '模型', icon:<ClusterOutlined /> },
-]
-const pages = sections.flatMap(item => item.children ?? [item])
-const mobilePages = [
-  { key: 'chat', label: 'Chat', icon: MessageOutlined },
-  { key: 'agent-teams', label: 'Team', icon: TeamOutlined },
-  { key: 'projects', label: '项目', icon: AppstoreOutlined },
-  { key: 'agent', label: 'Agent', icon: RobotOutlined },
-]
-const sectionDescriptions: Record<string,string> = {
-  workspace: '管理空间设置、成员和角色权限。',
-  chat: '按授权范围新建或继续 DSH 会话。',
-  agent: '查看已登录的 Agent 客户端和设备。',
-  'plugin-market': '查看 DeepSeek Harness 和 OpenCode 的插件版本、安装包和安装指南。',
-  apps: '查看已连接的移动设备，下载 Android 工作台。',
-  'agent-teams': '在当前工作空间组织成员与 Agent，开展群聊和私聊。',
-  projects: '处理会话请求，跟踪任务进展并验收交付。',
-  skills: '发现技能、审核版本，并管理当前空间可用的技能。',
-  mcp: '管理工作空间的 MCP 地址、认证与启用状态。',
-  models: '统一配置上游模型、网关 Key 与请求频率。',
+function sectionFromUrl(): string {
+  const key = routeKey(window.location.hash)
+  return consoleDirectory.find(section => section.key === key)?.key ?? 'workspace'
 }
-function sectionFromUrl() {
-  const key = window.location.hash.slice(1)
-  return [...pages,...systemSections].find(section => section.key === key)?.key ?? 'workspace'
-}
-
 function bootstrapTokenFromUrl() {
   return new URLSearchParams(window.location.hash.slice(1)).get('setup')
 }
 
 const api=webApi
+
+// This query flag controls layout only. Embedded and standalone consoles have separate preferences.
+const embeddedConsole = new URLSearchParams(window.location.search).get('view') === 'dsh-console'
+const navPreference = embeddedConsole ? 'vacp.navigation.dsh' : 'vacp.navigation.web'
+function initialNavCollapsed() {
+  try {
+    const saved = localStorage.getItem(navPreference)
+    if (saved === 'icons' || saved === 'full') return saved === 'icons'
+  } catch { /* Storage can be unavailable in a private browser. */ }
+  return embeddedConsole
+}
 
 export default function App() {
   const mobile = useMobileViewport()
@@ -92,8 +75,7 @@ export default function App() {
   const [pendingChat,setPendingChat]=useState<PendingChat>()
   useEffect(()=>{if(section!=='chat')setPendingChat(undefined)},[section])
   useEffect(()=>{setPendingChat(undefined)},[selected])
-  const [openMenus, setOpenMenus] = useState<string[]>([])
-  const [moreOpen, setMoreOpen] = useState(false)
+  const [navCollapsed, setNavCollapsed] = useState(initialNavCollapsed)
   const [creating, setCreating] = useState(false)
   const [bootstrapToken, setBootstrapToken] = useState(bootstrapTokenFromUrl)
   const [authForm] = Form.useForm<Credentials>()
@@ -105,27 +87,25 @@ export default function App() {
   const canCreateWorkspace = isSuper || user?.platformRole === 'admin'
   const systemPage = isSuper ? systemSections.find(item => item.key === section) : undefined
   const activeSection = section.startsWith('system-') && !systemPage ? 'workspace' : section
-  const parentMenu = systemPage ? 'system' : sections.find(item => item.children?.some(child => child.key === activeSection))?.key
-  const showNavigation = Boolean(user && (workspace || isSuper))
+  const page = consoleDirectory.find(item => item.key === activeSection)
+  const showNavigation = Boolean(user)
   const can = (permission: string) => workspace?.permissions.includes(permission) ?? false
-  const menuItems = [...sections.filter(item => item.key !== 'models' || can('members:manage')),
-    ...(isSuper ? [{key:'system',label:'系统',icon:<SettingOutlined />,children:[...systemSections]}] : [])]
   const roles = can('admins:manage') ? ['member', 'maintainer', 'viewer', 'admin'] : ['member', 'maintainer', 'viewer']
+
+  function toggleNavigation() {
+    setNavCollapsed(!navCollapsed)
+    try { localStorage.setItem(navPreference, navCollapsed ? 'full' : 'icons') } catch { /* Keep the change for this page. */ }
+  }
 
   function navigate(key: string) {
     setSection(key)
-    setMoreOpen(false)
-    setNotice('')
-    setError('')
     window.location.hash = key
-    if (window.matchMedia('(max-width: 760px)').matches) window.scrollTo(0, 0)
   }
 
   function logout() {
     return run(async () => {
       await api('auth/logout', 'POST')
       if(user) forgetChatDrafts(window.location.origin,user.id)
-      setMoreOpen(false)
       setUser(undefined)
       setSpaces([])
       await selectSpace()
@@ -150,16 +130,15 @@ export default function App() {
   async function selectSpace(next?: Workspace) {
     setMembers([])
     setSelected(next?.id ?? '')
-    memberForm.resetFields()
     if (next?.permissions.includes('members:read')) {
       setMembers(await api<Member[]>('workspaces/' + next.id + '/members'))
     }
   }
 
-  async function refreshSpaces(preferred?: string) {
+  async function refreshSpaces(preferred?: string, account = user) {
     const result = await api<Workspace[]>('workspaces')
     setSpaces(result)
-    await selectSpace(result.find(item => item.id === preferred) ?? result[0])
+    await selectSpace(account && preferredSpace(result, window.location.origin, account.id, preferred))
   }
 
   useEffect(() => {
@@ -172,9 +151,14 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (parentMenu) setOpenMenus(keys => keys.includes(parentMenu) ? keys : [...keys,parentMenu])
-  }, [activeSection,parentMenu])
+    if (user && selected) rememberSpace(window.location.origin, user.id, selected)
+  }, [user?.id, selected])
 
+  useEffect(() => {
+    window.scrollTo(0, 0)
+    setNotice('')
+    setError('')
+  }, [activeSection])
   useEffect(() => {
     let needsRestore=true
     let restoring=false
@@ -185,8 +169,9 @@ export default function App() {
         const session=await backendFetch('/api/v1/auth/me',{method:'GET',cache:'no-store'})
         if(session.status===401){needsRestore=false;return}
         if(!session.ok)throw Error('无法恢复会话')
-        setUser(await session.json())
-        await refreshSpaces()
+        const account: User = await session.json()
+        setUser(account)
+        await refreshSpaces(undefined, account)
         needsRestore=false
       }).finally(()=>{restoring=false})
     }
@@ -208,9 +193,10 @@ export default function App() {
           setBootstrapToken(null)
         }
       }
-      setUser(await api<User>('auth/login', 'POST', values))
+      const account = await api<User>('auth/login', 'POST', values)
+      setUser(account)
       authForm.resetFields()
-      await refreshSpaces()
+      await refreshSpaces(undefined, account)
     })
   }
 
@@ -237,7 +223,9 @@ export default function App() {
     })
   }
 
-  return <Layout className={showNavigation ? 'console-shell console-shell--workspace' : 'console-shell'} data-section={user && activeSection}>
+  return <WorkbenchContext.Provider value={workbench}>
+  <Layout className={showNavigation ? 'console-shell console-shell--workspace' : 'console-shell'} data-section={user && activeSection}
+    data-nav-collapsed={showNavigation && navCollapsed || undefined}>
     {context}
     <Modal title="最近 50 条所有权交接记录" open={historyOpen} footer={null}
       onCancel={() => { setHistoryOpen(false); setHistory([]) }}>
@@ -255,6 +243,8 @@ export default function App() {
     }}>跳到主要内容</a>}
     <Layout.Header className="console-header">
       {!showNavigation && <span className="console-brand"><span className="vacp-whale" aria-hidden="true" />VACP</span>}
+      {!showNavigation && !embeddedConsole && (mobile || fixedMobileEntry(window.location)) &&
+        <Button type="link" href={fixedMobileEntry(window.location) ? '#chat' : workbenchUrl('chat')}>返回移动工作台</Button>}
       {mobile && !showNavigation && <details className="login-appearance"><summary>外观与角色</summary><AppearanceSettings /></details>}
       {showNavigation && <span className="console-brand console-mobile-brand"><span className="vacp-whale" aria-hidden="true" />VACP</span>}
       {user && <Space wrap className="console-workspace-controls">
@@ -262,42 +252,18 @@ export default function App() {
           disabled={busy || !spaces.length} className="console-workspace-select"
           options={spaces.map(item => ({ value: item.id, label: item.name + ' · ' + roleLabel(item.role) }))}
           onChange={id => void run(() => selectSpace(spaces.find(item => item.id === id)))} />
-        {canCreateWorkspace && <Button className={showNavigation ? 'console-desktop-action' : undefined} disabled={busy} onClick={() => { setError(''); setCreating(true) }}>新建工作空间</Button>}
+        {canCreateWorkspace && <Button icon={<PlusOutlined/>} className="console-desktop-action" disabled={busy} onClick={() => { setError(''); setCreating(true) }}>新建工作空间</Button>}
       </Space>}
-      {user && <Space wrap className={showNavigation ? 'console-desktop-action' : undefined}>
+      {user && <Space className="console-desktop-action console-account">
         <span className="console-account-name" title={user.email}>{user.nickname?.trim() || user.email}</span>
         {user.platformRole !== 'user' && <Tag color={isSuper ? 'purple' : 'blue'}>{platformRoleLabel(user.platformRole)}</Tag>}
         <Button disabled={busy} onClick={() => void logout()}>退出</Button>
       </Space>}
     </Layout.Header>
-    {showNavigation && <nav className="console-navigation" aria-label="工作空间导航">
-      <span className="console-brand"><span className="vacp-whale" aria-hidden="true" />VACP</span>
-      <Menu mode="inline" inlineIndent={16} selectedKeys={[activeSection]} openKeys={openMenus} onOpenChange={setOpenMenus}
-        items={menuItems} onClick={({ key }) => navigate(key)} />
-      <small className="console-version" aria-label={`VACP 版本 ${version}`}>v{version}</small>
-    </nav>}
-    {showNavigation && <nav className="console-mobile-nav" aria-label="手机导航">
-      {mobilePages.map(({key,label,icon:Icon}) => <button key={key} type="button"
-        aria-current={activeSection===key ? 'page' : undefined} onClick={() => navigate(key)}>
-        <Icon aria-hidden="true" /><span>{label}</span>
-      </button>)}
-      <button type="button" aria-haspopup="dialog" aria-expanded={moreOpen}
-        data-active={!mobilePages.some(item => item.key===activeSection) || undefined} onClick={() => setMoreOpen(true)}>
-        <AppstoreOutlined aria-hidden="true" /><span>更多</span>
-      </button>
-    </nav>}
-    {showNavigation && user && <Drawer title="更多" placement="bottom" size="min(70dvh, 560px)" open={moreOpen}
-      onClose={() => setMoreOpen(false)} className="console-mobile-menu">
-      <Typography.Text className="console-mobile-email">{user.email}</Typography.Text>
-      <AppearanceSettings />
-      <Menu mode="inline" inlineIndent={14} selectedKeys={[activeSection]} openKeys={openMenus} onOpenChange={setOpenMenus}
-        items={menuItems.filter(item => !mobilePages.some(page => page.key===item.key))} onClick={({key}) => navigate(key)} />
-      <Space wrap className="console-mobile-menu-actions">
-        {canCreateWorkspace && <Button disabled={busy} onClick={() => { setMoreOpen(false); setError(''); setCreating(true) }}>新建工作空间</Button>}
-        <Button disabled={busy} onClick={() => { setMoreOpen(false); void logout() }}>退出</Button>
-        <Typography.Text type="secondary">v{version}</Typography.Text>
-      </Space>
-    </Drawer>}
+    {showNavigation && !mobile && <ConsoleNavigation active={activeSection} isSuper={isSuper} permissions={workspace?.permissions}
+      collapsed={navCollapsed} toggle={toggleNavigation} navigate={navigate}/>}
+    {showNavigation && mobile && <TabNavigation className="console-mobile-nav"
+      page={mobilePage(activeSection) ?? 'more'} onSelect={navigate}/>}
     <Modal title="新建工作空间" open={creating} footer={null} destroyOnHidden
       onCancel={() => { if (!busy) setCreating(false) }}>
       {error && <Alert type="error" title={error} showIcon />}
@@ -333,42 +299,35 @@ export default function App() {
           <Typography.Paragraph style={{ marginTop: 12, marginBottom: 0 }}>新账户密码至少 8 个字符。</Typography.Paragraph>
         </Card> : <>
           {isSuper && <CertificateLoginNotice key={user.id} api={api} managing={activeSection==='system-certificates'}/>}
-          {systemPage && <section className="console-page-intro" aria-labelledby="console-page-title">
-            <div className="console-page-context">系统 <span>超管</span></div>
-            <h1 id="console-page-title">{systemPage.label}</h1>
-          </section>}
-          {workspace && !systemPage && !['chat','agent-teams'].includes(activeSection) && <section className="console-page-intro" aria-labelledby="console-page-title">
-            {mobile && <PetCompanion />}
-            <div className="console-page-context">{workspace.name} <span>{roleLabel(workspace.role)}</span></div>
-            <h1 id="console-page-title">{pages.find(item => item.key === activeSection)?.label}</h1>
-            <p>{sectionDescriptions[activeSection]}</p>
-          </section>}
+          {page && (workspace || systemPage || activeSection === 'apps') && !['chat','agent-teams'].includes(activeSection) &&
+            <section className="console-page-intro" aria-labelledby="console-page-title">
+              {mobile && <PetCompanion />}
+              <h1 id="console-page-title">{page.label}</h1>
+              <p>{page.description}</p>
+            </section>}
           {!workspace && !systemPage && !busy && !['chat','apps'].includes(activeSection) && <Card><Empty description="你还没有工作空间">
             <Space>
               {canCreateWorkspace && <Button type="primary" onClick={() => { setError(''); setCreating(true) }}>创建第一个工作空间</Button>}
               <Button href="#chat">打开 Chat</Button>
             </Space>
           </Empty></Card>}
-          {workspace && activeSection === 'workspace' && isSuper && <WorkspaceProjects key={workspace.id} workspaceId={workspace.id} api={api}/>}
-          {workspace && activeSection === 'workspace' && <Card title={workspace.name} extra={<Space wrap>
-            <Tag>{roleLabel(workspace.role)}</Tag>
-            {can('ownership:history') && <Button disabled={busy} onClick={() => void showOwnershipHistory()}>交接记录</Button>}
-          </Space>}>
-            {can('workspace:rename') && <Form key={workspace.id + workspace.name} layout="vertical" disabled={busy}
-              initialValues={{ name: workspace.name }} onFinish={({ name }) => void run(async () => {
-                await api('workspaces/' + selected, 'PATCH', { name })
-                await refreshSpaces(selected)
-              }, '工作空间名称已保存')}>
-              <Form.Item label="工作空间名称" name="name" rules={[{ required: true, whitespace: true }]}><Input maxLength={80} /></Form.Item>
-              <Button htmlType="submit">保存名称</Button>
-            </Form>}
-            {can('members:read') && <>
-              <Typography.Title level={4}>成员</Typography.Title>
-              <Table<Member> rowKey="email" dataSource={members} loading={busy}
+          {workspace && activeSection === 'workspace' && <Tabs key={workspace.id} className="console-section-tabs" items={[
+            ...(can('members:read') ? [{ key: 'members', label: '成员与权限', children: <Card>
+              {can('members:manage') && <Form form={memberForm} clearOnDestroy className="console-member-form" layout="vertical" disabled={busy} initialValues={{ role: 'member' }}
+                onFinish={values => void run(async () => {
+                  await api('workspaces/' + selected + '/members', 'PUT', values)
+                  memberForm.resetFields()
+                  await refreshSpaces(selected)
+                }, '成员角色已保存')}>
+                <Form.Item name="email" label="已注册用户邮箱" rules={[{ required: true, type: 'email' }]}><Input type="email" placeholder="输入成员的注册邮箱" /></Form.Item>
+                <Form.Item name="role" label="角色" rules={[{ required: true }]}><Select options={roles.map(value => ({ value, label: roleLabel(value) }))} /></Form.Item>
+                <Button type="primary" htmlType="submit">添加或更新成员</Button>
+              </Form>}
+              <Table<Member> rowKey="email" className="console-members" dataSource={members} loading={busy} size="middle" pagination={{hideOnSinglePage:true}}
                 columns={[
                   { title: '邮箱', dataIndex: 'email' },
                   { title: '角色', dataIndex: 'role', render: (value: string) => <Tag>{roleLabel(value)}</Tag> },
-                  { title: '操作', render: (_, member) => can('members:manage') && member.role !== 'owner' &&
+                  { title: '操作', hidden: !can('members:manage'), render: (_, member) => can('members:manage') && member.role !== 'owner' &&
                     (member.role !== 'admin' || can('admins:manage')) && <Space wrap>
                     <Select aria-label={`更改 ${member.email} 的角色`} value={member.role} disabled={busy}
                       options={roles.map(value => ({ value, label: roleLabel(value) }))}
@@ -391,50 +350,55 @@ export default function App() {
                       onClick={() => transferOwnership(member)}>转移所有权</Button>}
                     </Space> },
                 ]} />
-              {can('members:manage') && <Form form={memberForm} layout="vertical" disabled={busy} initialValues={{ role: 'member' }}
-                onFinish={values => void run(async () => {
-                  await api('workspaces/' + selected + '/members', 'PUT', values)
+            </Card> }] : []),
+            ...(isSuper ? [{ key: 'projects', label: '空间项目',
+              children: <WorkspaceProjects workspaceId={workspace.id} api={api}/> }] : []),
+            { key: 'details', label: '基本信息', children: <Card title={workspace.name} extra={<Tag>{roleLabel(workspace.role)}</Tag>}>
+              {can('workspace:rename') && <Form key={workspace.id + workspace.name} layout="vertical" disabled={busy}
+                initialValues={{ name: workspace.name }} onFinish={({ name }) => void run(async () => {
+                  await api('workspaces/' + selected, 'PATCH', { name })
                   await refreshSpaces(selected)
-                }, '成员角色已保存')}>
-                <Form.Item name="email" label="已注册用户邮箱" rules={[{ required: true, type: 'email' }]}><Input type="email" /></Form.Item>
-                <Form.Item name="role" label="角色" rules={[{ required: true }]}><Select options={roles.map(value => ({ value, label: roleLabel(value) }))} /></Form.Item>
-                <Button type="primary" htmlType="submit">添加或更新角色</Button>
+                }, '工作空间名称已保存')}>
+                <Form.Item label="工作空间名称" name="name" rules={[{ required: true, whitespace: true }]}><Input maxLength={80} /></Form.Item>
+                <Button htmlType="submit">保存名称</Button>
               </Form>}
-            </>}
-          </Card>}
+              {can('ownership:history') && <Button type="link" disabled={busy} onClick={() => void showOwnershipHistory()}>查看交接记录</Button>}
+            </Card> },
+          ]}/>}
           {workspace && activeSection === 'skills' && <Skills key={workspace.id} id={workspace.id} writable={can('tools:manage')} api={api} />}
-          {workspace && activeSection === 'agent' && <>
-            <Card title="已登录设备" extra={<Button href="#authorize">客户端授权</Button>}>
-              <AgentPluginLogins key={workspace.id} workspaceId={workspace.id} userId={user.id} api={api} canManageTags={can('members:manage')} />
-            </Card>
-            {workspace.role!=='viewer' && <TeamHostSettings key={'team-'+workspace.id} workspaceId={workspace.id} workspaceName={workspace.name} api={api}/>}
-            {can('tools:manage') && <DshResourceDefaults key={workspace.id} workspaceId={workspace.id} api={api}/>}
-          </>}
+          {workspace && activeSection === 'agent' && <Tabs key={workspace.id} className="console-section-tabs" items={[
+            { key: 'devices', label: '登录设备', children: <Card>
+              <AgentPluginLogins workspaceId={workspace.id} userId={user.id} api={api} canManageTags={can('members:manage')} />
+            </Card> },
+            ...(workspace.role!=='viewer' ? [{ key: 'team', label: 'Team 执行',
+              children: <TeamHostSettings workspaceId={workspace.id} workspaceName={workspace.name} api={api}/> }] : []),
+            ...(can('tools:manage') ? [{ key: 'defaults', label: 'DSH 默认资源',
+              children: <DshResourceDefaults workspaceId={workspace.id} api={api}/> }] : []),
+          ]}/>}
           {activeSection === 'chat' && <Suspense fallback={<Card><Spin aria-label="加载 Chat" /></Card>}>
-            <WorkbenchContext.Provider value={workbench}><ChatWorkbench workspace={workspace} user={user} api={api}
-              initialDevice={pendingChat?.deviceId} initialDeviceView={pendingChat?'space':undefined} initialSession={pendingChat}/></WorkbenchContext.Provider>
+            <ChatWorkbench workspace={workspace} user={user} api={api}
+              initialDevice={pendingChat?.deviceId} initialDeviceView={pendingChat?'space':undefined} initialSession={pendingChat}/>
           </Suspense>}
-          {workspace && activeSection==='projects' && <WorkbenchContext.Provider value={workbench}>
+          {workspace && activeSection==='projects' &&
             <ProjectBoard key={workspace.id} workspaceId={workspace.id} api={api} writable={workspace.role!=='viewer'}
-              onChat={chat=>{setPendingChat(chat);navigate('chat')}}/>
-          </WorkbenchContext.Provider>}
+              onChat={chat=>{setPendingChat(chat);navigate('chat')}}/>}
           {workspace && activeSection === 'plugin-market' && <PluginMarketplace key={workspace.id} workspaceId={workspace.id} writable={can('members:manage')} api={api} />}
           {activeSection === 'apps' && <ConnectedApps api={api}/>}
           {workspace && activeSection === 'apps' && <AndroidAppDownload key={workspace.id} workspaceId={workspace.id} api={api} />}
-          {workspace && activeSection === 'agent-teams' && <WorkbenchContext.Provider value={workbench}>
+          {workspace && activeSection === 'agent-teams' &&
             <AgentTeams key={workspace.id} workspaceId={workspace.id}
-              userId={user.id} userName={user.nickname??user.email} writable={workspace.role!=='viewer'} canManage={can('members:manage')} canMaintain={can('team:manage')} api={api} />
-          </WorkbenchContext.Provider>}
+              userId={user.id} userName={user.nickname??user.email} writable={workspace.role!=='viewer'} canManage={can('members:manage')} canMaintain={can('team:manage')} api={api} />}
           {workspace && activeSection === 'mcp' && <McpServices key={workspace.id} workspaceId={workspace.id}
             writable={can('tools:manage')} manageAccess={can('members:manage') || user.platformRole==='super_admin'} api={api} />}
           {workspace && activeSection === 'models' && (can('members:manage')
             ? <ModelGateway key={workspace.id} workspaceId={workspace.id} api={api} />
             : <Alert type="warning" title="需要工作空间管理员权限" showIcon />)}
           {systemPage?.key==='system-certificates' && <SystemCertificates api={api}/>}
-          {systemPage && systemPage.key!=='system-certificates' && <SystemAdmin key={systemPage.key} section={systemPage.key} api={api} userId={user.id}
+          {systemPage && systemPage.key!=='system-certificates' && <SystemAdmin key={systemPage.key} section={systemPage.key} api={api} userId={user.id} permissions={workspace?.permissions}
             onSelfChanged={async () => setUser(await api<User>('auth/me'))} />}
         </>}
       </Space>
     </Layout.Content>
   </Layout>
+  </WorkbenchContext.Provider>
 }

@@ -1,17 +1,11 @@
-export type Page = 'chat' | 'team' | 'agent'
-export type Route = { page: Page; id?: string }
-export type Actor = 'me' | 'lin' | 'dsh' | 'field' | 'build'
+import type { TraceEntry } from '../DshTrajectory'
 
-export const people: Record<Actor, { name: string; initials: string }> = {
-  me: { name: '我', initials: '我' },
-  lin: { name: '林澄', initials: '林' },
-  dsh: { name: '测试工作站', initials: 'DS' },
-  field: { name: '联调笔记本', initials: 'LT' },
-  build: { name: '构建设备', initials: 'CI' },
-}
+export const people = { me: '我', lin: '林澄', dsh: '测试工作站', field: '联调笔记本', build: '构建设备' }
+export type Actor = keyof typeof people
+type Agent = Exclude<Actor, 'me' | 'lin'>
 
-export type Device = {
-  actor: Actor
+type Device = {
+  actor: Agent
   instance: string
   platform: string
   online: boolean
@@ -24,10 +18,13 @@ export const devices: Device[] = [
   { actor: 'build', instance: 'a5e2819f', platform: 'Linux', online: false, groups: ['默认工作区'] },
 ]
 
-export type Message = { id: string; actor: Actor; time: string; text: string; files?: string[] }
+export type Message = {
+  id: string; actor: Actor; time: string; text: string; files?: string[]
+  agentReply?: string; replyToMessageId?: string
+}
 type Thread = { id: string; title: string; time: string; messages: Message[] }
-export type Session = Thread & { kind: 'chat'; device: Actor; group: string }
-export type Room = Thread & { kind: 'team'; members: Actor[] }
+export type Session = Thread & { kind: 'chat'; device: Agent; group: string }
+export type Room = Thread & { kind: 'team'; members: Actor[]; leader: Agent }
 export type Conversation = Session | Room
 
 export const initialThreads: Conversation[] = [
@@ -55,27 +52,70 @@ export const initialThreads: Conversation[] = [
     messages: [{ id: 'p1', actor: 'field', time: '10:18', text: '已记录小屏手机的键盘及返回手势表现。' }],
   },
   {
-    kind: 'team', id: 'mobile-team', title: '移动端联调', members: ['me', 'lin', 'dsh'], time: '10:38',
+    kind: 'team', id: 'mobile-team', title: '移动端联调', members: ['me', 'lin'], leader: 'dsh', time: '10:38',
     messages: [
-      { id: 't1', actor: 'lin', time: '10:35', text: '体验时留意会话切换，我来核对联调清单。' },
-      { id: 't2', actor: 'dsh', time: '10:38', text: '收到，已整理登录、附件和断线恢复三个验证点。' },
+      { id: 't1', actor: 'lin', time: '10:35', text: '体验时留意会话切换，我来核对联调清单。',
+        agentReply: '收到，已整理登录、附件和断线恢复三个验证点。' },
     ],
   },
   {
-    kind: 'team', id: 'device-team', title: '设备验收', members: ['me', 'lin', 'field'], time: '09:50',
+    kind: 'team', id: 'device-team', title: '设备验收', members: ['me', 'lin'], leader: 'field', time: '09:50',
     messages: [{ id: 't3', actor: 'lin', time: '09:50', text: '真机记录都放在这个房间里。' }],
   },
 ]
 
 export function excerpt(thread: Conversation) {
   const last = thread.messages[thread.messages.length - 1]
-  return last?.text || last?.files?.join('、') || '还没有消息'
+  return last?.agentReply || last?.text || last?.files?.join('、') || '还没有消息'
 }
 
 export function exampleReply(text: string, files: string[], kind: Conversation['kind']) {
   if (files.length) return '已在本地演示中显示附件名。可以继续发消息，检查附件与正文的排版。'
-  if (/重连|弱网/.test(text)) return '可以先发一条消息，切换网络，再核对会话里是否只保留了一份回复。'
-  if (/附件|文件/.test(text)) return '点击输入框旁的回形针选择文件，即可预览附件在消息里的显示效果。'
+  if (/重连|弱网/.test(text)) return '本地演示无需联网。发出消息后先返回会话列表，稍后再打开，就能看到完整回复。'
+  if (/附件|文件/.test(text)) return '点输入框旁的「＋」，选择「相册」或「文件」。发送前可以预览图片或移除附件。'
   if (kind === 'team') return '收到。这条记录留在本房间，大家可以继续补充移动端的联调结果。'
-  return '收到。下一步可以切到 Team 查看同事的联调记录，或在 Agent 里打开另一台设备的会话。'
+  return '收到。可以到「团队」查看同事的联调记录，也可以在「设备」中打开另一台设备的会话。'
+}
+
+export type Playback = { phase: 'thinking' | 'lookup' | 'writing'; draft: string }
+export const phaseMs = 700
+const summary = '本地演示 · 按消息内容和附件数量匹配页面内置的示例回复。'
+
+// Reserve the two positions between a prompt and a reply for the sample tool.
+// The catalogue and the transcript must use the same stable message numbers.
+const chatSeq = (index: number) => 3 * index + 1
+export function chatTail(thread: Session) {
+  const replySeqs = thread.messages.flatMap((m, i) => m.actor === 'me' ? [] : [chatSeq(i)])
+  return {lastSeq: thread.messages.length ? chatSeq(thread.messages.length - 1) : 0, replySeqs: replySeqs.slice(-8)}
+}
+
+export function roomRecent(thread: Room) {
+  return thread.messages.slice(-8).reverse().map((m, i) => ({
+    sequence: thread.messages.length - i, mine: m.actor === 'me', reply: !!m.agentReply,
+  }))
+}
+
+export function chatFrames(thread: Session, live?: Playback) {
+  const trace: TraceEntry[] = []
+  const messages = thread.messages.map((message, i, all) => {
+    const seq = chatSeq(i), time = Date.parse(message.time), own = message.actor === 'me'
+    trace.push({seq, time, type: own ? 'user/message' : 'assistant/message'})
+    const next = all[i + 1]
+    const phase = next ? (next.actor === 'me' ? undefined : 'writing') : live?.phase
+    if (own && (phase === 'lookup' || phase === 'writing')) {
+      trace.push({seq: seq + 1, time: time + phaseMs, type: 'tool/call', callId: message.id,
+        name: '匹配示例回复', detail: '仅查询页面内置的提示语'})
+      if (phase === 'writing') trace.push({seq: seq + 2, time: time + 2 * phaseMs, type: 'tool/result',
+        callId: message.id, result: 'success'})
+    }
+    return {seq, role: own ? 'user' : 'assistant', text: message.text,
+      reasoning: !own && all[i - 1]?.actor === 'me' ? summary : undefined,
+      author: {name: people[message.actor], own}, files: message.files?.map(name => ({name}))}
+  })
+  const thinking = live?.phase === 'thinking'
+  return [
+    {type: 'snapshot', running: !!live, thinking, draft: live?.draft ?? '', messages},
+    {type: 'telemetry', stats: {}, trace: trace.slice(-80)},
+    ...(live ? [{type: 'draft', thinking, reasoning: summary}] : []),
+  ]
 }

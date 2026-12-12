@@ -1,10 +1,13 @@
-import { useLayoutEffect, useRef, useState, type Ref, type ReactNode } from 'react'
-import { Alert, Button, Input, Modal } from 'antd'
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type Ref, type ReactNode } from 'react'
+import { Alert, Badge, Button, Input, Modal } from 'antd'
 import { Conversations, Welcome } from '@ant-design/x'
-import { EditOutlined, InboxOutlined, MessageOutlined, RollbackOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons'
+import { EditOutlined, InboxOutlined, MessageOutlined, PushpinFilled, PushpinOutlined, RollbackOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons'
 import { useNativeBack } from '@vacp/mobile-ui'
 import { useWorkbench } from '../../mobile/transport'
+import { hasDraft, pinFirst, unreadChat, unreadRoom, type DshTail, type RoomTail } from '../../mobile/conversation-index'
+import { MobileSheet } from '../../mobile/MobileSheet'
 import { SwipeActions } from '../SwipeActions'
+import { chatClock } from './message-time'
 import { ConversationStatus, type ConversationState } from './ConversationStatus'
 
 const pageSize = 5
@@ -44,7 +47,18 @@ export function ConversationListButton({ title, status, active, disabled, sessio
   </button>
 }
 
-type RecentConversation = {id:string;title:string;updatedAt?:number|string;detail?:string;icon?:ReactNode;status?:ConversationState|null}
+export type RecentConversation = {id:string;title:string;updatedAt?:number|string;detail?:string;icon?:ReactNode;status?:ConversationState|null
+  channel?:string; roomTail?:RoomTail; chatTail?:DshTail; userId?:string; blank?:boolean; allowPin?:boolean}
+const noop=()=>()=>{}
+const emptySnapshot=()=>undefined
+// A parent that needs the actual displayed rows (e.g. to refresh DSH
+// statuses) can own the page and pass preparedPage to RecentConversations.
+export function useConversationPage<T>(items:T[],key:(item:T)=>string,visible:number,trackPins=true) {
+  const {conversations}=useWorkbench()
+  const index=trackPins && items.length?conversations:undefined
+  useSyncExternalStore(index?.subscribe??noop,index?.snapshot??emptySnapshot)
+  return pinFirst(items,key,index,visible)
+}
 export type ConversationAction =
   | {kind:'rename';run:(title:string)=>Promise<void>}
   | {kind:'archive'|'restore';detail:string;run:()=>Promise<void>}
@@ -52,7 +66,8 @@ const actionLabels={rename:'重命名会话',archive:'归档会话',restore:'恢
 const actionIcons={rename:EditOutlined,archive:InboxOutlined,restore:RollbackOutlined}
 
 export function ConversationActionDialog({item,action,onClose}:{item:RecentConversation;action:ConversationAction;onClose:()=>void}) {
-  const [title,setTitle]=useState(item.title)
+  const originalTitle=item.blank?'':item.title
+  const [title,setTitle]=useState(originalTitle)
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
   useNativeBack('popup',true,()=>{if(!busy)onClose()})
@@ -69,15 +84,14 @@ export function ConversationActionDialog({item,action,onClose}:{item:RecentConve
   return <Modal title={actionLabels[action.kind]+(action.kind==='rename'?'':'？')} open
     okText={action.kind==='rename'?'保存':action.kind==='archive'?'确认归档':'恢复'} cancelText="取消"
     confirmLoading={busy} onCancel={()=>{if(!busy)onClose()}} onOk={apply}
-    okButtonProps={{disabled:action.kind==='rename' && (!title.trim() || title.trim()===item.title)}}>
+    okButtonProps={{disabled:action.kind==='rename' && (!title.trim() || title.trim()===originalTitle)}}>
     {action.kind==='rename'?<Input autoFocus autoComplete="off" aria-label="会话名称" maxLength={80} disabled={busy}
-      value={title} onChange={event=>setTitle(event.target.value)} onPressEnter={()=>{if(title.trim() && title.trim()!==item.title)void apply()}}/>
+      placeholder="输入会话名称" value={title} onChange={event=>setTitle(event.target.value)} onPressEnter={()=>{if(title.trim() && title.trim()!==originalTitle)void apply()}}/>
       :<p>「{item.title}」{action.detail}</p>}
     {error && <Alert showIcon type="error" title={error}/>}
   </Modal>
 }
 
-const clockFormat = new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})
 const dateFormat = new Intl.DateTimeFormat('zh-CN',{month:'short',day:'numeric'})
 
 function calendarDay(date:Date) {
@@ -94,39 +108,62 @@ export function conversationDateGroup(value?:string|number,today = new Date()):s
   return age < 0 ? '其他日期' : '更早'
 }
 
-export function RecentConversations({title,items,listKey,visible,actions,notice,footer,empty,onSelect,disabled,rowActions,searchable=true,containerRef,hideTitle=false}:{
-  containerRef?:Ref<HTMLElement>;hideTitle?:boolean
+export function RecentConversations({title,items,listKey,visible,actions,notice,footer,empty,onSelect,disabled,rowActions,searchable=true,containerRef,hideTitle=false,flat=false,preparedPage=false}:{
+  containerRef?:Ref<HTMLElement>;hideTitle?:boolean;flat?:boolean;preparedPage?:boolean
   title:string;items:RecentConversation[];listKey:string;visible:number;actions?:ReactNode;notice?:ReactNode;footer?:ReactNode
   empty:{title:string;description?:string};onSelect:(id:string)=>void;disabled?:boolean
   rowActions?:(id:string)=>ConversationAction[];searchable?:boolean
 }) {
-  const {navigation} = useWorkbench()
+  const {navigation,conversations,drafts} = useWorkbench()
+  const [menuId,setMenuId]=useState<string>()
+  const menu=items.find(item=>item.id===menuId)
+  useNativeBack('overlay',!!menu,()=>setMenuId(undefined))
   const searchKey = listKey+'/search'
   const [query,setQuery] = useState(()=>navigation?.get(searchKey)??'')
   const [opened,setOpened]=useState<string>()
   const [pending,setPending]=useState<{item:RecentConversation;action:ConversationAction}>()
   useNativeBack('popup',Boolean(opened),()=>setOpened(undefined))
   const term = searchable?query.trim().toLocaleLowerCase():''
-  const matches = items.filter(item=>item.title.toLocaleLowerCase().includes(term))
+  const matches = term?items.filter(item=>item.title.toLocaleLowerCase().includes(term)):items
+  const rows=useConversationPage(matches,item=>item.channel??'',visible,!preparedPage)
+  function itemActions(item:RecentConversation){
+    if(disabled)return []
+    const key=item.channel
+    const pinned=key && conversations?.get(key)?.pin
+    return [
+      ...(key && conversations && item.allowPin!==false && !item.blank ? [{
+        kind:'pin',label:pinned?'取消置顶':'置顶会话',icon:pinned?PushpinFilled:PushpinOutlined,
+        onSelect:()=>conversations.toggle(key),
+      }]:[]),
+      ...(rowActions?.(item.id)??[]).map(action=>({kind:action.kind,label:actionLabels[action.kind],icon:actionIcons[action.kind],
+        onSelect:()=>setPending({item,action})})),
+    ]
+  }
   const today = new Date()
-  const results = matches.slice(0,visible).map(item=>{
+  const results = rows.map(item=>{
     const group = conversationDateGroup(item.updatedAt,today)
     const updated = item.updatedAt != null ? new Date(item.updatedAt) : undefined
-    const available=disabled?[]:rowActions?.(item.id)??[]
+    const available=itemActions(item)
+    const entry=item.channel?conversations?.get(item.channel):undefined
+    const draft=item.channel ? drafts?.get(item.channel):undefined
+    const preview=hasDraft(draft) ? (draft?.text?.trim() || (draft?.files?.length?'[附件]':'引用消息')) : item.roomTail?.preview || item.chatTail?.preview
+    const unread=item.roomTail?unreadRoom(item.roomTail,entry?.seen,item.userId??''):unreadChat(item.chatTail??{},entry?.seen)
     const row=<button data-status-session={item.status ? item.id : undefined} type="button" disabled={disabled} className="mw-conversation">
         <span className="mw-conversation-icon"><span aria-hidden="true">{item.icon??<MessageOutlined/>}</span><ConversationStatus part="dot" status={item.status}/></span>
-        <span className="mw-conversation-text"><strong>{item.title}</strong>{item.detail && <small>{item.detail}</small>}
+        <span className="mw-conversation-text"><strong>{entry?.pin && <PushpinFilled className="mw-pin" aria-label="已置顶"/>}{item.title}</strong>
+          {preview && <small className="mw-row-preview">{hasDraft(draft) && <b>草稿 · </b>}{preview}</small>}
+          {item.detail && <small>{item.detail}</small>}
           <ConversationStatus part="label" status={item.status}/>
         </span>
-        {updated && Number.isFinite(updated.getTime()) && <time dateTime={updated.toISOString()} title={updated.toLocaleString('zh-CN')}>
-          {(group==='今天' || group==='昨天' ? clockFormat : dateFormat).format(updated)}
-        </time>}
+        <span className="mw-row-aside">{!item.blank && updated && Number.isFinite(updated.getTime()) && <time dateTime={updated.toISOString()} title={updated.toLocaleString('zh-CN')}>
+          {(group==='今天' || group==='昨天' ? chatClock : dateFormat).format(updated)}
+        </time>}{!!unread && <Badge count={unread} overflowCount={99} aria-label={unread+' 条未读'}/>}</span>
         <RightOutlined aria-hidden="true"/>
       </button>
     return {
-      key:item.id,group,disabled,
-      label:available.length?<SwipeActions actions={available.map(action=>({kind:action.kind,label:actionLabels[action.kind],icon:actionIcons[action.kind],
-        onSelect:()=>setPending({item,action})}))} open={opened===item.id}
+      key:item.id,group:entry?.pin?'置顶':item.blank?'未开始':group,disabled,
+      label:available.length?<SwipeActions actions={available} open={opened===item.id}
+        onLongPress={()=>{setOpened(undefined);setMenuId(item.id)}}
         onToggle={open=>setOpened(open?item.id:undefined)}>{row}</SwipeActions>:row,
     }
   })
@@ -141,11 +178,17 @@ export function RecentConversations({title,items,listKey,visible,actions,notice,
         if (next) navigation?.set(searchKey,next)
         else navigation?.delete(searchKey)
       }}/>}
-    {results.length ? <Conversations groupable className="mw-conversations" aria-label={title}
+    {results.length ? <Conversations groupable={!flat} className="mw-conversations" aria-label={title}
       items={results} onActiveChange={id=>{setOpened(undefined);onSelect(id)}}/> : <Welcome variant="borderless" className="mw-list-empty" icon={<MessageOutlined/>}
         title={items.length && term ? '没有匹配的会话' : empty.title}
         description={items.length && term ? '试试其他标题关键词。' : empty.description}/>}
-    {matches.length > visible && footer}
+    {(preparedPage || matches.length > visible) && footer}
+    {menu && <MobileSheet title="会话操作" open onClose={()=>setMenuId(undefined)}>
+      <div className="mw-row-actions"><strong>{menu.title}</strong>
+        {itemActions(menu).map(({kind,icon:Icon,label,onSelect})=><Button key={kind} type="text" icon={<Icon/>}
+          onClick={()=>{setMenuId(undefined);onSelect()}}>{label}</Button>)}
+      </div>
+    </MobileSheet>}
     {pending && <ConversationActionDialog key={pending.item.id+pending.action.kind} {...pending} onClose={()=>setPending(undefined)}/>}
   </section>
 }

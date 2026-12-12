@@ -23,6 +23,9 @@ importers:
       '@vacp/mobile-ui':
         specifier: workspace:*
         version: link:../../packages/mobile-ui
+      '@vacp/mobile-workbench':
+        specifier: workspace:*
+        version: link:../../packages/mobile-workbench
       '@vacp/web':
         specifier: workspace:*
         version: link:../web
@@ -120,6 +123,9 @@ importers:
       '@vacp/mobile-ui':
         specifier: workspace:*
         version: link:../../packages/mobile-ui
+      '@vacp/mobile-workbench':
+        specifier: workspace:*
+        version: link:../../packages/mobile-workbench
       antd:
         specifier: ^6
         version: 6.7.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -178,6 +184,37 @@ importers:
       vite:
         specifier: ^7
         version: 7.3.8(@types/node@24.19.2)(terser@5.51.2)(tsx@4.23.15)
+
+  packages/mobile-workbench:
+    dependencies:
+      '@ant-design/icons':
+        specifier: 6.3.4
+        version: 6.3.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@ant-design/x':
+        specifier: 2.10.0
+        version: 2.10.0(antd@6.7.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@vacp/mobile-ui':
+        specifier: workspace:*
+        version: link:../mobile-ui
+      antd:
+        specifier: ^6
+        version: 6.7.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      react:
+        specifier: ^19
+        version: 19.3.1
+      react-dom:
+        specifier: ^19
+        version: 19.3.1(react@19.3.1)
+    devDependencies:
+      '@types/react':
+        specifier: ^19
+        version: 19.3.0
+      '@types/react-dom':
+        specifier: ^19
+        version: 19.3.0(@types/react@19.3.0)
+      typescript:
+        specifier: ~5.9
+        version: 5.9.3
 
   plugins/dsh:
     dependencies:

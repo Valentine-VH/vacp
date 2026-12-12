@@ -1,7 +1,6 @@
 packages:
   - apps/*
   - apps/plugin/*
-  - '!apps/mobile-uniapp'
   - packages/*
   - plugins/*
   - connectors/*

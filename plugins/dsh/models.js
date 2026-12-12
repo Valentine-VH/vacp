@@ -39,7 +39,7 @@ export async function createWorkspaceModels(ctx) {
     import(pathToFileURL(resolve.resolve('@deepseek-ai/dsh-llm')).href),
   ])
   const protocol = openAICompletionsApi()
-  let registration, account, signature, accountLifetime
+  let registration, account, accountLifetime, serviceName, refreshing
   let profiles = new Map()
   const sessions = new Map()
 
@@ -79,6 +79,7 @@ export async function createWorkspaceModels(ctx) {
   })
 
   function rename(name) {
+    serviceName = name
     let changed=false
     for (const profile of profiles.values()) {
       const label=(name || 'VACP')+' · '+profile.workspaceName
@@ -90,14 +91,18 @@ export async function createWorkspaceModels(ctx) {
   }
 
   function sync(nextAccount, workspaces = []) {
+    // A login, logout or manual sync supersedes any earlier picker read.
+    refreshing = undefined
     const modelSpaces = workspaces.filter(workspace => workspace.models?.length)
-    const nextSignature = JSON.stringify(modelSpaces.map(({ id, name, models, modelLimits }) => [id, name, models, modelLimits]))
     const sameAccount = account?.token === nextAccount?.token && account?.address === nextAccount?.address
-    if (sameAccount && signature === nextSignature) return rename(nextAccount?.name)
     const previous = profiles
     const lifetime = sameAccount ? accountLifetime : new AbortController()
     const nextProfiles = new Map(modelSpaces.map(workspace => {
       const provider = 'vacp-' + workspace.id
+      const signature = JSON.stringify([workspace.name, workspace.models, workspace.modelLimits])
+      // A change in one workspace must not invalidate another's pending sessionFor().
+      const existing = previous.get(provider)
+      if (sameAccount && existing?.signature === signature) return [provider, existing]
       const displayName = (nextAccount.name || 'VACP') + ' · ' + workspace.name
       const baseUrl = new URL('/v1', nextAccount.address).href
       const scopedOptions = options => ({ ...options,
@@ -120,7 +125,8 @@ export async function createWorkspaceModels(ctx) {
         }
       })
       return [provider, {
-        provider, displayName, workspaceId: workspace.id, workspaceName:workspace.name, streamIdleTimeoutMs: 120000,
+        provider, displayName, signature, workspaceId: workspace.id, workspaceName:workspace.name, streamIdleTimeoutMs: 120000,
+        imageModels: new Set(models.filter(model => model.input.includes('image')).map(model => model.id)),
         ...requestImageBudget,
         configuredMaxTokens: new Map(models.map(model => [model.id, model.maxTokens])), modelErrors: new Map(),
         piProvider: {
@@ -132,6 +138,8 @@ export async function createWorkspaceModels(ctx) {
         },
       }]
     }))
+    if (sameAccount && previous.size === nextProfiles.size &&
+      [...nextProfiles].every(([id, profile]) => previous.get(id) === profile)) return rename(nextAccount?.name)
     profiles = nextProfiles
     try {
       if (registration) registration.replace([...profiles.keys()])
@@ -147,10 +155,36 @@ export async function createWorkspaceModels(ctx) {
     }
     else for (const provider of sessions.keys()) if (!profiles.has(provider)) sessions.delete(provider)
     account = sameAccount ? account : nextAccount
-    signature = nextSignature
+    rename(nextAccount?.name)
   }
 
-  return { sync, rename, dispose: () => {
+  // Web and mobile can open several pickers at once. Only share the in-flight
+  // read, never a completed response: a route may have just been disabled.
+  async function refresh(source) {
+    const selected = account
+    if (!selected || source.token !== selected.token || source.address !== selected.address) {
+      throw new Error('VACP account changed')
+    }
+    if (!refreshing) {
+      // Leave room for DSH to build the native catalogue within the 9s request.
+      const signal = AbortSignal.any([accountLifetime.signal, AbortSignal.timeout(2500)])
+      const pending = createVacpClient(selected.address).listWorkspaces(selected.token, signal)
+        .then(spaces => {
+          signal.throwIfAborted()
+          if (!Array.isArray(spaces)) throw new Error('Invalid VACP workspace list')
+          if (refreshing === pending) sync({ ...selected, name: serviceName }, spaces)
+        }).finally(() => {
+          if (refreshing === pending) refreshing = undefined
+        })
+      refreshing = pending
+    }
+    await refreshing
+    if (account !== selected) throw new Error('VACP account changed')
+    return profiles.size
+  }
+
+  const supportsImage = (provider, model) => profiles.get(provider)?.imageModels.has(model)
+  return { sync, rename, refresh, supportsImage, dispose: () => {
     sync(undefined)
     registration?.()
     registration = undefined

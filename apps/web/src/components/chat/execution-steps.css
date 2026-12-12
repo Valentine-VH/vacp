@@ -1,0 +1,23 @@
+.mw-step-head .mw-step-errors {
+  flex:none;
+  padding:1px 6px;
+  border-radius:8px;
+  color:var(--ant-color-error-text,#b63b38);
+  background:var(--ant-color-error-bg,#fff1f0);
+  font-size:12px;
+  white-space:nowrap;
+}
+.mw-page .mw-step-head > .anticon {flex:none;}
+.mw-page .mw-step-head .dsh-progress-chevron:last-child {margin-inline-start:auto;}
+.mw-page .mw-step-head .mw-step-time + .dsh-progress-chevron {margin-inline-start:0;}
+.mw-page .mw-step-head .anticon-clock-circle,
+.mw-page .mw-step-head .anticon-disconnect {color:var(--attention);}
+.mw-page .team-task-details summary {display:list-item;line-height:44px;}
+.mw-page .team-task-summary > span,
+.mw-page .team-task-summary > small {min-width:0;overflow-wrap:anywhere;}
+.mw-page .team-task-summary [data-state="unknown"],
+.mw-page .team-task-summary [data-state="offline"] {color:var(--attention);}
+.mw-page .team-task-summary .team-task-blocker {color:var(--attention);}
+@media (prefers-reduced-motion:reduce) {
+  .mw-step-head .anticon-loading svg {animation:none!important;}
+}

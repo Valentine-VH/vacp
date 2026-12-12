@@ -5,7 +5,7 @@ import { ConnectionRecoveryContext, ConnectionWait, AppearanceSettings, useAppea
 import { loadConnections, parsePairing, storeConnections, validateConnection, type Connection } from './connections'
 import { LocalWorkbenchPreview, localWorkbenchUrl } from './LocalWorkbenchPreview'
 import { MobileWorkbench } from '@vacp/web/mobile-workbench'
-import { openService, setPasswordAutofill, type ConnectionStatus } from './workbenchTransport'
+import { openService, setPasswordAutofill, setWindowTheme, type ConnectionStatus } from './workbenchTransport'
 import { useAndroidUpdate } from './AndroidUpdatePrompt'
 import { useChatNotifications } from './ChatNotifications'
 import './style.css'
@@ -60,6 +60,7 @@ function Connected({service,back}:{service:Connection;back:()=>void}) {
     <MobileWorkbench transport={client.transport} service={service.name} manage={back} updateSettings={update.settings}
       passwordAutofill={!connection || state==='online' ? setPasswordAutofill : undefined}
       notificationSettings={notifications.settings} notifyChatCompletion={notifications.notifyChat} notifyTeamCompletion={notifications.notifyTeam}
+      notificationTarget={notifications.target} consumeNotification={notifications.consume}
       serverLink={{name:service.name,origin:service.origin,
         security:service.origin.startsWith('http:')?'WebSocket 内 TLS · 指纹校验':service.fingerprint?'HTTPS · 指纹校验':'HTTPS · 系统证书校验',
         state:connection?.state==='online' && connection.verifiedAt?'已连接':'正在验证',verifiedAt:connection?.verifiedAt}}/>
@@ -76,6 +77,7 @@ function App() {
     if(build) Object.assign(window,{vacpReadyBuild:build})
   },[])
   const { mode } = useAppearance()
+  useEffect(()=>{if(native)setWindowTheme(mode==='night')},[mode])
   const [connections, setConnections] = useState(loadConnections)
   const [inside,setInside]=useState(native && Boolean(connections.selected))
   const [editor, setEditor] = useState<{ original?: string; values: Connection }>()
@@ -210,12 +212,16 @@ function App() {
   if (native && inside && current) return <Connected key={current.origin+'/'+current.fingerprint} service={current} back={()=>{setReturnToWorkbench(true);setInside(false)}}/>
   const result = current ? results[current.origin] : undefined
   return <main className="native-shell" data-mode={mode}>
-    <header><span className="brand"><span className="vacp-whale" aria-hidden="true"/> VACP</span><h1>服务连接</h1></header>
+    <header>
+      <span className="brand"><span className="vacp-whale" aria-hidden="true"/>VACP</span>
+      <h1>服务连接</h1>
+    </header>
     <section className="connections" aria-label="VACP 服务">
-      <div className="actions">
-        <button type="button" disabled={!!pending} onClick={() => edit()}>添加服务</button>
+      <div className="actions connection-tools">
+        <button type="button" className={connections.services.length?'secondary':undefined} disabled={!!pending} onClick={() => edit()}>添加服务</button>
         <button type="button" className="secondary" disabled={!!pending} onClick={() => {
           setEditor(undefined)
+          setConfirmRemove('')
           setImportOpen(true)
           setNotice('')
         }}>导入配对配置</button>
@@ -241,7 +247,6 @@ function App() {
         </li>)}
       </ul>}
       {notice && <p className="notice" role="status">{notice}</p>}
-      <details className="native-appearance"><summary>外观与角色</summary><AppearanceSettings /></details>
     </section>
     {importOpen && <form className="panel" onSubmit={importPairing}>
       <h2 tabIndex={-1} ref={formHeading}>导入配对配置</h2>
@@ -271,26 +276,23 @@ function App() {
       <div className="actions"><button type="submit">保存服务</button>
         <button type="button" className="secondary" onClick={() => { setEditor(undefined); setNotice('') }}>取消</button></div>
     </form>}
-    {current && !editor && !importOpen && <section className="panel" aria-label="连接诊断">
-      <div><h2>{current.name}</h2><p className="muted">{current.origin.startsWith('http:')?'WebSocket 内 TLS 1.3 · 固定证书指纹':current.fingerprint?'HTTPS · 固定证书指纹':'HTTPS · 系统证书信任'}</p></div>
+    {current && !editor && !importOpen && <section className="panel connection-diagnostics" aria-label="连接诊断">
+      <div><h2>连接诊断</h2><p>{current.name}</p><p className="muted">{current.origin.startsWith('http:')?'WebSocket 内 TLS 1.3 · 固定证书指纹':current.fingerprint?'HTTPS · 固定证书指纹':'HTTPS · 系统证书信任'}</p></div>
       <div className="actions">
-        <button type="button" disabled={!!pending || !native} onClick={() => void probe(current)}>
+        <button type="button" className="secondary" disabled={!!pending || !native} onClick={() => void probe(current)}>
           {pending === current.origin ? '正在验证…' : '验证加密连接'}
         </button>
-
-      </div>
-      {!native && <p className="muted">使用 Android APK 可验证连接。</p>}
-      {result && <p className="result" data-ready={result.ok} role="status">{result.text}</p>}
-      <div className="actions">
         <button type="button" className="secondary" aria-expanded={showPairing} onClick={() => setShowPairing(value => !value)}>
           {showPairing ? '收起配对配置' : '查看配对配置'}
         </button>
-
       </div>
+      {!native && <p className="muted">使用 Android APK 可验证连接。</p>}
+      {result && <p className="result" data-ready={result.ok} role="status">{result.text}</p>}
       {showPairing && <label>可复制的配对配置<textarea aria-label="可复制的配对配置" readOnly rows={4}
         value={JSON.stringify({ v: current.origin.startsWith('https:')?2:1, ...current })} onFocus={event => event.currentTarget.select()} /></label>}
 
     </section>}
+    <details className="native-appearance"><summary>外观与角色</summary><AppearanceSettings /></details>
   </main>
 }
 

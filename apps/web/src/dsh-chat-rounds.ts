@@ -12,28 +12,65 @@ type ProgressItem = {kind:'tool';seq:number;name:string;detail?:string;duration?
 /** 子代理类工具：DSH 的 subagent / subagent_fork / workflow，展示上与普通工具区分。 */
 const agentTools=new Set(['subagent','subagent_fork','workflow'])
 
+// 已开始输出正文时，同一轮保留的推理片段和快照中的 thinking 标记不再代表当前阶段。
+export function dshThinking(active:boolean,reported:boolean,draft:string,reasoning:string) {
+  return active && !draft && (reported || Boolean(reasoning))
+}
+
+function fillToolDetails(items:ProgressItem[],replies:readonly RoundMessage[],rows:readonly ProgressEvent[]) {
+  // 轨迹只保留最近 80 条。若回复与窗口之间有空档，无法断定同名工具已执行几次。
+  // 恰好紧邻窗口的回复仍可用，序号之间不可能再有一次调用。
+  let first=Infinity
+  const sources=new Map<number,RoundMessage['toolCalls']>()
+  const calls=new Set<number>()
+  for (const row of rows) {
+    first=Math.min(first,row.seq)
+    if (row.type==='tool/call') calls.add(row.seq)
+    if (row.type==='assistant/message') sources.set(row.seq,undefined)
+  }
+  for (const reply of replies) if (reply.seq>=first-1) sources.set(reply.seq,reply.toolCalls)
+  const ordered=[...sources].sort(([a],[b])=>a-b)
+  let next=0
+  const details=new Map<string,{next:number;values:(string|undefined)[]}>()
+  for (const item of items) {
+    if ((item.kind!=='tool' && item.kind!=='agent') || !calls.has(item.seq)) continue
+    // 每条助手消息独立配对。消息未到、参数缺失、trace 已给出详情都要保留对应位置。
+    while (next<ordered.length && ordered[next][0]<item.seq) {
+      details.clear()
+      for (const call of ordered[next++][1]??[]) {
+        const queue=details.get(call.name)
+        if (queue) queue.values.push(call.detail)
+        else details.set(call.name,{next:0,values:[call.detail]})
+      }
+    }
+    const queue=details.get(item.name)
+    if (queue) {
+      const detail=queue.values[queue.next++]
+      item.detail??=detail
+    }
+  }
+}
+
 export function dshProgress(replies:readonly RoundMessage[],rows:readonly ProgressEvent[],active:boolean) {
+  const items:ProgressItem[]=[]
+  if (!rows.length) return items
   const calls=new Map(rows.filter(row=>row.type==='tool/call' && row.callId).map(row=>[row.callId,row]))
   const completed=new Set(rows.filter(row=>row.type==='tool/result' && row.callId).map(row=>row.callId))
-  // 工具参数摘要：trace entry.detail 优先，缺失时按名称从消息 toolCalls 回填。
-  const details=new Map<string,string>()
-  for (const reply of replies) for (const call of reply.toolCalls??[]) if (call.detail && !details.has(call.name)) details.set(call.name,call.detail)
-  const items:ProgressItem[]=[]
   const commandRuns:{item:Extract<ProgressItem,{kind:'command'}>;name:string}[]=[]
   for (const row of rows) {
     if (row.type==='compaction/end') {
       items.push({kind:'compaction',seq:row.seq,duration:row.duration,failed:row.result==='error'})
     }
     if (row.type==='tool/result') {
-      const call=row.callId && calls.get(row.callId)
-      const name=row.name || (call && call.name) || '工具'
+      const call=row.callId ? calls.get(row.callId) : undefined
+      const name=call?.name || row.name || '工具'
       items.push({kind:agentTools.has(name)?'agent':'tool',seq:call ? call.seq : row.seq,name,
-        detail:row.detail ?? (call && call.detail) ?? (call && details.get(call.name??'')) ?? details.get(row.name??''),
+        detail:row.detail ?? call?.detail,
         duration:row.duration,status:row.result==='error'?'error':'success'})
     }
     if (row.type==='tool/call' && !completed.has(row.callId)) {
       items.push({kind:agentTools.has(row.name??'')?'agent':'tool',seq:row.seq,name:row.name??'工具',
-        detail:row.detail ?? details.get(row.name??''),status:active?'loading':undefined})
+        detail:row.detail,status:active?'loading':undefined})
     }
     if (row.type==='command/run') {
       const item:Extract<ProgressItem,{kind:'command'}>={kind:'command',seq:row.seq,name:row.name??'命令',
@@ -51,7 +88,11 @@ export function dshProgress(replies:readonly RoundMessage[],rows:readonly Progre
       } else items.push({kind:'command',seq:row.seq,name:row.name??'命令',status:row.result==='error'?'error':'success'})
     }
   }
-  return items.sort((left,right)=>left.seq-right.seq)
+  items.sort((left,right)=>left.seq-right.seq)
+  if (replies.length && items.some(item=>(item.kind==='tool' || item.kind==='agent') && item.detail==null)) {
+    fillToolDetails(items,replies,rows)
+  }
+  return items
 }
 
 export function groupDshRounds<T extends RoundMessage>(messages:readonly T[], trace:readonly RoundEvent[], running:boolean) {

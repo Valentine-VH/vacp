@@ -387,7 +387,7 @@ async function mountDesktop(ctx,runtime) {
         const agent=ctx.get('agents')?.get(session)
         const active=agent && activeResources.get(agent)?.status()
         return !active?.workspace || active.workspace===scope
-      })
+      },providers)
     remote = bridge
     void run(async () => {
       const account = await readAccount()

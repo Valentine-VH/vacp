@@ -111,7 +111,7 @@ export function useAndroidUpdate({client,origin,mode}:{
     } finally { setBusy(false) }
   }
 
-  const settings=client && <section className="mw-block">
+  const settings=client && <section className="mw-block mw-update">
     <strong>关于与更新</strong><p>当前服务器 · {origin}</p>
     <p>APK {client.build.version} · 构建 {client.build.nativeVersionCode ?? '旧客户端未提供'}</p>
     <p>当前界面资源 · 构建 {client.build.versionCode}</p>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Card, Form, Input, Modal, Table } from 'antd'
+import { Alert, Button, Card, Flex, Form, Input, Modal, Table, Typography } from 'antd'
 import type { Api } from './mobile/transport'
 
 type Project = { id: string; name: string }
@@ -41,13 +41,20 @@ export function WorkspaceProjects({ workspaceId, api }: { workspaceId: string; a
     }
   }
 
-  return <Card title="项目管理" extra={<Button disabled={loading} onClick={() => open(null)}>新建项目</Button>}>
-    {editing === undefined && error && <Alert type="error" title={error}/>}
-    <Table<Project> rowKey="id" size="small" dataSource={projects} loading={loading} pagination={false} columns={[
-      { title:'项目名称', dataIndex:'name' },
-      { title:'操作', render:(_, project) => <Button type="link" onClick={() => open(project)}>重命名</Button> },
-    ]}/>
-    <Modal open={editing !== undefined} title={editing ? '重命名项目' : '新建项目'} forceRender
+  return <Card>
+    <Flex vertical gap={16}>
+      <Flex align="center" justify="space-between" wrap gap={12}>
+        <Typography.Text type="secondary">仅超管可管理空间项目，并在任务看板中选择它们。个人项目由各自的创建者管理。</Typography.Text>
+        <Button type="primary" disabled={loading} onClick={() => open(null)}>新建空间项目</Button>
+      </Flex>
+      {editing === undefined && error && <Alert type="error" title={error}/>}
+      <Table<Project> rowKey="id" size="small" dataSource={projects} loading={loading} pagination={false}
+        tableLayout="fixed" locale={{ emptyText:'暂无空间项目' }} columns={[
+          { title:'项目名称', dataIndex:'name' },
+          { title:'操作', width:90, align:'right', render:(_, project) => <Button type="link" onClick={() => open(project)}>重命名</Button> },
+        ]}/>
+    </Flex>
+    <Modal open={editing !== undefined} title={editing ? '重命名空间项目' : '新建空间项目'} forceRender
       confirmLoading={busy} onOk={() => form.submit()} onCancel={() => { if (!busy) setEditing(undefined) }}>
       {error && <Alert type="error" title={error}/>}
       <Form form={form} layout="vertical" disabled={busy} onFinish={save}>

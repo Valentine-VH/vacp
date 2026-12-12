@@ -148,15 +148,16 @@ export async function delegateTeamDshTask(node:string,id:string,lease:string,act
     await db.query(`SELECT r.id FROM vacp_chat_rooms r JOIN vacp_chat_messages m ON m.room_id=r.id
       JOIN vacp_mock_tasks t ON t.id=m.task_id WHERE t.id=$1 AND t.node_id=$2 AND t.lease=$3
       FOR SHARE OF r`,[id,node,lease])
-    const {rows:[parent]}=await db.query<TeamTask>(`
-      SELECT id,team_context AS context FROM vacp_mock_tasks
-      WHERE id=$1 AND node_id=$2 AND status='running' AND lease=$3 AND lease_until>=now()
+    const {rows:[parent]}=await db.query<TeamTask & {late:boolean}>(`
+      SELECT id,team_context AS context,lease_until<now() AS late FROM vacp_mock_tasks
+      WHERE id=$1 AND node_id=$2 AND status='running' AND lease=$3 AND lease_until>=now()-interval '10 minutes'
         AND is_chat AND parent_task_id IS NULL AND team_context->>'canDelegate'='true'
         AND NOT team_context ? 'delegated' FOR UPDATE
     `,[id,node,lease])
     if (!parent) {await db.query('COMMIT');return}
     const roster=await collaborators(db,parent.context)
-    const assignments=resolveDelegations(actions,roster)
+    // A late delivery may complete existing work, never start new work on another host.
+    const assignments=parent.late ? '分工请求已过期，未启动子任务。请核实后重新派发。' : resolveDelegations(actions,roster)
     if (typeof assignments!=='string' && roster) {
       for (const {input,role,peer} of assignments) {
         const child={workspaceId:parent.context.workspaceId,dshTeamwork:parent.context.dshTeamwork,
@@ -221,6 +222,8 @@ export async function claimTeamDshTask(node:string) {
         JOIN vacp_chat_people p ON p.room_id=r.id AND p.user_id=msg.sender_id
         JOIN vacp_effective_members m ON m.workspace_id=r.workspace_id AND m.user_id=p.user_id AND m.role<>'viewer'
         WHERE t.node_id=$1 AND t.status='queued' AND t.dispatch_until>now()
+          AND (t.parent_task_id IS NULL OR EXISTS (SELECT 1 FROM vacp_mock_tasks root
+            WHERE root.id=t.parent_task_id AND root.status='queued' AND root.runtime_error IS NULL))
           AND (roster.config_version=0 OR n.dsh_team_members)
           AND (msg.sender_id=n.owner_id OR (r.kind='group' AND n.dsh_team_shared))
           AND (NOT t.team_context ? 'delegated' OR t.team_context ? 'parallel' OR roster.member_id=COALESCE(r.leader_member_id,r.leader_node_id))
@@ -229,8 +232,10 @@ export async function claimTeamDshTask(node:string) {
             SELECT 1 FROM vacp_team_roster_v2 leader JOIN vacp_available_team_nodes ln ON ln.id=leader.node_id
             WHERE leader.room_id=r.id AND leader.member_id=COALESCE(r.leader_member_id,r.leader_node_id)
               AND leader.member_id::text=t.team_context->>'delegatedByAgentId' AND (ln.owner_id=msg.sender_id OR ln.dsh_team_shared)))
-          AND NOT EXISTS (SELECT 1 FROM vacp_mock_tasks c WHERE c.parent_task_id=t.id AND
-            ((c.status='running' AND c.lease_until>=now()) OR (c.status='queued' AND c.dispatch_until>now())))
+          -- Never summarize an unconfirmed DSH result. Its original lease can still report back.
+          AND NOT EXISTS (SELECT 1 FROM vacp_mock_tasks c JOIN vacp_mock_nodes worker ON worker.id=c.node_id
+            WHERE c.parent_task_id=t.id AND ((c.status='running' AND (c.lease_until>=now() OR worker.dsh_account_id IS NOT NULL))
+              OR (c.status='queued' AND c.dispatch_until>now())))
           AND (t.parent_task_id IS NOT NULL OR NOT EXISTS (
             SELECT 1 FROM vacp_mock_tasks waiting WHERE waiting.node_id=t.node_id AND waiting.status='queued'
               AND waiting.team_context ? 'delegated' AND waiting.dispatch_until>now()
@@ -335,7 +340,20 @@ export async function finishTeamDshTask(node:string,id:string,result:string|null
         THEN t.team_context || jsonb_build_object('nativeSessionId',$5::text) ELSE t.team_context END
     FROM vacp_mock_nodes n JOIN vacp_plugin_accounts a ON a.id=n.dsh_account_id
     JOIN vacp_members m ON m.workspace_id=n.workspace_id AND m.user_id=a.user_id AND m.role<>'viewer'
-    WHERE t.id=$1 AND t.node_id=$2 AND n.id=$2 AND t.status='running' AND t.lease_until>=now()
+    WHERE t.id=$1 AND t.node_id=$2 AND n.id=$2 AND t.status='running'
+      AND (t.lease_until>=now() OR (t.lease=$6::uuid AND t.lease_until>=now()-interval '10 minutes' AND EXISTS (
+        SELECT 1 FROM vacp_chat_messages msg
+        JOIN vacp_project_tasks b ON b.id=msg.project_task_id AND b.last_message_id=msg.id
+        JOIN vacp_chat_rooms r ON r.id=b.room_id AND r.id=msg.room_id
+        JOIN vacp_available_team_nodes host ON host.id=t.node_id AND host.workspace_id=r.workspace_id
+        JOIN vacp_team_roster_v2 roster ON roster.room_id=r.id AND roster.node_id=host.id
+          AND roster.member_id::text=t.team_context->>'targetAgentId'
+        JOIN vacp_effective_members requester ON requester.user_id=b.owner_id AND requester.workspace_id=r.workspace_id
+        JOIN vacp_mock_tasks root ON root.id=msg.task_id
+        WHERE msg.task_id=COALESCE(t.parent_task_id,t.id) AND b.accepted_at IS NULL AND requester.role<>'viewer'
+          AND (host.owner_id=b.owner_id OR (r.kind='group' AND host.dsh_team_shared))
+          AND (t.parent_task_id IS NULL OR root.status='queued')
+      )))
       AND (t.lease=$6::uuid OR ($6 IS NULL AND NOT t.team_context ? 'delegated')) AND a.expires_at>now()
       AND NOT EXISTS (SELECT 1 FROM vacp_plugin_workspace_revocations WHERE account_id=a.id AND workspace_id=n.workspace_id)
     RETURNING t.team_context->>'roomId' AS room,n.workspace_id AS workspace,t.team_context->>'messageId' AS message

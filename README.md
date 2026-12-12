@@ -6,16 +6,17 @@
 
 **0.0.1** · React / Ant Design X · NestJS / PostgreSQL · Capacitor Android
 
-[快速启动](#快速启动) · [功能介绍](#功能介绍) · [部署配置](#部署配置) · [Android 安装与构建](apps/mobile-android/README.md)
+[B83 更新说明](docs/releases/b83.md) · [快速启动](#快速启动) · [功能介绍](#功能介绍) · [部署配置](#部署配置) · [Android 安装与构建](apps/mobile-android/README.md)
 
 ## 功能介绍
 
 ### Chat、Team 与项目
 
+- **DSH 内置 Web 控制台。** 在支持内置浏览器的 DSH 桌面版中，打开「VACP → 配置 → VACP-Console」（插件构建 39 起，默认关闭）。点击左侧同名菜单，即可在主面板使用当前服务的 Web 版。内嵌菜单默认只显示图标，点击顶部按钮可展开，独立网页默认展开。首次在面板内单独登录，切换面板可继续使用。切换服务、退出插件或关闭开关后不再复用原 Web 会话。网页直接连接服务，请优先使用 HTTPS。文件下载等能力受 DSH 内置浏览器限制。
 - **远程续聊。** 先选设备实例，再选该设备上已授权的 DSH 工作区，即可新建会话或继续原对话。支持流式回复、附件、模型与推理等级选择、Token 用量和执行轨迹。兼容的 DSH 插件会把待回答问题和权限审批同步到 Web 与 Android。
 - **团队协作。** 房间成员可以点名 Agent，也可按房间设置由 Leader 响应。Leader 能向同房间的 DSH 成员分派子任务并汇总结果。同一个 DSH 实例可以加入多个会话成员，各成员的 Team 上下文独立于个人 Chat。房间创建者与有权限的管理者可以改名、调整成员和 Agent 角色。[Team 多会话成员](docs/spec/team-session-membership.md) · [协作规则](docs/spec/team-collaboration.md)
 - **项目与交付。** 在「项目」处理审批、交接 Team 任务、切换本轮模型和验收交付。设备所有者可开启 Git 差异或用独立工作树分派并行任务。[任务交接与 Git 工作树](docs/spec/project-execution.md)
-- **移动工作台。** 手机浏览器与 Android APK 共享 Chat、Team、项目、Agent 工作台。APK 支持多服务配对、会话完成通知和版本检查。Web 控制台的「App」提供 APK 下载及当前实例的配对配置。[移动端说明](apps/mobile-android/README.md)
+- **移动工作台。** 在服务地址后加 `/m/`，或点击桌面控制台左下角的「移动工作台」。手机浏览器和 Android APK 共用会话、团队、项目、设备和更多页面。横屏或在平板上打开 `/m/` 也会保持移动布局。APK 另支持多服务配对、会话完成通知和版本检查。[访问与部署](docs/spec/mobile-web-and-android.md#访问移动工作台) · [Android 安装](apps/mobile-android/README.md)
 
 ### 模型、工具与宿主插件
 
@@ -54,15 +55,16 @@ pnpm dev
 | 本地入口 | 地址 |
 | --- | --- |
 | Web 控制台 | [打开控制台](http://127.0.0.1:5176) |
-| 移动 Web | [在桌面预览移动工作台](http://127.0.0.1:5176/?view=mobile#chat) |
+| 移动 Web | [打开移动工作台](http://127.0.0.1:5176/m/#chat) |
+| 移动端本地演示 | [免登录体验](http://127.0.0.1:5176/mobile-demo/)，使用示例数据，仅开发模式可用 |
 | API | [存活检查](http://127.0.0.1:3320/health/live) · [就绪及数据库连接](http://127.0.0.1:3320/health/ready) |
 
 ### 第一次连通 DSH
 
 1. 在本地控制台点「创建账户」。空开发数据库的首个注册用户成为超管，后续用户默认是普通用户。登录后创建一个工作空间。
-2. 从登录提示或「系统 → 证书管理」创建配对证书。确认客户端能访问的公开地址，预览 SHA-256 指纹和有效期，再启用。API 会发布预置此地址与指纹的 DSH 安装包。签发环境需要 npm、OpenSSL 和仓库中的 `plugins/dsh`。
-3. 在「插件 → VACP 发布」打开 DSH 安装指南，将十分钟有效的下载链接粘贴到 DSH 的「添加插件」。启用后打开 DSH 左侧的 VACP，用账号密码或网页一次性授权码登录。连接其他 VACP 地址时，从目标实例核对并填写指纹。
-4. 在 DSH 的「Chat / Team 授权」开启所需工作区。回到 VACP 的「Chat」，选择在线设备和 DSH 工作区，打开或新建会话。要用手机体验，在「App」下载已发布的 APK 并导入配对配置。
+2. 从登录提示或「平台管理 → 证书管理」创建配对证书。确认客户端能访问的公开地址，预览 SHA-256 指纹和有效期，再启用。API 会发布预置此地址与指纹的 DSH 安装包。签发环境需要 npm、OpenSSL 和仓库中的 `plugins/dsh`。
+3. 在「插件中心 → VACP 发布」打开 DSH 安装指南，将十分钟有效的下载链接粘贴到 DSH 的「添加插件」。启用后打开 DSH 左侧的 VACP，用账号密码或网页一次性授权码登录。连接其他 VACP 地址时，从目标实例核对并填写指纹。
+4. 在 DSH 的「Chat / Team 授权」开启所需工作区。回到 VACP 的「Chat」，选择在线设备和 DSH 工作区，打开或新建会话。要用手机体验，在「移动 App」下载已发布的 APK 并导入配对配置。
 
 ## 部署配置
 
@@ -72,6 +74,7 @@ pnpm dev
 | --- | --- |
 | `DATABASE_URL`、`POSTGRES_PASSWORD` | API 的数据库连接串、本地 Compose 初始化数据库所用的密码 |
 | `VACP_PUBLIC_ORIGIN`、`WEB_ORIGIN` | 客户端下载和连接的公开地址，以及可单独指定的控制台来源 |
+| `VITE_VACP_MOBILE_HTTPS_ORIGIN` | 可选，在构建 Web 时指定浏览器信任的 HTTPS 入口（只填来源）。HTTP 移动入口会显示跳转按钮，服务端的 `WEB_ORIGIN` 需与该 HTTPS 来源一致 |
 | `VACP_SERVER_PORT`、`VACP_DEV_API_PORT` | 开发 API 监听端口与 Web 代理目标端口，默认均为 `3320` |
 | `VACP_BOOTSTRAP_TOKEN_SHA256` | 生产环境或启用首次注册保护时，用于创建首位超管的令牌摘要 |
 | `VACP_OPENSSL_BIN` | 可选，指定 API 用于签发配对证书的 OpenSSL 可执行文件路径 |
@@ -96,10 +99,10 @@ node --test "apps/server/test/*.test.mjs"
 | 目录 | 内容 |
 | --- | --- |
 | `apps/server`、`apps/web` | API 与 Web 控制台 |
-| `apps/web/src/mobile`、`packages/mobile-ui` | 手机浏览器与 Android APK 共用的 React 工作台和外观组件 |
+| `packages/mobile-workbench`、`packages/mobile-ui` | 移动 Web 与 APK 共用的登录界面、导航、页面缓存、连接接口和外观组件 |
+| `apps/web/src/mobile` | 两端共用的业务页面和会话状态，以及 Web 的入口和同源连接实现 |
 | `apps/mobile-android` | Capacitor Android 工程，负责原生能力和 APK 构建 |
 | `apps/plugin/vacp-workspace-plus` | DSH 内置 ACP 看板与侧栏插件 |
-| `apps/mobile-uniapp` | 早期 uni-app H5 原型占位，暂无开发和发布计划 |
 | `plugins/dsh`、`plugins/opencode`、`plugins/releases` | 宿主插件源码和[发布目录说明](plugins/releases/README.md) |
 | `infra/compose` | 本地 PostgreSQL、Cisco 技能扫描器及任务交换目录配置 |
 | `connectors/mock`、`poc/identity` | 模拟节点和身份 PoC |

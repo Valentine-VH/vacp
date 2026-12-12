@@ -82,10 +82,11 @@ function readTrace(value:unknown):TraceEntry|undefined {
 }
 
 function readModelCatalogue(value:unknown):ModelCatalogue|undefined {
-  const {current,fallback,groups,permissions,teamwork}=object(value)
+  const {current,fallback,groups,permissions,teamwork,modelIssue}=object(value)
   if (!Array.isArray(groups)) return
   const permission=object(permissions)
   return { ...(typeof teamwork==='boolean'?{teamwork}:{}),current:readModel(current)??null,fallback:readModel(fallback)??null,
+    ...(modelIssue==='gateway-empty' || modelIssue==='gateway-unavailable' || modelIssue==='catalogue-unavailable' ? {modelIssue} : {}),
     ...(modelField(permission.current)?{permissions:{current:permission.current,options:readChoices(permission.options)}}:{}),
     groups:groups.flatMap(value=>{
       const {id,name,models}=object(value)
@@ -329,6 +330,11 @@ function receive(device: Device, msg: Record<string, unknown>) {
     for (const item of msg.sessions) {
       if (sessionId(item?.id) && !item.id.toLowerCase().startsWith('session-vacp-team-') && typeof item.title === 'string') {
         sessions.set(item.id, { id: item.id, title: item.title.slice(0, 160),
+          ...(item.blank===true && !item.running && !item.question && !item.preview && !item.outcome ? {blank:true} : {}),
+          ...(typeof item.preview==='string' && Number.isSafeInteger(item.lastSeq) && item.lastSeq>=0 ? {
+            preview:Array.from(item.preview.slice(0,240)).slice(0,120).join(''),lastSeq:item.lastSeq,
+            replySeqs:Array.isArray(item.replySeqs) ? item.replySeqs.slice(-8).filter((seq:unknown)=>Number.isSafeInteger(seq) && Number(seq)>=0 && Number(seq)<=item.lastSeq) : [],
+          } : {}),
           updatedAt: Number.isSafeInteger(item.updatedAt) ? item.updatedAt : 0,
           ...(item.outcome==='completed' || item.outcome==='error' ? {outcome:item.outcome} : {}),
           ...(item.running===true ? {running:true} : {}),
@@ -405,7 +411,7 @@ function receive(device: Device, msg: Record<string, unknown>) {
     return
   }
   if (msg.type==='team-files-received' && device.teamNode) {
-    device.teamFiles.get(msg.id)?.()
+    device.teamFiles.get(msg.id)?.(msg.lease)
     return
   }
   if (msg.type==='team-draft' && device.teamNode && uuid.test(msg.id) && typeof msg.text==='string' &&
@@ -420,11 +426,20 @@ function receive(device: Device, msg: Record<string, unknown>) {
     device.creation.finish(msg.status === 'created' ? created : false)
     return
   }
-  if (msg.type==='team-result' && device.teamNode && uuid.test(msg.id)) {
-    device.teamFiles.get(msg.id)?.()
+  if (msg.type==='team-result' && uuid.test(msg.id)) {
+    // On reconnect, saved results can arrive before the catalogue has finished binding the node.
+    if (!device.teamNode && device.teamSync && device.teamSettings?.enabled) {
+      void device.teamSync.then(()=>{
+        if (device.teamNode && device.ws.readyState===WebSocket.OPEN) receive(device,msg)
+      }).catch(()=>device.ws.terminate())
+      return
+    }
+    if (!device.teamNode || device.teamSettings?.enabled===false) return
+    device.teamFiles.get(msg.id)?.(msg.lease)
     const lease=typeof msg.lease==='string' && uuid.test(msg.lease)?msg.lease:null
+    const ack=()=>{ if (lease) tell(device,{type:'team-result-ack',id:msg.id,lease}) }
     if (msg.status==='delegate' && lease) {
-      void delegateTeamDshTask(device.teamNode,msg.id,lease,msg.assignments).catch(()=>device.ws.terminate())
+      void delegateTeamDshTask(device.teamNode,msg.id,lease,msg.assignments).then(ack).catch(()=>device.ws.terminate())
       return
     }
     const text=typeof msg.text==='string' ? msg.text.slice(0,8000) : ''
@@ -438,7 +453,8 @@ function receive(device: Device, msg: Record<string, unknown>) {
       : msg.reason==='team-permission' ? 'DSH 无法应用 Team 命令审批设置，请在该设备的 VACP 插件检查权限预设。'
       : 'DSH 未返回可展示结果，请在专用会话查看详情。'
     const session=typeof msg.nativeSessionId==='string' && msg.nativeSessionId.length<=128 ? msg.nativeSessionId : null
-    void finishTeamDshTask(device.teamNode,msg.id,error ? null : text,error,session,lease,msg.files,readTeamProcess(msg.process),msg.git).catch(()=>device.ws.terminate())
+    void finishTeamDshTask(device.teamNode,msg.id,error ? null : text,error,session,lease,msg.files,readTeamProcess(msg.process),msg.git)
+      .then(ack).catch(()=>device.ws.terminate())
     return
   }
   if (msg.type === 'frame') {
@@ -529,7 +545,8 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
               }
               if (releaseFiles) {
                 const timer=setTimeout(()=>release(),25_000)
-                function release() {
+                function release(lease?:unknown) {
+                  if (lease!==undefined && lease!==packet.lease) return
                   clearTimeout(timer)
                   device?.teamFiles.delete(packet.id)
                   releaseFiles?.()
@@ -607,7 +624,7 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
         devices.get(key)?.ws.close(4001, 'replaced')
         devices.set(key, device)
         if (!await readScope(device.workspace,{id:account.id},instance?.id)) { ws.close(1008);return }
-        tell(device, { type: 'welcome', v: 1, catalogPages: true })
+        tell(device, { type: 'welcome', v: 1, catalogPages: true, teamResultAck:true })
       } catch { ws.close(1008) }
     })
   })
@@ -1108,8 +1125,16 @@ export class DshConversationsController {
     const selection=readModel(body)
     if (!selection) throw new BadRequestException('请选择有效的 DSH 模型')
     const {result}=await this.modelRequest(req,workspace,id,session,{selection})
+    switch (object(result).modelIssue) {
+      case 'gateway-unavailable': throw new ConflictException('无法同步 VACP 网关模型，请刷新后重试或选择 DSH 原生模型')
+      case 'catalogue-unavailable': throw new ConflictException('无法读取 DSH 模型列表，请刷新后重试')
+      case 'model-unavailable': throw new ConflictException('该模型已不可用，请刷新列表并重新选择')
+      case 'effort-unavailable': throw new ConflictException('该模型不支持此思考等级，请重新选择')
+    }
     const current=readModel(result)
     if (!current) throw new ConflictException('DSH 未能切换模型，请检查会话状态和模型是否可用')
+    if (current.provider!==selection.provider || current.model!==selection.model || current.reasoningEffort!==selection.reasoningEffort)
+      throw new ConflictException('DSH 确认的模型或思考等级与所选项不一致，请刷新后核对')
     return current
   }
 

@@ -8,13 +8,13 @@ export function createVacpClient(serverAddress) {
     throw new Error('请输入 VACP 的 HTTPS 服务地址，本机开发可使用回环 HTTP')
   }
 
-  async function send(path, { method = 'GET', token, body, raw = false, purpose } = {}) {
+  async function send(path, { method = 'GET', token, body, raw = false, purpose, signal } = {}) {
     const headers = new Headers()
     if (token) headers.set('Authorization', 'Bearer ' + token)
     if (body !== undefined) headers.set('Content-Type', 'application/json')
     if (purpose) headers.set('X-VACP-Session-Purpose',purpose)
     const response = await fetch(new URL(authPath + path, server), {
-      method, headers, redirect: 'error', signal: AbortSignal.timeout(15000),
+      method, headers, redirect: 'error', signal: signal ?? AbortSignal.timeout(15000),
       body: body === undefined ? undefined : JSON.stringify(body),
     })
     if (!response.ok) {
@@ -31,7 +31,7 @@ export function createVacpClient(serverAddress) {
   return {
     login: ({ email, password, code, verifier, device, version }) =>
       send('/account/login', { method: 'POST', body: { ...(code ? {code,verifier} : {email,password}), device, version, plugin: 'dsh' } }),
-    listWorkspaces: accountToken => send('/account/workspaces', { token: accountToken }),
+    listWorkspaces: (accountToken, signal) => send('/account/workspaces', { token: accountToken, signal }),
     reportInstance: (accountToken, body) => send('/account/instance', { method: 'PUT', token: accountToken, body }),
     instanceTags: (token, workspace, instance, body) => send(
       '/account/workspaces/'+encodeURIComponent(workspace)+'/instances/'+encodeURIComponent(instance)+'/tags',

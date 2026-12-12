@@ -1,18 +1,23 @@
 package space.vacp.mobile;
 
+import android.content.res.Configuration;
 import android.os.Bundle;
 import android.os.Build;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.Window;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
     private long lastRootBack;
     private Toast backHint;
     private boolean checkingBack;
+    private Boolean nightTheme;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -42,6 +47,29 @@ public class MainActivity extends BridgeActivity {
                 });
             }
         });
+    }
+
+    @Override public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        // Capacitor reapplies the device's system bar style on configuration changes.
+        if (nightTheme != null) setWindowTheme(nightTheme);
+    }
+
+    @SuppressWarnings("deprecation")
+    void setWindowTheme(boolean night) {
+        nightTheme = night;
+        Window window = getWindow();
+        View decor = window.getDecorView();
+        // Older WebViews place the safe area outside the web content, on the decor view.
+        int canvas = night ? 0xff0c171d : 0xfff5f7fb;
+        decor.setBackgroundColor(canvas);
+        if (Build.VERSION.SDK_INT < 35) {
+            window.setStatusBarColor(canvas);
+            window.setNavigationBarColor(night ? 0xff132329 : 0xffffffff);
+        }
+        WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(window, decor);
+        bars.setAppearanceLightStatusBars(!night);
+        bars.setAppearanceLightNavigationBars(!night);
     }
 
     void setPasswordAutofill(boolean enabled) {

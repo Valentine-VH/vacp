@@ -4,8 +4,20 @@ import type { TeamChildTask, TeamMessage } from '../../mobile/team-room-feed'
 import { MessageContent, MessageTextActions, type ChatMessage } from './ChatTranscript'
 import { teamTaskProgress, teamTaskState } from './team-task-state'
 import { useMessageSpeech } from './useMessageSpeech'
+import { StepClock } from './StepClock'
+import { useWorkbench } from '../../mobile/transport'
+import { currentTeamStep } from './execution-steps'
+import './execution-steps.css'
 
 type Assignment = { task:TeamChildTask; reply:ChatMessage }
+
+function ProcessDetails({children}:{children:ReactNode}) {
+  const [open,setOpen]=useState(false)
+  return <details open={open} onToggle={event=>setOpen(event.currentTarget.open)}>
+    <summary>思考与工具</summary>
+    {open && children}
+  </details>
+}
 
 function Assignments({items}:{items:Assignment[]}) {
   const speech=useMessageSpeech(items.map(item=>item.reply))
@@ -29,6 +41,9 @@ export function TeamTaskCard({message,items,process}:{
   const [open,setOpen]=useState(false)
   const id=useId()
   const {count,blocker}=teamTaskProgress(message.childTasks??[])
+  const {compact}=useWorkbench()
+  const running=message.agentStatus==='running' || message.agentStatus==='waiting'
+  const step=compact && currentTeamStep(message)
   return <div className="team-task-card">
     <button type="button" className="team-task-toggle" onClick={()=>setOpen(!open)}
       aria-expanded={open} aria-controls={id}>
@@ -37,13 +52,15 @@ export function TeamTaskCard({message,items,process}:{
         <span>{message.agentName??'Agent'}</span>
         <span data-state={message.agentStatus}>{teamTaskState(message.agentStatus,message.agentWaitReason)}</span>
         {count && <span>{count}</span>}
-        {blocker && <small>{blocker}</small>}
+        {compact && running && <StepClock start={Date.parse(message.createdAt)} title="自提交任务起" running/>}
+        {step && <small className="mw-step-label" title={step}>{step}</small>}
+        {blocker && <small className="team-task-blocker">{blocker}</small>}
       </span>
       <DownOutlined aria-hidden/>
     </button>
     <div id={id} hidden={!open} className="team-task-details">
       {open && <>
-        {process && <details><summary>思考与工具</summary>{process}</details>}
+        {process && <ProcessDetails>{process}</ProcessDetails>}
         {items.length>0 && <Assignments items={items}/>}
         <small className="team-task-id">任务 ID <code>{message.taskId}</code></small>
       </>}

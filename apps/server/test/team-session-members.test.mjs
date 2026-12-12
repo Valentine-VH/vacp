@@ -101,7 +101,12 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
   assert.deepEqual(await baseline,[{member:0,leader:0}])
   const reviewed=nextCounts()
   await finishTeamDshTask(node,review.id,'通过',null,session)
-  assert.deepEqual(await reviewed,[{member:1,leader:0}])
+  const firstTarget={kind:'task',id:waiting.boardTaskId}
+  assert.ok(queued.boardTaskId && waiting.boardTaskId)
+  assert.deepEqual(await reviewed,[{member:1,leader:0,targets:{member:{kind:'task',id:queued.boardTaskId}}}])
+  const tail=(await api.list(request,space)).find(r=>r.id===room).tail
+  assert.deepEqual(tail,{id:queued.id,sequence:Number(queued.sequence),senderId:user,reply:true,preview:'通过',
+    recent:[{sequence:Number(queued.sequence),mine:true,reply:true},{sequence:Number(waiting.sequence),mine:true,reply:false}]})
   const saved=await pool.query("SELECT team_context->>'nativeSessionId' AS session FROM vacp_mock_tasks WHERE id=$1",[review.id])
   assert.equal(saved.rows[0].session,session)
   const child=(await claimTeamDshTask(node)).packet
@@ -114,7 +119,7 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
   const image={name:'memory_summary.png',data:'iVBORw0KGgo='}
   const delegated=nextCounts()
   await finishTeamDshTask(node,child.id,'来自审阅成员',null,null,child.lease,[image])
-  assert.deepEqual(await delegated,[{member:2,leader:0}])
+  assert.deepEqual(await delegated,[{member:2,leader:0,targets:{member:firstTarget}}])
   const resumed=(await claimTeamDshTask(node)).packet
   assert.equal(resumed.id,job.id)
   assert.notEqual(resumed.lease,job.lease)
@@ -123,11 +128,11 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
   assert.equal((await api.messages(request,space,room))[0].agentStatus,'running')
   const completed=nextCounts()
   await finishTeamDshTask(node,job.id,'已汇总',null,null,resumed.lease,[image])
-  assert.deepEqual(await completed,[{member:2,leader:1}])
+  assert.deepEqual(await completed,[{member:2,leader:1,targets:{member:firstTarget,leader:firstTarget}}])
   await finishTeamDshTask(node,job.id,'重复回执',null,null,resumed.lease,[image])
   stream.end()
   const counts=await pool.query('SELECT * FROM vacp_team_completion_counts')
-  assert.deepEqual(counts.rows,[{workspace_id:space,user_id:user,member_count:'2',leader_count:'1'}])
+  assert.deepEqual(counts.rows,[{workspace_id:space,user_id:user,member_count:'2',leader_count:'1',member_message_id:first.id,leader_message_id:first.id}])
   const messages=await api.messages(request,space,room)
   assert.equal(messages[0].childTasks[0].agentName,'复核')
   assert.equal(messages[0].agentReply,'已汇总')
@@ -158,7 +163,7 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
   assert.equal(privateJob.context.targetAgentId,node)
   await finishTeamDshTask(node,privateJob.id,'仅原私聊',null)
 
-  await t.test('board hands off to a different agent and model, fans out up to four isolated workers, then reviews versions',async()=>{
+  await t.test('board hands off to a different agent and model, fans out up to four isolated workers, then reviews versions',async t=>{
     const {id:group}=await api.create(request,space,{kind:'group',name:'分支',userIds:[],agentIds:[]})
     const workers=[]
     for (const displayName of ['一','二','三','四','五']) {
@@ -205,7 +210,19 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
     await finishTeamDshTask(node,fifth.id,'已完成',null,null,fifth.lease)
     const detail=await read()
     assert.equal(detail.status,'review')
+    assert.equal(detail.requestedModel,'test-dev')
+    assert.equal(detail.totalRounds,1)
+    assert.equal(detail.nextBefore,null)
+    assert.deepEqual(new Set(detail.reports.filter(r=>r.mode==='worktree').map(r=>r.agentId)),new Set(workers.slice(0,4)))
     assert.equal(detail.reports.filter(r=>r.report?.files.length===1).length,4)
+    const short=await api.boardTask(request,space,id,undefined,'summary')
+    const report=short.reports.find(row=>row.report?.fileCount===1)
+    assert.ok(report.report.branch)
+    assert.ok(!JSON.stringify(short).includes('main.ts'))
+    assert.deepEqual(await api.boardReport(request,space,id,report.id),detail.reports.find(row=>row.id===report.id).report)
+    await assert.rejects(api.boardReport(request,space,another.id,report.id),{status:404})
+    await assert.rejects(api.boardReport(request,space,id,start.taskId),{status:404})
+    await assert.rejects(api.boardTask(request,space,id,undefined,'invalid'),{status:400})
     assert.equal(detail.messages[0].childTasks.length,4)
     assert.ok(!JSON.stringify(await api.messages(request,space,group)).includes('main.ts'))
     await send({agentId:next,handoff:true,content:'你接手',revision:2,gitMode:'diff'})
@@ -217,6 +234,70 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
     await finishTeamDshTask(node,handed.id,'第二版',null,null,handed.lease)
     assert.equal((await read()).messages.length,2)
     assert.equal((await read()).agentId,next)
+    await t.test('board history pages complete parallel rounds and rejects cursors from other tasks',async()=>{
+      const task=await create()
+      const ids=[]
+      async function addRound(revision) {
+        const round=await send({boardTaskId:task.id,revision,parallel})
+        ids.push(round.id)
+        await pool.query(`UPDATE vacp_mock_tasks SET status='succeeded',result='完成',
+          team_git=CASE WHEN parent_task_id IS NOT NULL THEN $2::jsonb END
+          WHERE id=$1 OR parent_task_id=$1`,[round.taskId,{branch:'vacp/'+id.replaceAll('-','').slice(0,24),
+            base:'a'.repeat(40),files:[{name:'main.ts',status:'modified',diff:'+round '+revision}]}])
+      }
+      for (let revision=1;revision<=21;revision++) await addRound(revision)
+      const history=before=>api.boardTask(request,space,task.id,before)
+      const latest=await history()
+      assert.equal(latest.totalRounds,21)
+      assert.deepEqual(latest.messages.map(m=>m.id),ids.slice(1))
+      assert.equal(latest.nextBefore,ids[1])
+      assert.equal(latest.reports.length,100)
+      const earlier=await history(latest.nextBefore)
+      assert.equal(earlier.totalRounds,21)
+      assert.equal(earlier.nextBefore,null)
+      assert.deepEqual(earlier.messages.map(m=>m.id),ids.slice(0,1))
+      assert.equal(earlier.reports.filter(r=>r.report).length,4)
+      assert.ok(earlier.reports.some(r=>r.id===earlier.messages[0].taskId && r.parallel))
+      await assert.rejects(history(start.id),{status:409})
+      await assert.rejects(history('invalid'),{status:400})
+      // Older installations may lack sequence numbers. Ties still use the message id.
+      await pool.query('UPDATE vacp_chat_messages SET sequence=NULL,created_at=now() WHERE project_task_id=$1',[task.id])
+      const tied=await history()
+      const oldest=await history(tied.nextBefore)
+      assert.deepEqual([...oldest.messages,...tied.messages].map(m=>m.id),[...ids].sort())
+      for (let revision=22;revision<=101;revision++) await addRound(revision)
+      const order=[...[...ids.slice(0,21)].sort(),...ids.slice(21)]
+      const all=[]
+      let cursor
+      do {
+        const page=await api.boardTask(request,space,task.id,cursor,'summary')
+        assert.equal(page.totalRounds,101)
+        assert.equal(page.reports.length,page.messages.length*5)
+        assert.ok(page.messages.length>0 && page.messages.length<=20)
+        all.unshift(...page.messages)
+        cursor=page.nextBefore
+        assert.ok(all.length<=101)
+      } while(cursor)
+      assert.deepEqual(all.map(m=>m.id),order)
+      const original=all.find(m=>m.id===ids[0])
+      const patch=await api.boardReport(request,space,task.id,original.childTasks[0].id)
+      assert.equal(patch.files[0].diff,'+round 1')
+      assert.equal(patch.branch,earlier.reports.find(r=>r.report).report.branch)
+
+      // A full page of multibyte inline patches can exceed the Android transport budget.
+      const files=[12000,12000,8000].map((n,i)=>({name:i+'.ts',status:'modified',diff:'字'.repeat(n)}))
+      await pool.query(`UPDATE vacp_mock_tasks SET team_git=jsonb_set(team_git,'{files}',$2::jsonb)
+        WHERE parent_task_id IN (SELECT task_id FROM vacp_chat_messages WHERE id=ANY($1::uuid[]))`,[ids.slice(-20),JSON.stringify(files)])
+      const limited=await history()
+      assert.ok(limited.messages.length<20 && limited.messages.length>0)
+      assert.ok(Buffer.byteLength(JSON.stringify(limited))<6*1024*1024)
+      assert.equal(limited.reports.length,limited.messages.length*5)
+      assert.equal(limited.nextBefore,limited.messages[0].id)
+      assert.equal((await history(limited.nextBefore)).messages.at(-1).id,ids.at(-1-limited.messages.length))
+      const compact=await api.boardTask(request,space,task.id,undefined,'summary')
+      assert.equal(compact.messages.length,20)
+      assert.equal(compact.reports.filter(row=>row.report?.fileCount===3).length,80)
+    })
     await send({agentId:next,revision:3})
     await pool.query('UPDATE vacp_gateway_routes SET enabled=false WHERE id=$1',[route])
     assert.equal(await claimTeamDshTask(node),undefined)
@@ -237,6 +318,30 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
   assert.equal((await api.list(guestRequest,space)).length,0)
   await Promise.all([api.addParticipants(request,space,room,changes),api.addParticipants(request,space,room,changes)])
   assert.equal((await api.list(guestRequest,space))[0].participants.length,5)
+  const guestCounts=async()=>{
+    const destination=Object.assign(new EventEmitter(),{
+      writeHead(status){assert.equal(status,200)},
+      write(frame){
+        if (frame.startsWith('data:')) this.emit('totals',JSON.parse(frame.slice(5)))
+        return true
+      },
+      end(){this.emit('close')},
+    })
+    const next=once(destination,'totals',{signal:AbortSignal.timeout(3000)})
+    try {
+      await api.completions(guestRequest,space,{raw:destination,hijack(){}})
+      return (await next)[0]
+    } finally {destination.end()}
+  }
+  await t.test('non-senders receive a room link and archiving hides the destination',async()=>{
+    // Reconnect using a saved completion for a message owned by someone else.
+    await pool.query(`INSERT INTO vacp_team_completion_counts(workspace_id,user_id,member_count,leader_count,member_message_id)
+      VALUES($1,$2,1,0,$3)`,[space,guest,first.id])
+    assert.deepEqual(await guestCounts(),{member:1,leader:0,targets:{member:{kind:'room',id:room}}})
+    await api.archive(guestRequest,space,room,{archived:true})
+    assert.deepEqual(await guestCounts(),{member:1,leader:0})
+    await api.archive(guestRequest,space,room,{archived:false})
+  })
   await assert.rejects(api.removeParticipant(guestRequest,space,room,'agent',dev.id),{status:403})
   await assert.rejects(api.removeParticipant(request,space,room,'human',user),{status:409})
   await api.editSessionMember(request,space,room,node,{...role,displayName:'房间审阅',duty:'reviewer',version:0})
@@ -258,6 +363,8 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
   assert.equal(updated.replyMode,'mention')
   await api.removeParticipant(request,space,room,'human',guest)
   await assert.rejects(api.messages(guestRequest,space,room),{status:404})
+  assert.deepEqual(await guestCounts(),{member:1,leader:0})
+  await pool.query('DELETE FROM vacp_team_completion_counts WHERE workspace_id=$1 AND user_id=$2',[space,guest])
   assert.ok((await api.list(request,space)).find(r=>r.id===legacy).participants.some(p=>p.id===node))
 
   // A workspace member contributes a device without joining the owner's Team room.

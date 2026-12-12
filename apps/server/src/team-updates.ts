@@ -17,8 +17,9 @@ export function watchTeam(room: string, notify: () => void) {
 // counters are per recipient, so reconnects never need to read room history.
 export async function recordTeamCompletion(db:PoolClient,task:string) {
   const {rows}=await db.query<{workspace_id:string;user_id:string}>(`
-    INSERT INTO vacp_team_completion_counts AS c(workspace_id,user_id,member_count,leader_count)
-    SELECT r.workspace_id,p.user_id,CASE WHEN role.leader THEN 0 ELSE 1 END,CASE WHEN role.leader THEN 1 ELSE 0 END
+    INSERT INTO vacp_team_completion_counts AS c(workspace_id,user_id,member_count,leader_count,member_message_id,leader_message_id)
+    SELECT r.workspace_id,p.user_id,CASE WHEN role.leader THEN 0 ELSE 1 END,CASE WHEN role.leader THEN 1 ELSE 0 END,
+      CASE WHEN role.leader THEN NULL ELSE msg.id END,CASE WHEN role.leader THEN msg.id END
     FROM vacp_mock_tasks t
     JOIN vacp_chat_messages msg ON msg.task_id=COALESCE(t.parent_task_id,t.id)
     JOIN vacp_chat_rooms r ON r.id=msg.room_id
@@ -31,7 +32,9 @@ export async function recordTeamCompletion(db:PoolClient,task:string) {
     WHERE t.id=$1 AND t.status='succeeded' AND t.runtime_error IS NULL AND NOT COALESCE(pref.archived,false)
     ORDER BY p.user_id
     ON CONFLICT(workspace_id,user_id) DO UPDATE SET
-      member_count=c.member_count+excluded.member_count,leader_count=c.leader_count+excluded.leader_count
+      member_count=c.member_count+excluded.member_count,leader_count=c.leader_count+excluded.leader_count,
+      member_message_id=COALESCE(excluded.member_message_id,c.member_message_id),
+      leader_message_id=COALESCE(excluded.leader_message_id,c.leader_message_id)
     RETURNING workspace_id,user_id
   `,[task])
   // Wake only the relevant subscriptions, and only after COMMIT.

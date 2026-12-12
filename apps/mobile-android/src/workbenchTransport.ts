@@ -1,5 +1,5 @@
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core'
-import type { WorkbenchTransport, User } from '@vacp/web/mobile-transport'
+import type { WorkbenchTransport, User } from '@vacp/mobile-workbench/transport'
 import type { Connection } from './connections'
 
 type Context = { contextId: string }
@@ -14,6 +14,7 @@ const bridge = registerPlugin<{
   addListener(name:'connection', listener:(state:ConnectionStatus)=>void):Promise<PluginListenerHandle>
   configure(service: Connection): Promise<Context & {version:string;versionCode:number;nativeVersionCode?:number}>
   close(c: Context): Promise<void>
+  setWindowTheme(options:{night:boolean}):Promise<void>
   setPasswordAutofill(options:{enabled:boolean}):Promise<void>
   login(c: Context & { email: string; password: string }): Result<User>
   authorizationRequest(c: Context): Result<string>
@@ -30,6 +31,11 @@ const bridge = registerPlugin<{
   installAndroidUpdate(c: Context & AndroidRelease): Result<'permission'|'installer'|'web'>
 }>('VacpWorkbench')
 
+export function setWindowTheme(night:boolean) {
+  // Web bundles also run in earlier APKs without this optional bridge method.
+  void bridge.setWindowTheme({night}).catch(()=>{})
+}
+
 export function setPasswordAutofill(enabled:boolean) {
   void bridge.setPasswordAutofill({enabled}).catch(()=>{})
 }
@@ -38,7 +44,13 @@ async function unwrap<T>(result: Result<T>) {
   try { return (await result).data }
   catch (cause) {
     const code = String((cause as {code?: string})?.code ?? '')
-    if (/^HTTP_[0-9]{3}$/.test(code) && cause instanceof Error) Object.assign(cause,{ status: Number(code.slice(5)) })
+    if (/^HTTP_[0-9]{3}$/.test(code)) {
+      // Some bridge versions reject with a plain object. Keep the same HTTP
+      // contract for session expiry, catalogues and cached room subscriptions.
+      const message=(cause as {message?:unknown}).message
+      const error=cause instanceof Error?cause:Object.assign(new Error(typeof message==='string'?message:'请求失败',{cause}),{code})
+      throw Object.assign(error,{status:Number(code.slice(5))})
+    }
     throw cause
   }
 }
@@ -86,6 +98,7 @@ export async function openService(service: Connection) {
     return send()
   }
   const transport: WorkbenchTransport = {
+    platform: 'android',
     api: request,
     login: (email,password) => unwrap(bridge.login({...c,email,password})),
     authorization: {

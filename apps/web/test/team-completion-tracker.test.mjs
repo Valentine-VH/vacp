@@ -28,3 +28,28 @@ test('invalid frames cannot affect a new account or workspace baseline',()=>{
   next('{"member":10,"leader":21}')
   assert.deepEqual(alerts,['leader'])
 })
+
+test('each increment carries only that category’s newest validated target and no message fields',()=>{
+  const events=[]
+  const track=completionTracker((kind,target)=>events.push([kind,target]))
+  const room={kind:'room',id:'a1bf3111-86b1-4ddc-9d18-752d336d7407'}
+  const task={kind:'task',id:'ff759310-9029-449b-8dce-f9cb377e2055'}
+  const send=(member,leader,targets)=>track(JSON.stringify({member,leader,targets}))
+  send(1,1,{member:room})
+  send(3,2,{member:{...room,preview:'private'},leader:{...task,origin:'private'}})
+  send(3,2,{member:task,leader:room})
+  send(4,2,{member:task})
+  assert.deepEqual(events,[['member',room],['leader',task],['member',task]])
+})
+
+test('legacy, inaccessible or invalid destinations still emit a generic notification and never reuse a stale ID',()=>{
+  const events=[]
+  const track=completionTracker((kind,target)=>events.push([kind,target]))
+  const room={kind:'room',id:'a1bf3111-86b1-4ddc-9d18-752d336d7407'}
+  track(JSON.stringify({member:0,leader:0,targets:{member:room}}))
+  let member=0
+  for(const targets of [undefined,null,{}, {leader:room},{member:{kind:'chat',id:room.id}},{member:{kind:'task',id:'new'}}]){
+    track(JSON.stringify({member:++member,leader:0,targets}))
+  }
+  assert.deepEqual(events,Array.from({length:member},()=>['member',undefined]))
+})

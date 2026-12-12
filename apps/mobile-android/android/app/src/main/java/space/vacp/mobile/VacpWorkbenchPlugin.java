@@ -187,6 +187,13 @@ public final class VacpWorkbenchPlugin extends Plugin {
         synchronized(this){ if (active!=null && active.contextId.equals(call.getString("contextId"))) clearActive(); }
         call.resolve();
     }
+    @PluginMethod public void setWindowTheme(PluginCall call) {
+        MainActivity activity = (MainActivity) getActivity();
+        activity.runOnUiThread(() -> {
+            activity.setWindowTheme(Boolean.TRUE.equals(call.getBoolean("night")));
+            call.resolve();
+        });
+    }
     @PluginMethod public void setPasswordAutofill(PluginCall call) {
         MainActivity activity = (MainActivity) getActivity();
         activity.runOnUiThread(() -> {

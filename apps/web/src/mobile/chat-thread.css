@@ -50,8 +50,15 @@
   }
   & .ant-bubble-list-scroll-box::-webkit-scrollbar { display: none; }
   & .ant-bubble-list-scroll-content { padding: 6px 16px 12px; }
-  & .ant-bubble-list .ant-bubble { padding-block: 8px; }
-  & .ant-bubble-footer button { min-width: 32px; min-height: 32px; }
+  /* Use the same space for the button, spinner and end-of-history notice. */
+  & .vacp-history-loader { min-height: 44px; padding: 0; align-items: center; }
+  & .vacp-history-loader .ant-btn { min-height: 44px; }
+  & .vacp-history-loader .ant-typography { margin: 0; font-size: 13px; }
+  & .ant-bubble-list .ant-bubble { padding-block: 10px; }
+  & .ant-bubble-footer button { min-width: 44px; min-height: 44px; }
+  & .vacp-message-meta { row-gap: 2px; }
+  & .vacp-message-meta time { color: var(--muted); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
+  & .ant-bubble-end .vacp-message-meta strong { color: var(--muted); font-weight: 500; }
 }
 
 .mw-page .chat-workbench .mobile-thread-open {
@@ -87,9 +94,9 @@
   & .vacp-chat-user {
     grid-area: 1 / 1; justify-self: end;
     border-radius: 16px 16px 5px 16px;
-    padding: 8px 13px;
+    padding: 11px 14px;
     background: var(--tint); color: var(--ink);
-    font-size: 15px; line-height: 1.5;
+    font-size: 15px; line-height: 1.6;
   }
   & .ant-bubble-start .vacp-chat-user { padding: 8px 13px; border-radius: 5px 16px 16px 16px; }
 }
@@ -114,10 +121,10 @@
   flex: none;
   padding: 4px 10px 6px;
   & .ant-sender:not(.ant-sender-header) {
-    border-radius: 18px;
+    border-radius: 20px;
     border-color: var(--line);
     background: var(--paper);
-    box-shadow: 0 2px 8px color-mix(in srgb, var(--ink) 6%, transparent);
+    box-shadow: 0 3px 16px color-mix(in srgb, var(--ink) 7%, transparent);
   }
   & .ant-sender:not(.ant-sender-header):focus-within { border-color: var(--accent); }
   & .ant-sender-content { padding: 9px 13px 1px; }
@@ -125,10 +132,20 @@
   & textarea.ant-sender-input::placeholder { color: var(--muted); opacity: .82; }
   & .ant-sender-footer { padding: 2px 5px 4px; }
   & .ant-sender-header-content { max-height: min(24dvh, 156px); overflow: auto; }
+  /* FileCard's default remove affordance depends on hover. Keep the icon
+     compact while providing a full touch target on the edge of each card. */
+  & .ant-sender-header-content .ant-file-card-list { padding-block-start: 12px; }
+  & .ant-sender-header-content .ant-file-card-list-remove {
+    opacity: 1; width: 44px; height: 44px; transform: translate(28%,-28%);
+    font-size: 21px; background: transparent; color: var(--muted); z-index: 1;
+  }
+  & .ant-file-card-list-remove .anticon { border-radius: 50%; background: var(--paper); box-shadow: 0 0 0 2px var(--paper); }
   & .vacp-chat-start-tools { min-width: 0; max-width: 48%; }
   & .vacp-chat-end-tools { flex: 1; min-width: 0; }
-  & .vacp-chat-toolbar .ant-btn { min-height: 42px; }
-  & .vacp-chat-start-tools .ant-btn-icon-only { width: 40px; flex: none; }
+  & .vacp-chat-toolbar .ant-btn { min-height: 44px; }
+  & .vacp-chat-start-tools .ant-btn-icon-only { width: 44px; flex: none; }
+  & .mw-compose-add.ant-btn {color:var(--ink);padding:0;}
+  & .mw-compose-add .ant-btn-icon {display:grid;place-items:center;width:32px;height:32px;background:var(--canvas);border-radius:50%;font-size:17px;}
   & :is(.dsh-model-menu-trigger, .dsh-permission-trigger) {
     max-width: 100%; min-width: 0; gap: 4px; padding-inline: 5px;
     font-size: 13px; color: var(--muted);
@@ -137,12 +154,44 @@
   & .dsh-model-menu-trigger > span:not(.anticon,.ant-btn-icon) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   & .dsh-model-menu-trigger > .anticon { font-size: 10px; }
   & .vacp-chat-send-icon {
-    flex: none; width: 42px; height: 42px;
+    flex: none; width: 44px; height: 44px;
     font-size: 18px;
   }
   & .vacp-chat-send-icon:disabled { color: var(--muted); background: var(--tint); opacity: 1; }
 }
 
+.mw-sheet .mw-compose-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;}
+.mw-compose-files { margin-top: 16px; }
+.mw-compose-files > strong { font-size: 13px; color: var(--ant-color-text-secondary); }
+.mw-compose-files > div { display: flex; align-items: center; gap: 6px; }
+.mw-compose-files button { min-height: 44px; min-width: 44px; }
+.mw-compose-files button:first-child {
+  display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; border: 0;
+  background: transparent; color: inherit; padding-inline: 0; text-align: start; font: inherit;
+}
+.mw-compose-files button:first-child > span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mw-sheet .mw-compose-grid:has(>:nth-child(4):last-child) {grid-template-columns:repeat(4,minmax(0,1fr));}
+.mw-sheet .mw-compose-grid .mw-compose-tile {display:flex;flex-direction:column;justify-content:center;align-items:center;gap:9px;
+  min-width:0;width:100%;min-height:84px;padding:12px 2px;border:0;border-radius:15px;background:var(--ant-color-fill-quaternary);}
+.mw-compose-grid .mw-compose-tile .ant-prompts-label {font-size:13px;font-weight:550;color:var(--ant-color-text);text-align:center;}
+.mw-compose-grid .mw-compose-tile .ant-prompts-content {flex:none;}
+.mw-compose-grid .mw-compose-tile:focus-visible {outline:2px solid var(--ant-color-primary);outline-offset:-3px;}
+.mw-compose-grid .mw-compose-tile:active {background:var(--ant-color-primary-bg);}
+.mw-compose-grid .mw-compose-tile .anticon {color:var(--ant-color-primary);font-size:23px;}
+@media (max-width:350px){.mw-sheet .mw-compose-grid:has(>:nth-child(4):last-child){grid-template-columns:repeat(2,minmax(0,1fr));}}
+.mw-compose-note {color:var(--ant-color-text-secondary);font-size:13px;margin:12px 0 0;}
+.mw-sheet .mw-model-permissions {display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;}
+.mw-sheet .mw-model-permissions .ant-btn {height:44px;border-radius:12px;}
+.mw-page .mw-step {padding-inline-start:0;border:0;min-width:0;overflow-wrap:anywhere;}
+.mw-page .mw-step-head {display:flex;align-items:center;gap:7px;min-height:36px;color:var(--muted);font-size:13px;min-width:0;}
+.mw-page summary.mw-step-head {min-height:44px;cursor:pointer;}
+.mw-step-label {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;}
+.mw-step-time {font-variant-numeric:tabular-nums;flex:none;margin-left:auto;white-space:nowrap;}
+.mw-step-head .anticon:first-child {color:var(--accent);}
+.dsh-telemetry-icon {
+  display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
+  border: 0; background: transparent; color: var(--muted); font-size: 16px; cursor: pointer;
+}
 .dsh-telemetry-summary {
   appearance: none; display: flex; flex: none; align-items: center; justify-content: center; gap: 7px;
   min-height: 32px; margin: 0 10px 2px; padding: 3px 0;

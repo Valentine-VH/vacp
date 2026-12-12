@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Card, Checkbox, Form, Input, Space, Spin, Typography } from 'antd'
-import { webApi, type User } from './mobile/transport'
+import { Alert, Button, Card, Checkbox, Form, Input, Spin, Typography } from 'antd'
+import { ArrowLeftOutlined } from '@ant-design/icons'
+import type { User } from '@vacp/mobile-workbench/transport'
+import { webApi } from './webTransport'
 
 const names = { android: 'VACP 安卓 App', dsh: 'DeepSeek Harness 插件' } as const
 function readRequest(value: string) {
@@ -50,8 +52,9 @@ function AuthorizationRequest({input}: {input:string}) {
     setExpired(false);setGrant(result)
   }
   const code = grant && !expired ? grant.code : undefined
-  return <main className="client-authorization"><Card>
-    <div className="client-authorization-brand"><span className="vacp-whale" aria-hidden="true"/> VACP</div>
+  return <main className="client-authorization"><Card
+    title={<span className="client-authorization-brand"><span className="vacp-whale" aria-hidden="true"/> VACP</span>}
+    extra={<Button type="link" href="#agent" icon={<ArrowLeftOutlined/>}>返回 Agent 设备</Button>}>
     <Typography.Title level={2}>客户端授权</Typography.Title>
     {!request ? <Form layout="vertical" onFinish={({value}: {value:string})=>{
       if (!readRequest(value)) {setError('请复制客户端显示的完整授权请求。');return}
@@ -85,8 +88,7 @@ function AuthorizationRequest({input}: {input:string}) {
           请在可信网络中操作，网页授权信息可能被截获或篡改。<br/>
           <Checkbox checked={confirmed} onChange={event=>setConfirmed(event.target.checked)}>我已核对客户端识别码，并信任当前网络</Checkbox>
         </>}/>}
-        <Space wrap><Button type="primary" loading={busy} disabled={!secure && !confirmed} onClick={()=>void act(approve)}>同意授权并生成授权码</Button>
-          <Button href="#agent">取消</Button></Space>
+        <Button type="primary" loading={busy} disabled={!secure && !confirmed} onClick={()=>void act(approve)}>同意授权并生成授权码</Button>
       </>}
     </>}
     {error && <Alert role="alert" type="error" title={error} />}

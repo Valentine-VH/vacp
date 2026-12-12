@@ -1,7 +1,147 @@
 import assert from 'node:assert/strict'
-import { setImmediate } from 'node:timers/promises'
+import { createHash } from 'node:crypto'
+import { setImmediate, setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
-import { connectDshChannel, mountRemoteConversations } from '../remote-conversations.js'
+import { availableSessions, chatPreview, connectDshChannel, mountRemoteConversations } from '../remote-conversations.js'
+
+test('the initial workspace session has a readable title without changing its DSH identity',()=>{
+  const sessionId='session-12345678-1234-4abc-8abc-abcdef123456'
+  const row=(fields)=>availableSessions([{sessionId,updatedAt:123,...fields}])[0]
+  assert.deepEqual(row({blank:true}),{id:sessionId,title:'新会话',blank:true,updatedAt:123,running:false})
+  assert.equal(row({blank:true,projections:{values:{title:'   '}}}).title,'新会话')
+  assert.equal(row({blank:false}).title,'未命名会话')
+  assert.equal(row({running:true}).title,'未命名会话')
+  assert.equal(row({sessionId:'session-vacp-chat-default-request'}).title,'新会话')
+  assert.equal(row({blank:true,projections:{values:{title:'我的工作'}}}).title,'我的工作')
+  assert.equal(row({blank:true,projections:{values:{title:'我的工作'}}}).blank,undefined)
+  assert.equal(row({blank:false,projections:{values:{title:'题'.repeat(180)}}}).title,'题'.repeat(160))
+})
+
+test('catalogue previews exclude private model/tool records and count only readable replies',()=>{
+  const record=(seq,type,content,kind)=>({event:{seq,type,data:{source:{kind},message:{content}}}})
+  const hidden=[record(1,'user/message',[{type:'text',text:'system'}],'system'),
+    record(3,'assistant/message',[{type:'reasoning',text:'private'},{type:'tool-call',name:'secret'}]),
+    record(8,'tool/result',[{type:'text',text:'secret'}])]
+  assert.equal(chatPreview(hidden),undefined)
+  const answer=record(2,'assistant/message',[{type:'text',text:' 正在\n 登记 '}])
+  assert.deepEqual(chatPreview([answer,...hidden]),{preview:'正在 登记',lastSeq:2,replySeqs:[2]})
+  assert.equal(chatPreview([record(4,'user/message',[{type:'text',text:'文'.repeat(400)}],'user')]).preview.length,120)
+})
+
+function previewPage(text) {
+  return {records:[
+    {event:{seq:1,type:'assistant/message',data:{message:{content:[{type:'text',text}]}}}},
+    {event:{seq:2,type:'turn/end',data:{reason:{kind:'completed'}}}},
+  ]}
+}
+
+function previewHost(t,count,page) {
+  const sessions=Array.from({length:count},(_,i)=>({sessionId:'row-'+i,updatedAt:count-i}))
+  const original=globalThis.WebSocket
+  let socket,owner
+  const writes=[]
+  globalThis.WebSocket=class Socket {
+    static OPEN=1
+    readyState=1
+    bufferedAmount=0
+    packets=[]
+    constructor(){socket=this}
+    send(message){this.packets.push(JSON.parse(message))}
+    close(){this.onclose({code:1000})}
+    receive(message){this.onmessage({data:JSON.stringify(message)})}
+    catalogues(){return this.packets.filter(p=>p.type==='catalog').map(p=>p.sessions)}
+  }
+  const ctx={
+    profileContext:{dir:process.cwd(),name:'preview'},
+    workspaceRegistry:{archivedSessionIds:[],list:()=>[{id:'main',title:'Main',path:process.cwd(),sessionIds:sessions.map(s=>s.sessionId)}]},
+    sessionController:{list:async()=>({items:sessions}),page},
+    credentials:{
+      readRecord:async key=>key==='vacp-remote/preview'?{kind:'grant',payload:{identity:owner,groupGrants:{main:'default'}}}:undefined,
+      modifyRecord:async (key,save)=>{if(key==='vacp-outcomes/preview')writes.push((await save()).payload)},
+    },
+    effect(){},on(){},get(){},
+  }
+  const service=mountRemoteConversations(ctx,async()=>undefined,callback=>callback(),{})
+  t.after(()=>{service.close();globalThis.WebSocket=original})
+  return {writes,service,async connect(token='a'){
+    const address='http://localhost:3320'
+    owner=createHash('sha256').update(address+'\n'+token).digest('hex')
+    await service.sync({address,token},[{id:'ignored',role:'viewer'}])
+    socket.receive({type:'welcome',v:1,catalogPages:true})
+    await setImmediate()
+    return socket
+  }}
+}
+
+test('background catalogue reads publish a single fast batch and persist status without message text',async t=>{
+  const start=Promise.withResolvers()
+  let reads=0
+  const host=previewHost(t,55,async({address})=>{
+    reads++
+    await start.promise
+    return previewPage('preview '+address.sessionId)
+  })
+  const socket=await host.connect()
+  assert.equal(socket.catalogues().length,1)
+  start.resolve()
+  await setImmediate()
+  assert.equal(reads,50)
+  assert.equal(socket.catalogues().length,2)
+  assert.equal(socket.catalogues().at(-1).filter(row=>row.preview).length,50)
+  assert.equal(host.writes.length,1)
+  assert.equal(host.writes[0].entries.length,50)
+  assert.ok(host.writes[0].entries.every(row=>row.length===3 && row[1]==='completed'))
+})
+
+test('a slow page cannot hold earlier previews, and explicit status promotes an in-flight read',async t=>{
+  const second=Promise.withResolvers(), third=Promise.withResolvers()
+  let reads=0
+  const host=previewHost(t,3,async()=>{
+    reads++
+    return reads===1?previewPage('first'):reads===2?second.promise:third.promise
+  })
+  const socket=await host.connect()
+  await t.waitFor(()=>assert.equal(socket.catalogues().at(-1)[0].preview,'first'),{timeout:2000})
+  socket.receive({type:'status-request',id:'urgent',session:'row-1'})
+  second.resolve(previewPage('second'))
+  await setImmediate()
+  assert.equal(reads,3)
+  assert.equal(socket.catalogues().at(-1)[1].preview,'second')
+  assert.deepEqual(socket.packets.at(-1),{type:'status-response',id:'urgent',checked:true})
+  const published=socket.catalogues().length
+  socket.receive({type:'status-request',id:'cached',session:'row-1'})
+  await delay(250)
+  assert.equal(socket.catalogues().length,published)
+  assert.equal(host.writes.length,2)
+  assert.equal(reads,3)
+  third.resolve(previewPage('third'))
+  await setImmediate()
+  assert.equal(socket.catalogues().at(-1)[2].preview,'third')
+})
+
+test('switching owners and closing abort the current page even when the host returns a late result',async t=>{
+  const stale=Promise.withResolvers(),pending=Promise.withResolvers()
+  const signals=[]
+  const host=previewHost(t,2,async(_,signal)=>{
+    signals.push(signal)
+    return signals.length===1?stale.promise:signals.length===2?previewPage('current'):pending.promise
+  })
+  await host.connect()
+  const current=await host.connect('different')
+  assert.equal(signals[0].aborted,true)
+  assert.equal(signals.length,3,'new owner reads independently while the old request remains unresolved')
+  stale.resolve(previewPage('old'))
+  current.receive({type:'status-request',id:'status',session:'row-0'})
+  await setImmediate()
+  assert.equal(current.catalogues().at(-1)[0].preview,'current')
+  assert.equal(signals.length,3)
+  assert.equal(host.writes.length,1)
+  host.service.close()
+  assert.equal(signals[2].aborted,true)
+  pending.resolve(previewPage('late'))
+  await setImmediate()
+  assert.equal(host.writes.length,1)
+})
 
 test('a native output limit preserves committed stream text in live and reopened Chat', async t=>{
   const packets=[], prompts=[]
@@ -272,6 +412,7 @@ test('new grants are personal, and remote pause preserves granted workspaces and
   assert.deepEqual(record.payload.workspaceMemberGroups,['main'])
   assert.deepEqual(record.payload.groupCreation,['main'])
   service.close()
+  ctx.sessionController.list=async()=>({items:[{sessionId:'shared',updatedAt:2,blank:true}]})
   const restored=mountRemoteConversations(ctx,async()=>account,callback=>callback(),{})
   t.after(()=>restored.close())
   credentialReads.length=0
@@ -287,8 +428,10 @@ test('new grants are personal, and remote pause preserves granted workspaces and
   assert.equal(catalog().groups[0].workspaceShared,true)
   assert.equal(catalog().groups[0].canCreate,true)
   assert.equal(catalog().sessions[0].id,'shared')
+  assert.equal(catalog().sessions[0].blank,true)
   reopened.receive({type:'model-request',id:'rename',session:'shared',rename:'新标题'})
   await setImmediate()
   assert.equal(catalog().sessions[0].title,'新标题')
+  assert.equal(catalog().sessions[0].blank,undefined)
   assert.deepEqual(packets.at(-1),{type:'model-response',id:'rename',result:{title:'新标题',seq:2}})
 })

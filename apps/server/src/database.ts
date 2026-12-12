@@ -38,6 +38,14 @@ export async function migrateIdentity() {
     );
     ALTER TABLE vacp_users ADD COLUMN IF NOT EXISTS platform_role text NOT NULL DEFAULT 'user';
     ALTER TABLE vacp_users ADD COLUMN IF NOT EXISTS nickname varchar(40);
+    CREATE TABLE IF NOT EXISTS vacp_registration_settings (
+      singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
+      enabled boolean NOT NULL DEFAULT false,
+      domains text[] CHECK(cardinality(domains) > 0),
+      CHECK(NOT enabled OR domains IS NOT NULL)
+    );
+    ALTER TABLE vacp_registration_settings ADD COLUMN IF NOT EXISTS revision integer NOT NULL DEFAULT 1;
+    INSERT INTO vacp_registration_settings(singleton) VALUES(true) ON CONFLICT DO NOTHING;
     CREATE TABLE IF NOT EXISTS vacp_identity_migrations (name text PRIMARY KEY);
     DO $migration$
     BEGIN
@@ -334,6 +342,10 @@ export async function migrateIdentity() {
       task_id uuid UNIQUE REFERENCES vacp_mock_tasks(id) ON DELETE SET NULL, created_at timestamptz NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS vacp_chat_messages_recent ON vacp_chat_messages(room_id,created_at DESC,id DESC);
+    ALTER TABLE vacp_team_completion_counts ADD COLUMN IF NOT EXISTS member_message_id uuid REFERENCES vacp_chat_messages(id) ON DELETE SET NULL;
+    ALTER TABLE vacp_team_completion_counts ADD COLUMN IF NOT EXISTS leader_message_id uuid REFERENCES vacp_chat_messages(id) ON DELETE SET NULL;
+    CREATE INDEX IF NOT EXISTS vacp_completion_member_message ON vacp_team_completion_counts(member_message_id) WHERE member_message_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS vacp_completion_leader_message ON vacp_team_completion_counts(leader_message_id) WHERE leader_message_id IS NOT NULL;
     CREATE TABLE IF NOT EXISTS vacp_team_files (
       id uuid PRIMARY KEY,
       message_id uuid NOT NULL REFERENCES vacp_chat_messages(id) ON DELETE CASCADE,
@@ -386,6 +398,23 @@ export async function migrateIdentity() {
     );
     CREATE INDEX IF NOT EXISTS vacp_project_task_owner ON vacp_project_tasks(owner_id,room_id,updated_at DESC);
     ALTER TABLE vacp_chat_messages ADD COLUMN IF NOT EXISTS project_task_id uuid REFERENCES vacp_project_tasks(id) ON DELETE SET NULL;
+    ALTER TABLE vacp_chat_messages ADD COLUMN IF NOT EXISTS project_requirements jsonb;
+    -- Only certify old deliveries when the stored prompt still matches the current brief.
+    -- An unverifiable delivery stays visible, but must be dispatched again before review.
+    WITH introduced AS (
+      INSERT INTO vacp_identity_migrations VALUES ('project-delivery-brief-v1') ON CONFLICT DO NOTHING RETURNING name
+    ), briefs AS (
+      SELECT id,last_message_id,goal,criteria,context,
+        concat_ws(chr(10)||chr(10),'任务目标'||chr(10)||goal,
+          '验收标准'||chr(10)||nullif(criteria,''),'长期上下文'||chr(10)||nullif(context,'')) AS prompt
+      FROM vacp_project_tasks WHERE last_message_id IS NOT NULL AND EXISTS (SELECT 1 FROM introduced)
+    )
+    UPDATE vacp_chat_messages m SET project_requirements=jsonb_build_array(b.goal,b.criteria,b.context)
+    FROM briefs b WHERE m.id=b.last_message_id AND m.project_task_id=b.id AND m.project_requirements IS NULL AND
+      CASE WHEN m.id=b.id THEN b.criteria='' AND b.context='' AND b.goal=coalesce(nullif(m.body,''),'处理原消息中的附件')
+      WHEN m.reply_to_message_id IS NULL THEN m.body=b.prompt
+      ELSE starts_with(m.body,b.prompt||chr(10)||chr(10)||'本次要求'||chr(10))
+        AND cardinality(string_to_array(m.body,chr(10)||chr(10)||'本次要求'||chr(10)))=2 END;
     CREATE INDEX IF NOT EXISTS vacp_project_task_history ON vacp_chat_messages(project_task_id,sequence DESC) WHERE project_task_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS vacp_chat_message_cursor
       ON vacp_chat_messages(room_id,(COALESCE(sequence,-1)),created_at,id);

@@ -15,8 +15,7 @@
   max-width: min(290px, 75vw);
 }
 
-.dsh-model-menu-trigger > span:first-child,
-.dsh-model-menu-label > span:last-child {
+.dsh-model-menu-trigger > span:first-child {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -217,22 +216,65 @@
   text-overflow: ellipsis;
 }
 
-.dsh-model-menu-label {
+.dsh-model-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(360px, calc(100vw - 52px));
+  max-height: min(520px, 70dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.dsh-model-options {
+  min-height: 76px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.dsh-model-provider, .dsh-model-empty, .dsh-model-option small {
+  color: var(--ant-color-text-secondary, #6b7280);
+  font-size: 12px;
+}
+
+.dsh-model-provider, .dsh-model-empty {
+  padding: 6px 10px;
+  overflow-wrap: anywhere;
+}
+
+.dsh-model-option {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  min-width: 145px;
+  gap: 8px;
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
 }
 
-.dsh-model-menu-label > span:first-child {
-  flex-shrink: 0;
+.dsh-model-option > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dsh-model-option:enabled:hover { background: var(--ant-color-fill-tertiary, #f5f7fb); }
+.dsh-model-option[aria-pressed="true"] {
+  color: var(--ant-color-primary, #254ad6);
+  background: var(--ant-color-primary-bg, #eff4ff);
 }
-
-.dsh-model-menu-label > span:last-child {
-  max-width: min(200px, 46vw);
-  color: var(--ant-color-text-secondary, #6b7280);
+.dsh-model-option:disabled { cursor: default; opacity: .65; }
+.dsh-model-option:focus-visible { outline: 2px solid var(--ant-color-primary, #254ad6); outline-offset: -2px; }
+.dsh-model-settings {
+  border-top: 1px solid var(--ant-color-border-secondary, #e6eaf3);
+  padding: 10px 2px 2px;
+  font-size: 13px;
 }
+.dsh-model-settings strong + .ant-flex { margin-top: 8px; }
+.mw-sheet .dsh-model-picker { width: 100%; max-height: 62dvh; }
+.mw-sheet .dsh-model-option, .mw-sheet .dsh-model-picker .ant-btn { min-height: 44px; }
+.mw-sheet .dsh-model-settings:has(.ant-switch) { padding: 11px 4px; }
 
 @media (max-width:760px) {
   .dsh-conversations .dsh-scope-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }

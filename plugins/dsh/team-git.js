@@ -89,7 +89,14 @@ async function checkout(root,source,key,signal) {
   if (relative(await realpath(root),await realpath(parent))!=='worktrees') throw Error('Invalid worktree root')
   const cwd=join(parent,key)
   const exists=await lstat(cwd).catch(e=>{if(e.code!=='ENOENT')throw e})
-  if (!exists) await git(source,signal,'worktree','add','-b',branch,'--',cwd,'HEAD')
+  if (!exists) {
+    // Removing a clean worktree leaves its branch intact. Reattach that branch
+    // without overriding Git's refusal if it is checked out somewhere else.
+    const ref='refs/heads/'+branch
+    const retained=await line(source,signal,'for-each-ref','--format=%(refname)',ref)===ref
+    if (retained) await git(source,signal,'worktree','add','--',cwd,branch)
+    else await git(source,signal,'worktree','add','-b',branch,'--',cwd,'HEAD')
+  }
   if (relative(await realpath(parent),await realpath(cwd))!==key) throw Error('Invalid checkout')
   const common=async dir=>realpath(resolve(dir,await line(dir,signal,'rev-parse','--git-common-dir')))
   if (relative(await common(source),await common(cwd))!=='' ||

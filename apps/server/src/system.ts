@@ -6,6 +6,8 @@ import { pool, inTransaction } from './database.js'
 import { actor, field, uuid } from './identity.js'
 import { readFileRelaySettings, updateFileRelaySettings } from './file-relay-settings.js'
 import { androidUpdateSettings, saveAndroidUpdateSettings } from './android-update-settings.js'
+import { registrationDomains, saveRegistrationDomains } from './registration-domains.js'
+import { consoleDirectory } from './console-directory.js'
 import type { WorkspaceRequest } from './workspace-access.js'
 import { activateCertificate, pairingStatus, previewCertificate } from './system-certificates.js'
 
@@ -53,6 +55,19 @@ export class SystemController {
     revokeRoomAccess(id)
     teamChanged(id)
     return {id}
+  }
+
+  @Get('settings/registration-domains')
+  @Header('Cache-Control','private, no-store')
+  async registrationDomains(@Req() req:WorkspaceRequest) {
+    await admin(req)
+    return registrationDomains()
+  }
+
+  @Put('settings/registration-domains')
+  async setRegistrationDomains(@Req() req:WorkspaceRequest,@Body() body:unknown) {
+    const user = await admin(req)
+    return saveRegistrationDomains(body,user.id)
   }
 
   @Get('settings/client-limits')
@@ -288,21 +303,7 @@ export class SystemController {
   @Get('menus')
   async menus(@Req() req: WorkspaceRequest) {
     await admin(req)
-    return [
-      {id:'workspace',name:'工作空间',group:'工作台',access:'工作空间成员'},
-      {id:'chat',name:'Chat',group:'工作台',access:'非只读的工作空间成员'},
-      {id:'agent-teams',name:'Team',group:'工作台',access:'会话参与者'},
-      {id:'agent',name:'Agent',group:'工作台',access:'工作空间成员'},
-      {id:'plugin-market',name:'插件',group:'工作台',access:'工作空间成员'},
-      {id:'apps',name:'App',group:'工作台',access:'工作空间成员'},
-      {id:'mcp',name:'MCP',group:'工具',access:'工作空间成员'},
-      {id:'skills',name:'Skill',group:'工具',access:'工作空间成员'},
-      {id:'models',name:'模型',group:'工作台',access:'工作空间 Owner / Admin'},
-      ...['工作空间','用户','角色','菜单','系统','证书管理','文件缓存','Team 管理'].map((name,index) => ({
-        id:['system-workspaces','system-users','system-roles','system-menus','system-status','system-certificates','system-file-cache','system-teams'][index],
-        name,group:'系统',access:'超管',
-      })),
-    ]
+    return consoleDirectory.map(({key, label, group, access}) => ({ id: key, name: label, group, access }))
   }
 
   @Get('status')

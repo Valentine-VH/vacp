@@ -9,7 +9,7 @@ export type { TeamCompletion } from './team-completion-tracker'
 export function useTeamCompletionNotifications({ workspaceId, transport, notify }: {
   workspaceId?: string
   transport: WorkbenchTransport
-  notify?: (kind: TeamCompletion) => void
+  notify?: Parameters<typeof completionTracker>[0]
 }) {
   const [revision,retry]=useState(0)
   const [stopped,setStopped]=useState(false)

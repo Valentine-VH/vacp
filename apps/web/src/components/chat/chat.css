@@ -387,6 +387,21 @@
 }
 
 .vacp-chat-markdown { min-inline-size: 0; max-inline-size: 100%; }
+/* Drawers and dialogs are portalled outside the workbench. Match their
+   theme tokens instead of inheriting XMarkdown's light-only palette. */
+:is(.ant-drawer, .ant-modal) .vacp-chat-markdown .x-markdown {
+  --text-color: var(--ant-color-text, inherit);
+  --heading-color: var(--ant-color-text-heading, var(--text-color));
+  --primary-color: var(--ant-color-link, currentColor);
+  --primary-color-hover: var(--ant-color-link-hover, var(--primary-color));
+  --border-color: var(--ant-color-border-secondary, currentColor);
+  --line-color: var(--border-color);
+  --light-bg: var(--ant-color-fill-tertiary, transparent);
+  --table-head-bg: var(--ant-color-fill-secondary, transparent);
+  --table-body-bg: var(--ant-color-bg-container, transparent);
+  --cite-bg: var(--light-bg);
+  --cite-hover-bg: var(--table-head-bg);
+}
 .vacp-chat-markdown .x-markdown :is(p, li) { line-height: 1.68; }
 .vacp-chat-markdown .x-markdown :is(h1, h2, h3, h4) {
   line-height: 1.35;

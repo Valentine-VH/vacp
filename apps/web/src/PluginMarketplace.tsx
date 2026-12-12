@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Card, List, Modal, Space, Spin, Tabs, Tag, Typography } from 'antd'
+import { Alert, Button, Card, Empty, Modal, Space, Spin, Tabs, Tag, Typography } from 'antd'
 import { GitHubPluginSources } from './GitHubPluginSources'
 import { ServicePairing } from './ServicePairing'
 import { type Api } from './mobile/transport'
@@ -105,35 +105,37 @@ export function PluginMarketplace({ workspaceId, writable, api }: { workspaceId:
   }, [api,base,revision])
 
   function pluginList(builtin:boolean) {
+    const entries = plugins.filter(plugin => (plugin.kind==='builtin') === builtin)
     return <Card title={builtin?'DSH 内置插件':'支持的客户端'} extra={<Button loading={busy} onClick={() => setRevision(value => value + 1)}>刷新</Button>}>
-    {error ? <Alert type="error" title={error} showIcon /> : <List<Plugin> loading={busy} dataSource={plugins.filter(p=>(p.kind==='builtin')===builtin)}
-      locale={{emptyText:builtin?'当前服务暂无内置插件':'暂无客户端发布包'}}
-      renderItem={plugin => {
+      {error ? <Alert type="error" title={error} showIcon /> : <Spin spinning={busy}>
+      {!entries.length && !busy && <Empty description={builtin?'当前服务暂无内置插件':'暂无客户端发布包'} />}
+      <ul className="console-plugins">{entries.map(plugin => {
         const latest = plugin.releases?.[0]
-        return <List.Item actions={
-        plugin.available
-          ? [
-            <Button key="download" disabled={busy} {...downloadProps(plugin,latest)}>下载最新版</Button>,
-            <Button key="install" type="primary" disabled={busy || !latest}
-              onClick={() => { if (latest) void openGuide(plugin,latest) }}>安装指南</Button>,
-          ]
-          : [<Button key="unpublished" disabled>暂不可下载</Button>]
-      }>
-        <List.Item.Meta title={<Space wrap>{plugin.name}<Tag color={plugin.available ? 'green' : undefined}>
-          {plugin.available ? '可安装' : '待发布'}
-        </Tag></Space>} description={<Space orientation="vertical" size="middle" style={{maxWidth:'100%'}}>
+        return <li key={plugin.id}>
+          <div className="console-plugin-title">
+            <Space wrap><strong>{plugin.name}</strong>
+              <Tag color={plugin.available ? 'green' : undefined}>{plugin.available ? '可安装' : '待发布'}</Tag>
+            </Space>
+            {plugin.available && <Space wrap>
+              <Button disabled={busy} {...downloadProps(plugin,latest)}>下载最新版</Button>
+              <Button type="primary" disabled={busy || !latest}
+                onClick={() => { if (latest) void openGuide(plugin,latest) }}>安装指南</Button>
+            </Space>}
+          </div>
           {plugin.description && <span>{plugin.description}</span>}
           {plugin.releases?.length ? plugin.releases.map(release => <Space key={release.version} wrap>
             <Tag>{release.version}{release.build ? ' · 构建 '+release.build : ''}</Tag>
-            <Button type="link" size="small" {...downloadProps(plugin,release)}>{release.filename}</Button>
+            <Button type="link" size="small" className="console-plugin-file" {...downloadProps(plugin,release)}>{release.filename}</Button>
             {release !== latest && <Button size="small" disabled={busy}
               onClick={() => void openGuide(plugin,release)}>安装此版本</Button>}
             <Typography.Text type="secondary">{Math.ceil(release.bytes/1024)} KB</Typography.Text>
             <Typography.Text type="secondary" copyable={{text:release.sha256, tooltips:['复制插件包 SHA-256','已复制']}}>插件包 SHA-256</Typography.Text>
           </Space>) : plugin.available ? plugin.filename : '暂无可安装的 VACP 发布包'}
           {plugin.id==='dsh' && <ServerCertificate plugin={plugin} origin={origin}/>}
-        </Space>} />
-      </List.Item>}} />}</Card>
+        </li>
+      })}</ul>
+      </Spin>}
+    </Card>
   }
   return <><Tabs items={[
     { key:'vacp', label:'VACP 发布', children:pluginList(false) },

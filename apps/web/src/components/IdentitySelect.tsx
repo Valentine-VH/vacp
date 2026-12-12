@@ -10,6 +10,7 @@ export type IdentityOption = {
   kind:'human'|'agent'
   name?:string
   instance?:string
+  owner?:string
   detail?:string
   device?:string
   online?:boolean
@@ -30,6 +31,7 @@ export function agentOption(agent:AgentIdentity):IdentityOption {
   return {
     value:agent.id,kind:'agent',name,instance,online:agent.online,status:agent.status,tags:agent.tags,
     label:[name,instance?.slice(0,8)].filter(Boolean).join(' · '),
+    owner:agent.memberName || agent.email || undefined,
     detail:[agent.memberName || agent.email,agent.client].filter(Boolean).join(' · '),
   }
 }

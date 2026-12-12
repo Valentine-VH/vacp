@@ -10,6 +10,7 @@ export type TeamChildTask = {
 }
 
 export type TeamMessage = {
+  sequence?:string|null
   modelAlias?:string|null;handoffFrom?:string|null
   boardTaskId?:string|null
   id: string; sender: string; senderId: string; body: string; createdAt: string; replyToMessageId: string | null

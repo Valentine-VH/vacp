@@ -1,12 +1,22 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import type { NotificationTarget } from '@vacp/web/mobile-workbench'
+import { consumeNotification, listenNotificationOpens, rememberNotification } from './notification-routes'
 
 type Kind = 'chat' | 'member' | 'leader'
 const plugin = registerPlugin<{
   enable(): Promise<{ allowed: boolean }>
-  show(options: { kind: Kind }): Promise<void>
+  show(options: { kind: Kind;token?:string }): Promise<void>
+  addListener(name:'notificationOpen',callback:(event:{token:string})=>void):Promise<{remove():Promise<void>}>
 }>('VacpChatNotifications')
 const key = (kind: Kind) => 'vacp.chat-notifications.' + kind
+const storage={
+  getItem:(name:string)=>localStorage.getItem(name),
+  setItem:(name:string,value:string)=>localStorage.setItem(name,value),
+}
+function enabledFor(kind:Kind) {
+  try {return storage.getItem(key(kind))==='true'} catch {return false}
+}
 const options = [
   { kind: 'chat', label: 'Chat' },
   { kind: 'member', label: 'Team 成员' },
@@ -15,17 +25,25 @@ const options = [
 
 export function useChatNotifications() {
   const [enabled, setEnabled] = useState(() => ({
-    chat: localStorage.getItem(key('chat')) === 'true',
-    member: localStorage.getItem(key('member')) === 'true',
-    leader: localStorage.getItem(key('leader')) === 'true',
+    chat: enabledFor('chat'),
+    member: enabledFor('member'),
+    leader: enabledFor('leader'),
   }))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const available = Capacitor.isPluginAvailable('VacpChatNotifications')
-  const notify = useCallback((kind: Kind) => {
-    if (localStorage.getItem(key(kind)) === 'true') void plugin.show({ kind }).catch(() => {})
+  const [target,setTarget]=useState<NotificationTarget>()
+  const consume=useCallback(()=>setTarget(current=>current===target?undefined:current),[target])
+  useEffect(()=>{
+    if(!available)return
+    return listenNotificationOpens(storage,onOpen=>plugin.addListener('notificationOpen',onOpen),setTarget)
+  },[available])
+  const notify = useCallback((kind: Kind,destination?:NotificationTarget) => {
+    if (!enabledFor(kind))return
+    const token=destination && rememberNotification(storage,destination)
+    void plugin.show({ kind,token }).catch(() => {if(token)consumeNotification(storage,token)})
   }, [])
-  const notifyChat = useCallback(() => notify('chat'), [notify])
+  const notifyChat = useCallback((destination?:NotificationTarget) => notify('chat',destination), [notify])
 
   async function toggle(kind: Kind, next: boolean) {
     setBusy(true)
@@ -35,7 +53,7 @@ export function useChatNotifications() {
         setError('请在 Android 系统设置中允许 VACP 通知。')
         return
       }
-      localStorage.setItem(key(kind), String(next))
+      storage.setItem(key(kind), String(next))
       setEnabled(previous => ({ ...previous, [kind]: next }))
     } catch {
       setError('无法更新通知设置，请重试。')
@@ -53,6 +71,6 @@ export function useChatNotifications() {
     {error && <p role="status">{error}</p>}
   </section>
 
-  return { settings, notifyChat: available && enabled.chat ? notifyChat : undefined,
+  return { settings,target,consume,notifyChat: available && enabled.chat ? notifyChat : undefined,
     notifyTeam: available && (enabled.member || enabled.leader) ? notify : undefined }
 }

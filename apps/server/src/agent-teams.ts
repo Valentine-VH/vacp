@@ -9,7 +9,7 @@ import { pool, inTransaction } from './database.js'
 import { parallelPlan, queueParallel } from './team-git.js'
 import { revokeRoomAccess, watchRoomAccess } from './team-stream-access.js'
 import { actor, field, uuid } from './identity.js'
-import { boardProjects, checkProject, checkRevision, executionOptions, getTask, readBoard, taskFields, taskPrompt, trackDelivery } from './project-board.js'
+import { boardProjects, checkProject, checkRevision, closeUnconfirmedRound, executionOptions, getTask, readBoard, readBoardCounts, taskFields, taskPrompt, trackDelivery } from './project-board.js'
 import type { WorkspaceRequest } from './workspace-access.js'
 import { promptFiles, readFileRelaySettings } from './file-relay-settings.js'
 import { cacheTeamFiles } from './team-file-cache.js'
@@ -118,11 +118,14 @@ const rosterSql = `
 export class AgentTeamsController {
   @Get('board')
   @Header('Cache-Control','no-store')
-  async board(@Req() req:Request,@Param('workspaceId') workspace:string) {
+  async board(@Req() req:Request,@Param('workspaceId') workspace:string,@Query() query:Record<string,unknown>={}) {
     checkId(workspace)
     const user=await actor(req)
     await member(pool,workspace,user.id)
-    return readBoard(pool,workspace,user)
+    const keys=Object.keys(query)
+    if (!keys.length) return readBoard(pool,workspace,user)
+    if (keys.length!==1 || query.summary!=='counts') throw new BadRequestException('看板查询参数无效')
+    return readBoardCounts(pool,workspace,user)
   }
 
   @Post('board/projects')
@@ -190,25 +193,75 @@ export class AgentTeamsController {
 
   @Get('board/tasks/:task')
   @Header('Cache-Control','no-store')
-  async boardTask(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('task') id:string) {
+  async boardTask(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('task') id:string,
+    @Query('before') before?:string,@Query('reports') reportMode?:string) {
     checkId(workspace)
     checkId(id)
+    if (before!==undefined && (typeof before!=='string' || !uuid.test(before))) throw new BadRequestException('无效的任务历史游标')
+    if (reportMode!==undefined && reportMode!=='summary') throw new BadRequestException('无效的报告格式')
     const user=await actor(req)
     await member(pool,workspace,user.id)
     const {previousResult,...task}=await getTask(pool,workspace,user.id,id)
-    const {rows}=await pool.query(`SELECT id FROM vacp_chat_messages WHERE project_task_id=$1 AND room_id=$2 AND sender_id=$3
-      ORDER BY sequence DESC LIMIT 100`,[id,task.roomId,user.id])
+    // Page whole rounds, using the room history order even for pre-sequence messages.
+    const pageSize=20
+    const {rows:[page]}=await pool.query<{anchor:string|null;total:number;ids:string[]}>(`
+      WITH rounds AS (
+        SELECT id,COALESCE(sequence,-1) AS seq,created_at FROM vacp_chat_messages
+        WHERE project_task_id=$1 AND room_id=$2 AND sender_id=$3
+      ), anchor AS (SELECT * FROM rounds WHERE id=$4)
+      SELECT (SELECT id FROM anchor) AS anchor,(SELECT count(*)::int FROM rounds) AS total,ARRAY(
+        SELECT id FROM rounds WHERE $4::uuid IS NULL OR (seq,created_at,id)<(SELECT seq,created_at,id FROM anchor)
+        ORDER BY seq DESC,created_at DESC,id DESC LIMIT $5
+      ) AS ids`,[id,task.roomId,user.id,before??null,pageSize+1])
+    if (before && !page.anchor) throw new ConflictException('任务历史游标已失效，请刷新任务')
+    const ids=page.ids.slice(0,pageSize)
     const projects=await boardProjects(pool,workspace,user)
     const options=await executionOptions(pool,workspace,task.roomId,user.id)
-    const messages=rows.length?await this.messageRows(workspace,task.roomId,user.id,rows.map(row=>row.id)):[]
-    // Keep patches out of the shared room stream. Only the task owner can load them here.
-    const {rows:reports}=await pool.query(`SELECT t.id,t.team_git AS report,t.team_context->>'gitMode' AS mode,
-      t.team_context ? 'parallel' AS parallel
+    const messages=ids.length?await this.messageRows(workspace,task.roomId,user.id,ids,true):[]
+    // New clients load patches on expansion. Older clients still expect inline reports.
+    const {rows:reports}=await pool.query(`SELECT m.id AS "messageId",t.id,
+      CASE WHEN $4::boolean THEN (t.team_git - 'files') ||
+        jsonb_build_object('fileCount',jsonb_array_length(t.team_git->'files')) ELSE t.team_git END AS report,
+      t.team_context->>'gitMode' AS mode,
+      t.team_context ? 'parallel' AS parallel,t.team_context->>'targetAgentId' AS "agentId"
       FROM vacp_chat_messages m JOIN vacp_mock_tasks t ON (t.id=m.task_id OR t.parent_task_id=m.task_id)
       WHERE m.project_task_id=$1 AND m.sender_id=$2 AND m.id=ANY($3::uuid[])
         AND (t.team_context ? 'gitMode' OR t.team_context ? 'parallel')
-      ORDER BY m.sequence DESC,t.id LIMIT 100`,[id,user.id,messages.map(m=>m.id)])
-    return {...task,projects,...options,messages,reports}
+      ORDER BY m.sequence DESC,t.id`,[id,user.id,messages.map(m=>m.id),reportMode==='summary'])
+    // Leave room for the mobile response envelope (8 MiB). Never split a round.
+    const detail={...task,projects,...options,totalRounds:page.total}
+    let bytes=Buffer.byteLength(JSON.stringify(detail))
+    const sizes=new Map<string,number>()
+    for (const report of reports) sizes.set(report.messageId,(sizes.get(report.messageId)??0)+Buffer.byteLength(JSON.stringify(report))+1)
+    let first=messages.length
+    while (first>0) {
+      const row=messages[first-1]
+      bytes+=Buffer.byteLength(JSON.stringify(row))+1+(sizes.get(row.id)??0)
+      if (first<messages.length && bytes>6*1024*1024) break
+      first--
+    }
+    const visible=messages.slice(first)
+    const included=new Set(visible.map(m=>m.id))
+    const nextBefore=first || page.ids.length>pageSize ? visible[0]?.id??null : null
+    return {...detail,messages:visible,reports:reports.filter(r=>included.has(r.messageId)),nextBefore}
+  }
+
+  @Get('board/tasks/:task/reports/:execution')
+  @Header('Cache-Control','no-store')
+  async boardReport(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('task') id:string,
+    @Param('execution') execution:string) {
+    checkId(workspace)
+    checkId(id)
+    checkId(execution)
+    const user=await actor(req)
+    await member(pool,workspace,user.id)
+    const task=await getTask(pool,workspace,user.id,id)
+    const {rows:[row]}=await pool.query(`SELECT t.team_git AS report
+      FROM vacp_chat_messages m JOIN vacp_mock_tasks t ON (t.id=m.task_id OR t.parent_task_id=m.task_id)
+      WHERE m.project_task_id=$1 AND m.room_id=$2 AND m.sender_id=$3 AND t.id=$4
+        AND t.team_context ? 'gitMode' AND t.team_git IS NOT NULL`,[id,task.roomId,user.id,execution])
+    if (!row) throw new NotFoundException('Git 报告不存在或权限已变更')
+    return row.report
   }
 
   @Patch('board/tasks/:task')
@@ -216,11 +269,16 @@ export class AgentTeamsController {
     checkId(workspace)
     checkId(id)
     const user=await actor(req)
-    return inTransaction(async db=>{
+    const changedRoom=await inTransaction(async db=>{
       await member(db,workspace,user.id,true)
       const task=await getTask(db,workspace,user.id,id,true)
       checkRevision(task,input)
+      if (input.action==='closeUnknown') {
+        await closeUnconfirmedRound(db,task,user.id,input)
+        return task.roomId
+      }
       if (input.action==='accept') {
+        if (task.needsDispatch) throw new ConflictException('执行要求与上轮派发内容不一致，请重新派发后再验收')
         if (task.status!=='review') throw new ConflictException('只能验收已成功交付的任务')
         await db.query('UPDATE vacp_project_tasks SET accepted_at=now(),updated_at=now(),revision=revision+1 WHERE id=$1',[id])
       } else {
@@ -233,8 +291,9 @@ export class AgentTeamsController {
         await db.query(`UPDATE vacp_project_tasks SET project_id=$2,title=$3,goal=$4,criteria=$5,context=$6,
           updated_at=now(),revision=revision+1 WHERE id=$1`,[id,project,...fields])
       }
-      return {id}
     })
+    if (changedRoom) teamChanged(changedRoom)
+    return {id}
   }
 
   @Get('directory')
@@ -265,6 +324,16 @@ export class AgentTeamsController {
     const user = await actor(req)
     const {rows} = await pool.query<Room & RoomActivity>(`
       SELECT ${roomFields},${roomActivityFields},r.updated_at AS "updatedAt",pref.label AS "personalLabel",
+        (SELECT jsonb_build_object('id',last.id,'sequence',COALESCE(last.sequence,0),'senderId',last.sender_id,
+           'reply',task.result IS NOT NULL OR task.runtime_error IS NOT NULL,
+           'recent',(SELECT jsonb_agg(jsonb_build_object('sequence',recent.sequence,'mine',recent.sender_id=$2,
+                          'reply',answer.result IS NOT NULL OR answer.runtime_error IS NOT NULL) ORDER BY recent.sequence DESC)
+             FROM (SELECT x.sequence,x.sender_id,x.task_id FROM vacp_chat_messages x WHERE x.room_id=r.id
+               AND x.sequence IS NOT NULL ORDER BY COALESCE(x.sequence,-1) DESC,x.created_at DESC,x.id DESC LIMIT 8) recent
+             LEFT JOIN vacp_mock_tasks answer ON answer.id=recent.task_id),
+           'preview',left(COALESCE(NULLIF(task.result,''),NULLIF(task.runtime_error,''),NULLIF(last.body,''),'[附件]'),120))
+         FROM vacp_chat_messages last LEFT JOIN vacp_mock_tasks task ON task.id=last.task_id
+         WHERE last.room_id=r.id ORDER BY COALESCE(last.sequence,-1) DESC,last.created_at DESC,last.id DESC LIMIT 1) AS tail,
         (r.kind='direct' OR (m.role<>'viewer' AND
           (r.created_by=p.user_id OR m.role IN ('owner','admin','maintainer')))) AS "canRename",
         (m.role IN ('owner','admin') OR (m.role<>'viewer' AND COALESCE(r.created_by=p.user_id,false))) AS "canDissolve",
@@ -456,7 +525,8 @@ export class AgentTeamsController {
         }
       }
       if (existing) await db.query(`UPDATE vacp_mock_tasks SET status='succeeded',runtime_error='成员配置已更新，请重新点名。'
-        WHERE node_id=$1 AND team_context->>'targetAgentId'=$2 AND team_context->>'roomId'=$3 AND status='queued'`,[node,memberId,id])
+        WHERE team_context->>'roomId'=$3 AND status='queued' AND
+          ((node_id=$1 AND team_context->>'targetAgentId'=$2) OR team_context->>'delegatedByAgentId'=$2)`,[node,memberId,id])
       return row
     })
     teamChanged(id)
@@ -523,6 +593,10 @@ export class AgentTeamsController {
       `,[randomUUID(),workspace,kind,name,directKey,user.id])
       await db.query('INSERT INTO vacp_chat_people(room_id,user_id) SELECT $1,unnest($2::uuid[]) ON CONFLICT DO NOTHING',[created.id,[user.id,...humans]])
       await db.query('INSERT INTO vacp_chat_agents(room_id,node_id) SELECT $1,unnest($2::uuid[]) ON CONFLICT DO NOTHING',[created.id,agents])
+      if (kind==='direct') {
+        await db.query('UPDATE vacp_chat_room_preferences SET archived=false WHERE room_id=$1 AND user_id=$2 AND archived',
+          [created.id,user.id])
+      }
       return { id:created.id }
     })
   }
@@ -588,7 +662,7 @@ export class AgentTeamsController {
     return {ids,items,more:page.ids.length>40}
   }
 
-  private async messageRows(workspace:string,id:string,userId:string,targets?:string[]) {
+  private async messageRows(workspace:string,id:string,userId:string,targets?:string[],includeLastDraft=false) {
     const {rows} = await pool.query(`
       SELECT message.* FROM (
         SELECT m.id,COALESCE(u.nickname,u.email) AS sender,m.sender_id AS "senderId",m.body,
@@ -604,7 +678,8 @@ export class AgentTeamsController {
             WHEN t.status='queued' AND t.dispatch_until IS NOT NULL THEN 'offline' ELSE t.status END AS "agentStatus",
           ${hostWaitReason('t','n')} AS "agentWaitReason",
           COALESCE(t.result,t.runtime_error) AS "agentReply",
-          CASE WHEN t.status='running' AND t.lease_until>=now() THEN t.live_text END AS "agentDraft",
+          CASE WHEN t.status='running' AND (t.lease_until>=now() ${includeLastDraft?'OR n.dsh_account_id IS NOT NULL':''})
+            THEN t.live_text END AS "agentDraft",
           t.team_process AS "agentProcess",
           COALESCE((SELECT jsonb_agg(jsonb_build_object('id',f.id,'name',f.name,'taskId',f.task_id,'bytes',COALESCE(f.cached_bytes,octet_length(f.content)),
             'expired',f.cached_bytes IS NOT NULL AND (c.expires_at IS NULL OR c.expires_at<=now()))
@@ -618,7 +693,8 @@ export class AgentTeamsController {
               WHEN child.status='queued' AND (worker.last_seen IS NULL OR worker.last_seen<=now()-interval '20 seconds') THEN 'offline'
               ELSE child.status END,
             'result',COALESCE(child.result,child.runtime_error),'process',child.team_process,
-            'draft',CASE WHEN child.status='running' AND child.lease_until>=now() THEN child.live_text END) ORDER BY child.created_at)
+            'draft',CASE WHEN child.status='running' AND (child.lease_until>=now() ${includeLastDraft?'OR worker.dsh_account_id IS NOT NULL':''})
+              THEN child.live_text END) ORDER BY child.created_at)
             FROM vacp_mock_tasks child JOIN vacp_mock_nodes worker ON worker.id=child.node_id
             WHERE child.parent_task_id=t.id),'[]'::jsonb) AS "childTasks"
         FROM vacp_chat_messages m JOIN vacp_chat_rooms r ON r.id=m.room_id
@@ -657,14 +733,24 @@ export class AgentTeamsController {
       try {
         if (last && (await actor(req)).id!==user.id) return response.end()
         const {rows:[counts]}=await pool.query(`
-          SELECT COALESCE(c.member_count,0)::text AS member,COALESCE(c.leader_count,0)::text AS leader
+          SELECT COALESCE(c.member_count,0)::text AS member,COALESCE(c.leader_count,0)::text AS leader,
+            (SELECT jsonb_object_agg(dest.category,
+              CASE WHEN msg.sender_id=m.user_id AND msg.project_task_id IS NOT NULL
+                THEN jsonb_build_object('kind','task','id',msg.project_task_id)
+                ELSE jsonb_build_object('kind','room','id',msg.room_id) END)
+             FROM (VALUES ('member',c.member_message_id),('leader',c.leader_message_id)) dest(category,message_id)
+             JOIN vacp_chat_messages msg ON msg.id=dest.message_id
+             JOIN vacp_chat_rooms r ON r.id=msg.room_id AND r.workspace_id=m.workspace_id
+             JOIN vacp_chat_people p ON p.room_id=r.id AND p.user_id=m.user_id
+             LEFT JOIN vacp_chat_room_preferences pref ON pref.room_id=r.id AND pref.user_id=m.user_id
+             WHERE NOT COALESCE(pref.archived,false)) AS targets
           FROM vacp_effective_members m LEFT JOIN vacp_team_completion_counts c
             ON c.workspace_id=m.workspace_id AND c.user_id=m.user_id
           WHERE m.workspace_id=$1 AND m.user_id=$2
         `,[workspace,user.id])
         if (closed || response.writableEnded) return
         if (!counts) return response.end()
-        const next=JSON.stringify({member:Number(counts.member),leader:Number(counts.leader)})
+        const next=JSON.stringify({member:Number(counts.member),leader:Number(counts.leader),targets:counts.targets??undefined})
         if (!response.write(last===next ? ': heartbeat\n\n' : 'data: '+next+'\n\n')) response.end()
         last=next
       } catch { response.end() }
@@ -855,7 +941,8 @@ export class AgentTeamsController {
         [mid,id,user.id,content,taskId,user.nickname??user.email,sequence.next_sequence,clientMessageId,digest,replyId,execute ? targetAgent.node_id : null])
       if (taskId && board) {
         await db.query(`UPDATE vacp_project_tasks SET last_message_id=$2,agent_id=$3,updated_at=now(),revision=revision+1 WHERE id=$1`,[board.id,mid,target])
-        await db.query('UPDATE vacp_chat_messages SET project_task_id=$2 WHERE id=$1',[mid,board.id])
+        await db.query(`UPDATE vacp_chat_messages SET project_task_id=$2,project_requirements=$3::jsonb WHERE id=$1`,
+          [mid,board.id,JSON.stringify([board.goal,board.criteria,board.context])])
       } else if (taskId) {
         await trackDelivery(db,id,user.id,mid,target,content)
       }

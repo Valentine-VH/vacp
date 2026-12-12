@@ -2,6 +2,8 @@ import { useNativeBack } from '@vacp/mobile-ui'
 import { useEffect, useId, useImperativeHandle, useRef, useState, type ComponentPropsWithRef, type ComponentRef, type DragEvent, type ReactNode, type Ref } from 'react'
 import { Badge, Button, Flex, Image, Input } from 'antd'
 import { BulbOutlined, FileTextOutlined, OrderedListOutlined, PaperClipOutlined, PartitionOutlined } from '@ant-design/icons'
+import { CameraOutlined, CloseOutlined, PictureOutlined, PlusOutlined } from '@ant-design/icons'
+import { MobileSheet } from '../../mobile/MobileSheet'
 import { Attachments, Prompts, Sender, Suggestion, type AttachmentsProps, type PromptsProps,
   type SenderProps, type SuggestionProps } from '@ant-design/x'
 import './chat.css'
@@ -23,6 +25,8 @@ export type ChatComposerProps = {
   prompts?: PromptsProps
   suggestions?: Pick<SuggestionProps, 'items' | 'onSelect'>
   suggestionTrigger?: ReactNode
+  onOpenCommands?: () => void
+  attachmentNotice?: string
   openAttachmentsRef?: Ref<() => void>
   speech?: SenderProps['allowSpeech']
   context?: ReactNode
@@ -64,10 +68,14 @@ function supportsDictation() {
 
 export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入消息', submitLabel='发送消息', maxLength,
   disabled, submitting, compact = false, attachments, prompts, suggestions = defaultSuggestions,
-  suggestionTrigger, openAttachmentsRef, speech = supportsDictation(), context, tools, endTools, onKeyDown, stopping, onStop, senderRef }: ChatComposerProps) {
+  suggestionTrigger, onOpenCommands, attachmentNotice, openAttachmentsRef, speech = supportsDictation(), context, tools, endTools, onKeyDown, stopping, onStop, senderRef }: ChatComposerProps) {
   const inputRef = useRef<ChatSenderRef>(null)
   useImperativeHandle(senderRef, () => inputRef.current!, [])
   const attachmentsRef = useRef<ComponentRef<typeof Attachments>>(null)
+  const camera=useRef<HTMLInputElement>(null)
+  const gallery=useRef<HTMLInputElement>(null)
+  const [actionsOpen,setActionsOpen]=useState(false)
+  useNativeBack('popup',compact && actionsOpen,()=>setActionsOpen(false))
   const [attachmentOpen, setAttachmentOpen] = useState(false)
   const [imageOpen,setImageOpen]=useState(false)
   useNativeBack('popup',compact && imageOpen,()=>setImageOpen(false))
@@ -87,6 +95,8 @@ export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入�
   const readyAttachments = count > 0 && !pendingAttachments
   const updateText = (text: string) => onChange(text.slice(0, maxLength))
   const showSuggestions = typeof suggestions.items === 'function' || suggestions.items.length > 0
+  const bundledSuggestions=compact && !suggestionTrigger && suggestions===defaultSuggestions
+  const more=compact && (attachments || onOpenCommands || bundledSuggestions)
   const nearLimit = maxLength !== undefined && value.length >= maxLength * 0.9
   const sendDisabled = cannotSend || pendingAttachments || (!value.trim() && !readyAttachments)
   // 空文本时展示终止；输入文本后换回发送，以便排队或引导当前回合。
@@ -110,12 +120,64 @@ export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入�
   }
 
   const hasFiles = (event:DragEvent<HTMLElement>) => event.dataTransfer.types.includes('Files')
+  function picked(input:HTMLInputElement) {
+    addFiles(Array.from(input.files??[]))
+    input.value=''
+  }
+  async function removeAttachment(file:NonNullable<AttachmentsProps['items']>[number]) {
+    if(!canAttach || !attachments?.items || !attachments.onChange)return
+    if(attachments.onRemove && await attachments.onRemove(file)===false)return
+    attachments.onChange({file:{...file,status:'removed'},fileList:attachments.items.filter(item=>item.uid!==file.uid)})
+  }
+  function choose(key:string) {
+    setActionsOpen(false)
+    if(key==='selected'){setAttachmentOpen(true);return}
+    if(cannotSend)return
+    if(key==='commands')onOpenCommands?.()
+    if(canAttach){
+      if(key==='camera')camera.current?.click()
+      if(key==='gallery')gallery.current?.click()
+      if(key==='files')attachmentsRef.current?.fileNativeElement?.click()
+    }
+    const suggestion=defaultPromptItems.find(item=>item.key===key)
+    if(suggestion && bundledSuggestions)selectSuggestion(suggestion.value,[suggestion])
+  }
+  function tile(key:string,icon:ReactNode,label:string,blocked=false) {
+    return {key,disabled:blocked,icon,label}
+  }
   function endDrag() {
     dragDepth.current=0
     setDragging(false)
   }
 
   return <Flex vertical gap={8} className={compact ? 'vacp-compose vacp-chat-input-dock' : 'vacp-compose'}>
+    {more && <>
+      {attachments && <>
+        <input hidden ref={camera} type="file" aria-label="拍照" accept="image/*" capture="environment" onChange={e=>picked(e.currentTarget)}/>
+        <input hidden ref={gallery} type="file" aria-label="选择图片" accept="image/*" multiple={attachments.multiple} onChange={e=>picked(e.currentTarget)}/>
+      </>}
+      <MobileSheet title="添加与工具" open={actionsOpen} onClose={()=>setActionsOpen(false)}>
+        {actionsOpen && <Prompts classNames={{list:'mw-compose-grid',item:'mw-compose-tile'}} wrap
+          items={[
+            ...(attachments?[
+              tile('gallery',<PictureOutlined/>,'相册',!canAttach),
+              tile('camera',<CameraOutlined/>,'拍照',!canAttach),
+              tile('files',<PaperClipOutlined/>,'文件',!canAttach),
+            ]:[]),
+            ...(onOpenCommands?[tile('commands',<BulbOutlined/>,'指令与建议',cannotSend)]:[]),
+            ...(bundledSuggestions?defaultPromptItems.map(item=>tile(item.key,item.icon,item.label,cannotSend)):[]),
+          ]} onItemClick={({data})=>choose(data.key)}/>}
+        {actionsOpen && !!count && <section className="mw-compose-files" aria-label="已选附件">
+          <strong>已选附件 · {count}</strong>
+          {attachments?.items?.map(file=><div key={file.uid}>
+            <button type="button" onClick={()=>choose('selected')}><PaperClipOutlined/><span>{file.name}</span></button>
+            <Button type="text" icon={<CloseOutlined/>} disabled={!canAttach} aria-label={'移除 '+file.name}
+              onClick={()=>void removeAttachment(file)}/>
+          </div>)}
+        </section>}
+        {attachmentNotice && <p className="mw-compose-note">{attachmentNotice}</p>}
+      </MobileSheet>
+    </>}
     {Boolean(prompts?.items?.length) && <Prompts {...prompts} />}
     <div className="vacp-chat-composer"
       onDragEnter={event=>{
@@ -168,12 +230,16 @@ export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入�
       footer={(_, { components: { SendButton } }) =>
         <Flex justify="space-between" align="center" gap={compact ? 4 : 8} wrap={!compact} className="vacp-chat-toolbar">
           <Flex gap={compact ? 2 : 8} align="center" wrap={!compact} className="vacp-chat-start-tools">
-            {attachments && <Badge count={count} size="small">
+            {more && <Badge count={count} size="small" offset={[-4,6]}>
+              <Button type="text" shape="circle" className="mw-compose-add" icon={<PlusOutlined/>} disabled={cannotSend && !count}
+                aria-label="添加与工具" title="添加与工具" aria-haspopup="dialog" aria-expanded={actionsOpen} onClick={()=>setActionsOpen(true)}/>
+            </Badge>}
+            {!compact && attachments && <Badge count={count} size="small">
               <Button size="small" type={attachmentOpen?'default':'text'} icon={<PaperClipOutlined />}
                 disabled={!canAttach && !count} aria-label={count?'附件 · '+count:'附件'} title="附件"
                 aria-expanded={attachmentOpen} aria-controls={detailsId} onClick={()=>setAttachmentOpen(open=>!open)}/>
             </Badge>}
-            {suggestionTrigger ?? (showSuggestions && <Suggestion items={suggestions.items} onSelect={selectSuggestion}
+            {!bundledSuggestions && !(compact && onOpenCommands) && (suggestionTrigger ?? (showSuggestions && <Suggestion items={suggestions.items} onSelect={selectSuggestion}
               open={suggestionOpen && !cannotSend} onOpenChange={setSuggestionOpen}
               classNames={{ popup: 'vacp-compose-suggestions' }}>
               {({ onTrigger, onKeyDown, open }) => <Button size="small" type={open ? 'default' : 'text'}
@@ -188,7 +254,7 @@ export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入�
                 }}>
                 {!compact && '输入建议'}
               </Button>}
-            </Suggestion>)}
+            </Suggestion>))}
             {tools}
           </Flex>
           <Flex gap={compact ? 4 : 6} align="center" justify="flex-end" wrap={!compact} className="vacp-chat-end-tools">

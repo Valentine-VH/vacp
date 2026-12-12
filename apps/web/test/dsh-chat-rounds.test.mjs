@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  dshProgress, groupDshRounds, formatTokens, formatUsage, sumUsage, slashMenuMatches, slashCommandTarget,
+  dshProgress, dshThinking, groupDshRounds, formatTokens, formatUsage, sumUsage, slashMenuMatches, slashCommandTarget,
 } from '../src/dsh-chat-rounds.ts'
 
 test('the visible reply includes the four options even when their message also calls a tool', () => {
@@ -156,6 +156,85 @@ test('tool progress items carry detail from trace rows, falling back to message 
   ],true)
   assert.equal(steps.find(step=>step.kind==='tool' && step.name==='read').detail,'README.md')
   assert.equal(steps.find(step=>step.kind==='tool' && step.name==='glob').detail,'*.md')
+})
+
+test('repeated tools use call order for fallback even when results arrive in reverse order', () => {
+  const steps=dshProgress([
+    {seq:1,role:'assistant',text:'',toolCalls:[{name:'read',detail:'a.ts'},{name:'glob',detail:'*.md'},{name:'read',detail:'b.ts'}]},
+    {seq:7,role:'assistant',text:'',toolCalls:[{name:'read',detail:'c.ts'}]},
+  ],[
+    {seq:2,type:'tool/call',name:'read',callId:'first'},
+    {seq:3,type:'tool/call',name:'glob',callId:'glob'},
+    {seq:4,type:'tool/call',name:'read',callId:'second'},
+    {seq:5,type:'tool/result',callId:'second',duration:50,result:'error'},
+    {seq:6,type:'tool/result',callId:'first',duration:90},
+    {seq:8,type:'tool/call',name:'read',callId:'third'},
+  ],true)
+  assert.deepEqual(steps.map(step=>[step.seq,step.detail,step.status,step.duration]),[
+    [2,'a.ts','success',90],[3,'*.md','loading',undefined],[4,'b.ts','error',50],[8,'c.ts','loading',undefined],
+  ])
+})
+
+test('exact trace details and missing summaries preserve positions across repeated agent calls', () => {
+  const steps=dshProgress([
+    {seq:1,role:'assistant',text:'',toolCalls:[
+      {name:'subagent',detail:'first'},{name:'subagent'},{name:'subagent',detail:'third'},{name:'subagent',detail:'fourth'},
+    ]},
+  ],[
+    {seq:2,type:'tool/call',name:'subagent',callId:'one',detail:'trace input'},
+    {seq:3,type:'tool/call',name:'subagent',callId:'two'},
+    {seq:4,type:'tool/call',name:'subagent',callId:'three',detail:'third input'},
+    {seq:5,type:'tool/result',callId:'three',detail:'trace result'},
+    {seq:6,type:'tool/result',callId:'one'},
+    {seq:7,type:'tool/call',name:'subagent',callId:'four'},
+    {seq:8,type:'tool/call',name:'subagent',callId:'five'},
+  ],true)
+  assert.ok(steps.every(step=>step.kind==='agent'))
+  assert.deepEqual(steps.map(step=>step.detail),['trace input',undefined,'trace result','fourth',undefined])
+})
+
+test('a streamed answer and a reconnected snapshot both supersede the thinking indicator', () => {
+  assert.equal(dshThinking(true,true,'',''),true)
+  assert.equal(dshThinking(true,false,'','reasoning'),true)
+  assert.equal(dshThinking(true,true,'answer','reasoning'),false)
+  assert.equal(dshThinking(true,true,'snapshot draft',''),false)
+  assert.equal(dshThinking(false,true,'','reasoning'),false)
+})
+
+test('an 80-event trace tail never borrows older same-name arguments after the first call drops out', () => {
+  const replies=[
+    {seq:1,role:'assistant',text:'',toolCalls:[{name:'read',detail:'old.txt'},{name:'read',detail:'ambiguous.txt'}]},
+    {seq:7,role:'assistant',text:'',toolCalls:[{name:'read',detail:'new.txt'}]},
+  ]
+  const rows=[
+    {seq:1,type:'assistant/message'},
+    {seq:2,type:'tool/call',name:'read',callId:'old'},
+    {seq:3,type:'tool/call',name:'read',callId:'second'},
+    {seq:4,type:'tool/result',name:'read',callId:'old'},
+    {seq:5,type:'tool/result',callId:'second'},
+    {seq:6,type:'step/end'},
+    {seq:7,type:'assistant/message'},
+    {seq:8,type:'tool/call',name:'read',callId:'new'},
+    ...Array.from({length:74},(_,i)=>({seq:9+i,type:'context/update'})),
+  ]
+  assert.deepEqual(dshProgress(replies,rows,true).map(item=>item.detail),['old.txt','ambiguous.txt','new.txt'])
+  const tail=rows.slice(-80)
+  assert.equal(tail[0].seq,3)
+  assert.deepEqual(dshProgress(replies,tail,true).map(item=>item.detail),[undefined,undefined,'new.txt'])
+  tail[0].detail='exact.txt'
+  assert.deepEqual(dshProgress(replies,tail,true).map(item=>item.detail),['exact.txt',undefined,'new.txt'])
+})
+
+test('a pending assistant message and an orphan result cannot reuse the preceding tool summary', () => {
+  const replies=[{seq:1,role:'assistant',text:'',toolCalls:[{name:'read',detail:'first.txt'},{name:'read',detail:'leftover.txt'}]}]
+  const rows=[
+    {seq:1,type:'assistant/message'},
+    {seq:2,type:'tool/result',name:'read',callId:'missing'},
+    {seq:3,type:'tool/call',name:'read',callId:'current'},
+    {seq:4,type:'assistant/message'},
+    {seq:5,type:'tool/call',name:'read',callId:'pending'},
+  ]
+  assert.deepEqual(dshProgress(replies,rows,true).map(item=>item.detail),[undefined,'first.txt',undefined])
 })
 
 test('command run/done events fold into command items with resolved status', () => {

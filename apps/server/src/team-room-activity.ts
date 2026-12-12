@@ -1,5 +1,9 @@
 // Shared with messageRows. Runtime failures are stored as succeeded + runtime_error.
 export const rootProblemCases = `WHEN n.dsh_account_id IS NOT NULL AND t.status='running' AND t.lease_until<now() THEN 'unknown'
+  WHEN EXISTS (
+    SELECT 1 FROM vacp_mock_tasks lost JOIN vacp_mock_nodes source ON source.id=lost.node_id
+    WHERE lost.parent_task_id=t.id AND source.dsh_account_id IS NOT NULL AND lost.status='running' AND lost.lease_until<now()
+  ) THEN 'unknown'
   WHEN t.runtime_error IS NOT NULL THEN 'failed'
   WHEN (t.status='queued' OR (t.status='running' AND t.lease_until<now()))
     AND t.dispatch_until<=now() THEN 'expired'`

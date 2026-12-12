@@ -1,4 +1,5 @@
-import { backendFetch } from '../backendConnection'
+import { ServerLinkContext, type WorkbenchTransport } from '@vacp/mobile-workbench/transport'
+export { ServerLinkContext, type Api, type ServerLink, type Subscribe, type User, type WorkbenchTransport } from '@vacp/mobile-workbench/transport'
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react'
 import type { ChatReceipt } from './chat-drafts'
 export { saveDraft } from './chat-drafts'
@@ -11,54 +12,21 @@ export function chatRequestId() {
   return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-')
 }
 
-export type Api = <T>(path: string, method?: string, body?: object) => Promise<T>
-export type User = { id: string; email: string; nickname?:string|null; platformRole: string }
-export type Subscribe = (path: string, data: (text: string) => void, disconnected: () => void) => () => void
-export type WorkbenchTransport = {
-  api: Api
-  login: (email: string, password: string) => Promise<User>
-  authorization?: {
-    request: () => Promise<string>
-    open: (challenge: string) => Promise<void>
-    redeem: (code: string, challenge: string) => Promise<User>
-  }
-  logout: () => Promise<void>
-  subscribe: Subscribe
-  download?: (path: string, name: string) => Promise<void>
-}
-
-export const webApi: Api = async (path, method = 'GET', body) => {
-  const response = await backendFetch('/api/v1/' + path, {
-    method, headers: body ? { 'Content-Type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined, cache: 'no-store',
-  })
-  if (!response.ok) {
-    const detail = await response.json().catch(() => null)
-    throw Object.assign(new Error([detail?.message ?? '请求失败 · ' + response.status].flat().join(' · ')), { status: response.status })
-  }
-  return response.status === 204 ? undefined : response.json()
-}
-
-export const webTransport: WorkbenchTransport = {
-  api: webApi, login: (email, password) => webApi('auth/login','POST',{email,password}),
-  logout: () => webApi('auth/logout','POST'),
-  subscribe(path, data, disconnected) {
-    const source = new EventSource('/api/v1/' + path)
-    source.onmessage = event => data(event.data)
-    source.onerror = () => { source.close(); disconnected() }
-    return () => source.close()
-  },
-}
-
 export type Draft = { version?:number; receipts?:ChatReceipt[]; text?: string; files?: import('antd').UploadFile[]; attempt?: { key: string; id: string; mode?:'steer'|'queue' }; target?: string;
   quote?: {id:string;sender:string;body:string} }
 export type Drafts = Map<string,Draft>
-export type ServerLink = {name:string;origin:string;security:string;state:string;verifiedAt?:number}
-export const ServerLinkContext=createContext<ServerLink|undefined>(undefined)
-export const WorkbenchContext = createContext<{transport: WorkbenchTransport; compact: boolean; drafts?: Drafts; navigation?: Map<string,string>;
-  chatStream?: import('./chat-completion-stream').ChatCompletionStream}>(
-  { transport: webTransport, compact: false })
-export const useWorkbench = () => useContext(WorkbenchContext)
+type WorkbenchValue = {transport: WorkbenchTransport; compact: boolean; drafts?: Drafts; navigation?: Map<string,string>;
+  conversations?: import('./conversation-index').ConversationIndex
+  openRoom?: (id:string)=>void
+  returnToSource?: ()=>void
+  pullRefresh?: number
+  chatStream?: import('./chat-completion-stream').ChatCompletionStream}
+export const WorkbenchContext = createContext<WorkbenchValue | null>(null)
+export function useWorkbench() {
+  const workbench = useContext(WorkbenchContext)
+  if (!workbench) throw new Error('缺少工作台连接配置')
+  return workbench
+}
 
 export function useWorkbenchSelection(userId:string,workspaceId?:string) {
   const server=useContext(ServerLinkContext)?.origin ?? window.location.origin
@@ -86,7 +54,8 @@ export function useThreadBack(open:boolean, key:string, back:()=>void, layer:'de
   useEffect(()=>{
     if(!compact || !open || !key) return
     if(history.state?.vacpThread!==key) history.pushState({...history.state,vacpThread:key},'')
-    const pop=(event:PopStateEvent)=>{if(event.state?.vacpThread!==key)onBack.current()}
+    const hash=location.hash
+    const pop=(event:PopStateEvent)=>{if(location.hash===hash && event.state?.vacpThread!==key)onBack.current()}
     window.addEventListener('popstate',pop)
     return ()=>window.removeEventListener('popstate',pop)
   },[compact,open,key])

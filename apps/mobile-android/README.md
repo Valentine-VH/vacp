@@ -1,6 +1,8 @@
 # VACP Android 移动工作台
 
-VACP 0.0.1 支持 Android 10 及以上。APK 与移动 Web 共用 React 工作台，提供登录、工作空间切换、Chat、Team、Agent 和外观设置。
+VACP 0.0.1 支持 Android 10 及以上。APK 与 [移动 Web](../../docs/spec/mobile-web-and-android.md#访问移动工作台) 共用 React 工作台。用浏览器访问服务的 `/m/` 即可查看同一套会话、团队、项目、设备和更多页面。
+
+在支持 Android Intent 的手机浏览器中，HTTP 移动入口的「打开 VACP App」会唤起已安装的工作台。首次使用该功能需要安装包含新启动入口的 APK。网页不会自动添加服务或传入账号，已配对的用户请核对 App 当前连接的服务。
 
 ## 第一次使用
 

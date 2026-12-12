@@ -11,7 +11,7 @@ const number = new Intl.NumberFormat('zh-CN', {maximumFractionDigits:1})
 const shortNumber = new Intl.NumberFormat('en', {notation:'compact',maximumFractionDigits:1})
 const percent = (value:number) => number.format(value)+'%'
 
-export function DshSessionTelemetry({stats,online,compact=false}:{stats:SessionStats;online:boolean;compact?:boolean}) {
+export function DshSessionTelemetry({stats,online,compact=false,iconOnly=false}:{stats:SessionStats;online:boolean;compact?:boolean;iconOnly?:boolean}) {
   const [open,setOpen] = useState(false)
   const link=useContext(ServerLinkContext)
   useNativeBack('overlay',open,()=>setOpen(false))
@@ -25,16 +25,16 @@ export function DshSessionTelemetry({stats,online,compact=false}:{stats:SessionS
       ['缓存命中',stats.cachePercent === undefined ? undefined : percent(stats.cachePercent)],
       ['上下文占用',stats.contextPercent === undefined ? undefined : percent(stats.contextPercent)],
     ]
-    if (!link && !details.some(([,value])=>value !== undefined)) return null
+    if (!link && (iconOnly || !details.some(([,value])=>value !== undefined))) return null
     return <>
-      <button type="button" className="dsh-telemetry-summary" aria-label={link?'查看会话统计与服务器连接':'查看会话统计'} aria-haspopup="dialog"
+      <button type="button" className={iconOnly?'dsh-telemetry-icon':'dsh-telemetry-summary'} aria-label={link?'查看会话统计与服务器连接':'查看会话统计'} aria-haspopup="dialog"
         aria-expanded={open} onClick={()=>setOpen(true)}>
-        <DashboardOutlined/>
-        <span className="dsh-telemetry-values">
+        {!iconOnly && <DashboardOutlined/>}
+        {!iconOnly && <span className="dsh-telemetry-values">
           {(activity || !link) && <span>{activity || '会话统计'}</span>}
           {stats.totalTokens !== undefined && <span>{shortNumber.format(stats.totalTokens)} tok</span>}
           {stats.contextPercent !== undefined && <span><span className="dsh-context-label">上下文 </span>{percent(stats.contextPercent)}</span>}
-        </span>
+        </span>}
         {link ? (link.state==='已连接' ? <LinkOutlined aria-label="服务器已连接" title="服务器已连接"/> : <ClockCircleOutlined aria-label={'服务器'+link.state}/>) : <UpOutlined/>}
       </button>
       <Drawer placement="bottom" size="auto" title={link?'会话统计与服务器连接':'会话统计'} open={open} onClose={()=>setOpen(false)}>

@@ -1,30 +1,37 @@
 /// <reference types="vite/client" />
 import { createRoot } from 'react-dom/client'
-import { useSyncExternalStore, useLayoutEffect, useEffect, useState, lazy, Suspense } from 'react'
+import { useSyncExternalStore, useLayoutEffect, useState, Suspense } from 'react'
+import { lazyPage } from '@vacp/mobile-workbench/lazy-page'
 import { theme } from 'antd'
 import { XProvider } from '@ant-design/x'
 import chatZhCN from '@ant-design/x/es/locale/zh_CN'
 import { ConnectionRecoveryContext, ConnectionWait, useAppearance, useMobileViewport } from '@vacp/mobile-ui'
 import zhCN from 'antd/locale/zh_CN'
-import App from './App'
+import { consoleDirectory } from '../../server/src/console-directory'
+import { addressStore, webEntry } from './mobile/entry'
 import 'antd/dist/reset.css'
 import './console.css'
 import '@vacp/mobile-ui/style.css'
 
 import { backendAttempt, observeBackend, reconnectBackend } from './backendConnection'
-import { webTransport } from './mobile/transport'
-const Workbench = lazy(()=>import('./mobile/MobileWorkbench').then(module=>({default:module.MobileWorkbench})))
-const ClientAuthorization = lazy(()=>import('./ClientAuthorization'))
+const App = lazyPage(() => import('./App'))
+const Workbench = lazyPage(() => import('./mobile/WebWorkbench'))
+const MobileAccess = lazyPage(() => import('./mobile/MobileAccess'))
+const ClientAuthorization = lazyPage(() => import('./ClientAuthorization'))
 const locale = { ...zhCN, ...chatZhCN }
+const addressBar = addressStore(window)
 function Console() {
-  const [hash,setHash]=useState(()=>location.hash.slice(1))
-  useEffect(()=>{
-    const change=()=>setHash(location.hash.slice(1))
-    window.addEventListener('hashchange',change)
-    return ()=>window.removeEventListener('hashchange',change)
-  },[])
+  const address = new URL(useSyncExternalStore(addressBar.subscribe, addressBar.getSnapshot))
+  const hash = address.hash.slice(1)
   const attempt=useSyncExternalStore(observeBackend,backendAttempt)
-  const mobile = useMobileViewport()
+  const narrow = useMobileViewport()
+  // A phone can first enter the narrow layout after loading in landscape.
+  const [phone, setPhone] = useState(false)
+  useLayoutEffect(() => {
+    if (narrow && window.matchMedia('(pointer: coarse)').matches) setPhone(true)
+  }, [narrow])
+  const entry = webEntry(address, narrow || phone, window.isSecureContext, consoleDirectory)
+  const mobile = narrow || entry === 'workbench' || entry === 'access'
   const { mode } = useAppearance()
   const night = mobile && mode === 'night'
   useLayoutEffect(() => {
@@ -44,8 +51,12 @@ function Console() {
   }}>
     {attempt>0 && <ConnectionWait stopped={attempt>3} retry={()=>void reconnectBackend()}/>}
     <ConnectionRecoveryContext.Provider value={attempt>0}>
-    {hash.split('?')[0]==='authorize' ? <Suspense fallback={null}><ClientAuthorization key={hash} hash={hash}/></Suspense> :
-      (mobile || (import.meta.env.DEV && new URLSearchParams(location.search).get('view')==='mobile')) && ['', 'chat','agent-teams','projects','agent','more'].includes(hash) ? <Suspense fallback={null}><Workbench transport={webTransport}/></Suspense> : <App />}
+      <Suspense fallback={<div className="console-opening" role="status">正在打开 VACP…</div>}>
+        {entry === 'authorization' && <ClientAuthorization key={hash} hash={hash}/>}
+        {entry === 'access' && <MobileAccess hash={hash}/>}
+        {entry === 'workbench' && <Workbench/>}
+        {entry === 'console' && <App/>}
+      </Suspense>
     </ConnectionRecoveryContext.Provider>
   </XProvider>
 }

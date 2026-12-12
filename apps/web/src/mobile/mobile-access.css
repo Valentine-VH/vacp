@@ -1,0 +1,22 @@
+/* Let the document scroll even when there is no link to focus. */
+.mobile-workbench.mw-access { height: auto; min-height: 100vh; min-height: 100dvh; overflow: visible; }
+.mw-access .mw-auth {
+  max-height: none; overflow: visible; overflow-wrap: anywhere;
+  padding-inline: clamp(16px, 6vw, 24px);
+}
+.mw-access h1 { margin-block: 22px 10px; }
+.mw-access .mw-auth p { color: var(--muted); font-size: 15px; line-height: 1.65; margin: 0; }
+.mw-access p + p:not(:empty) { margin-block-start: 10px; }
+.mw-access .mw-access-host { display: block; color: var(--ink); font-weight: 600; margin-block: 4px 20px; }
+.mw-access .mw-access-action {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 3px 8px;
+  min-height: var(--mw-touch); padding: 10px 12px; border: 1px solid var(--accent); border-radius: 14px;
+  background: var(--accent); color: var(--paper); font-weight: 600; margin-block: 14px;
+  text-align: center; text-decoration: none; scroll-margin-block: 12px;
+}
+.mw-access-action small { width: 100%; font-size: 14px; font-weight: 400; }
+.mw-access .mw-access-action + .mw-access-action { background: var(--paper); color: var(--accent); }
+.mw-access .mw-access-action:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+.mw-access .mw-auth [role="status"] { color: var(--ink); }
+.mw-access-guide { padding-block-start: 18px; margin-block-start: 20px; border-block-start: 1px solid var(--line); }
+.mw-access-guide h2 { margin: 0 0 6px; font-size: 16px; font-weight: 600; color: var(--ink); }

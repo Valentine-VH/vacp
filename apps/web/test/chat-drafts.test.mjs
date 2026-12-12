@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {openChatDrafts,forgetChatDrafts,persistChatDraft,saveDraft,settleTeamDraft} from '../src/mobile/chat-drafts.ts'
-import {mergeAttachmentSelection} from '../src/components/chat/attachment-selection.ts'
+import {exceedsAttachmentLimits,mergeAttachmentSelection} from '../src/components/chat/attachment-selection.ts'
 
 test('reselecting one of two same-name attachments preserves order and the other placeholder',()=>{
   const first={uid:'first',name:'report.txt',size:12,type:'text/plain'}
@@ -12,6 +12,48 @@ test('reselecting one of two same-name attachments preserves order and the other
   const same={...first,uid:'same'}
   const matching={...first,uid:'picked',originFileObj:{}}
   assert.deepEqual(mergeAttachmentSelection([first,same],[first,same,matching]),[matching,same])
+})
+
+test('Ant Upload batch callbacks preserve recovered order, draft version and prepared Files',()=>{
+  const missing={uid:'old',name:'photo.png',type:'image/png',size:2400}
+  const kept={uid:'keep',name:'note.txt',size:40,originFileObj:{}}
+  const replacement={...missing,uid:'new',originFileObj:{}}
+  const extra={...replacement,uid:'extra',originFileObj:{}}
+  const rows=[{...missing,status:'error'},{uid:kept.uid,name:kept.name,status:'done'},replacement,extra]
+  const first=mergeAttachmentSelection([missing,kept],rows,replacement)
+  assert.deepEqual(first,[replacement,kept,extra])
+  assert.equal(first[1].originFileObj,kept.originFileObj)
+  const repeat=mergeAttachmentSelection(first,rows,extra)
+  assert.equal(repeat,first)
+  const drafts=new Map()
+  saveDraft(drafts,'room',{files:first})
+  saveDraft(drafts,'room',{files:repeat})
+  assert.equal(drafts.get('room').version,1)
+})
+
+test('a delayed removal only affects its UID and never resurrects a stale display row',()=>{
+  const a={uid:'a',name:'same.jpg',type:'image/jpeg',originFileObj:{}}
+  const b={...a,uid:'b',originFileObj:{}}
+  const c={...a,uid:'c',originFileObj:{}}
+  const deleted={...b,status:'removed'}
+  const next=mergeAttachmentSelection([a,b,c],[a],deleted)
+  assert.deepEqual(next,[a,c])
+  assert.equal(mergeAttachmentSelection(next,[a,c],deleted),next)
+  assert.equal(mergeAttachmentSelection(next,[a,...next,{uid:b.uid,name:b.name,status:'done'}]),next)
+  assert.deepEqual(mergeAttachmentSelection(next,[c]),[c])
+})
+
+test('restored files can be removed one at a time after file and byte limits decrease',()=>{
+  const a={uid:'1',name:'a.txt',size:1300}
+  const b={uid:'2',name:'b.csv',size:1100}
+  const photo={uid:'3',name:'a.png',type:'image/png',size:48000,originFileObj:{}}
+  const remaining=mergeAttachmentSelection([a,b,photo],[b,photo],{...a,status:'removed'})
+  assert.deepEqual(remaining,[b,photo])
+  assert.equal(exceedsAttachmentLimits(remaining,1,1024),true)
+  const one=mergeAttachmentSelection(remaining,[photo],{...b,status:'removed'})
+  assert.deepEqual(one,[photo])
+  assert.equal(exceedsAttachmentLimits(one,1,1024),false)
+  assert.equal(exceedsAttachmentLimits([{...photo,type:'application/octet-stream'}],1,1024),true)
 })
 
 test('draft recovery stores attachment metadata, isolates origins, and clears the account on logout',async()=>{

@@ -7,6 +7,7 @@ import { pool } from './database.js'
 import { digest as hash } from './crypto.js'
 import { isMobileRequest, mobileActor } from './mobile-access.js'
 import { assertLoginAllowed, recordLoginFailure, recordLoginSuccess } from './login-throttle.js'
+import { checkRegistrationDomain } from './registration-domains.js'
 
 const derive = promisify(scrypt)
 const ttl = 60 * 60 * 24
@@ -118,6 +119,7 @@ export class IdentityController {
           throw new ConflictException('首次注册需要有效的一次性超管注册链接')
         }
       }
+      if (state.initialized) await checkRegistrationDomain(db, address)
       const role: PlatformRole = state.initialized ? 'user' : 'super_admin'
       const { rows: [created] } = await db.query(`
         INSERT INTO vacp_users(id,email,salt,secret,platform_role)

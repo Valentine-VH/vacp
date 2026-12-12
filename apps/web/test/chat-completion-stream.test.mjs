@@ -61,3 +61,55 @@ test('navigating away keeps only unfinished streams and reconnect settles once',
   stream.close()
   assert.equal(subscriptions.size, 0)
 })
+
+test('the detached turn keeps its original route and releases its one stream on a successful reconnect',()=>{
+  const alerts=[],received=[],listeners=new Map()
+  const stream=createChatCompletionStream((path,receive,lost,request)=>{
+    listeners.set(path,{receive,lost,request})
+    return ()=>listeners.delete(path)
+  },target=>alerts.push(target))
+  const target={kind:'chat',id:'session-a',deviceId:'a',group:'main',view:'mine'}
+  const expected={...target}
+  const leave=stream.listen('a',value=>received.push(value),()=>{},()=>'/a?known=cache',target)
+  const first=listeners.get('a')
+  assert.equal(first.request(),'/a?known=cache')
+  first.receive('{"type":"snapshot","running":true}')
+  leave()
+  target.id='session-b'
+  stream.listen('b',()=>{},()=>{},undefined,target)
+  first.lost(-1)
+  first.lost(2)
+  first.receive('{"type":"snapshot","running":false,"result":"completed"}')
+  first.receive('{"type":"state","result":"completed"}')
+  assert.deepEqual(alerts,[expected])
+  assert.deepEqual(received,['{"type":"snapshot","running":true}'])
+  assert.deepEqual([...listeners.keys()],['b'])
+  stream.close()
+})
+
+test('malformed or stale frames cannot complete a different session or reach a retired listener',()=>{
+  const alerts=[],listeners=[],lost=[]
+  const complete='{"type":"state","result":"completed"}'
+  const stream=createChatCompletionStream((path,receive,disconnected)=>{
+    listeners.push({receive,disconnected})
+    return ()=>{receive(complete);disconnected(4)}
+  },target=>alerts.push(target))
+  const target={kind:'chat',id:'session-a',deviceId:'a',group:'main',view:'mine'}
+  const open=destination=>stream.listen('a',()=>{},attempt=>lost.push(attempt),undefined,destination)
+  const leave=open(target)
+  listeners[0].receive('{"type":"activity"}')
+  leave()
+  const next={...target,group:'shared',view:'space'}
+  open(next)
+  listeners[0].receive(complete)
+  listeners[0].disconnected(4)
+  for (const invalid of ['null','bad','[]','{"type":"snapshot","running":"false"}','{"type":"state"}']){
+    listeners[1].receive(invalid)
+  }
+  assert.deepEqual(alerts,[])
+  listeners[1].receive(complete)
+  listeners[1].receive('{"type":"activity"}')
+  stream.close()
+  assert.deepEqual(lost,[])
+  assert.deepEqual(alerts,[next])
+})

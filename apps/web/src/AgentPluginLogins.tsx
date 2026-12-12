@@ -5,7 +5,8 @@ import {deviceLabel} from './components/device-label'
 import {AgentChatSettings,type AgentChatTarget} from './AgentChatSettings'
 import {AgentTagLabel,AgentTagManager,type AgentTag} from './AgentTags'
 import {agentOption,IdentityOptionRow} from './components/IdentitySelect'
-import { Alert, Button, Descriptions, Drawer, Empty, Popconfirm, Segmented, Select, Space, Spin, Table, Typography } from 'antd'
+import { Alert, Button, Descriptions, Drawer, Empty, Popconfirm, Select, Space, Spin, Table, Typography } from 'antd'
+import { FilterSwitch } from './components/FilterSwitch'
 import { type Api } from './mobile/transport'
 
 type Plugin = 'dsh' | 'opencode'
@@ -51,7 +52,7 @@ export type AgentDeviceView = 'mine'|'space'
 export function AgentDeviceViewSwitch({value,onChange,mineLabel='我的',size,ariaLabel='设备查看范围'}:{
   value:AgentDeviceView;onChange:(value:AgentDeviceView)=>void;mineLabel?:string;size?:'small'|'middle';ariaLabel?:string
 }) {
-  return <Segmented<AgentDeviceView> aria-label={ariaLabel} value={value} onChange={onChange} size={size}
+  return <FilterSwitch<AgentDeviceView> aria-label={ariaLabel} value={value} onChange={onChange} size={size}
     options={[{label:mineLabel,value:'mine'},{label:'空间',value:'space'}]}/>
 }
 
@@ -124,6 +125,7 @@ export function AgentPluginLogins({workspaceId,userId,api,canManageTags}:{
         style={{minWidth:170}} options={[{value:'dsh',label:names.dsh},{value:'opencode',label:names.opencode}]} />
       <Button loading={busy} onClick={()=>void run(refresh)}>刷新</Button>
       {canManageTags && <Button onClick={()=>setManagingTags(true)}>管理标签</Button>}
+      <Button href="#authorize">客户端授权</Button>
     </Space>
     {error && <Alert type="error" title={error} showIcon />}
     <Table<DeviceRow> className="agent-device-table" rowKey={row=>row.id+'/'+row.instanceId} size="small" loading={busy} dataSource={rows}

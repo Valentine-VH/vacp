@@ -61,6 +61,8 @@ test('mobile Chat, Team and device requests use existing workspace handlers', ()
     ['PUT', 'dsh-conversations/client/session/queue'],
     ['PUT', 'workspaces/' + workspace + '/dsh-conversations/client/session/queue'],
     ['POST', 'dsh-conversations/client/session/messages'],
+    ['POST', 'dsh-conversations/client/session/status-refresh'],
+    ['POST', 'workspaces/' + workspace + '/dsh-conversations/client~instance/session/status-refresh'],
     ['POST', 'dsh-conversations/client/session/command'],
     ['POST', 'workspaces/' + workspace + '/dsh-conversations/client/session/command'],
     ['POST', 'dsh-conversations/client/session/fork'],
@@ -105,11 +107,45 @@ test('mobile operations expose only their declared methods and resources', () =>
     ['GET', 'app/workspaces/' + workspace + '/agent-teams/notifications/updates?user=someone'],
     ['GET', 'app/dsh-conversations/client/session/stream?known=invalid'],
     ['PUT', 'app/dsh-conversations/client/session/command'],
+    ['GET', 'app/dsh-conversations/client/session/status-refresh'],
+    ['POST', 'app/dsh-conversations/client/session/status-refresh?extra=1'],
     ['POST', 'app/dsh-conversations/client/session/queue'],
     ['DELETE', 'app/dsh-conversations/client/session/cancel'],
     ['GET', 'app/dsh-conversations/client/session/history?before=-1'],
     ['GET', 'app/dsh-conversations/client/session/history?before=10&before=1'],
   ]) assert.equal(mobileRoute(method, mobilePrefix + path), undefined)
+})
+
+test('mobile board counts allow just GET summary=counts on the workspace board', () => {
+  const board = 'workspaces/' + workspace + '/agent-teams/board'
+  const counts = '?summary=counts'
+  const route = (path, method='GET') => mobileRoute(method, mobilePrefix + 'app/' + path)
+  assert.equal(route(board + counts), '/api/v1/' + board + counts)
+  for (const path of [
+    board + '?summary=', board + '?summary=full', board + '?counts=1', board + '?summary=Counts',
+    board + counts + '&summary=counts', board + counts + '&owner=other', board + counts + '?extra=1',
+    board + '/tasks/' + room + counts, board.replace(workspace,'0'.repeat(36)) + counts,
+  ]) assert.equal(route(path), undefined, path)
+  for (const method of ['POST','PATCH','DELETE']) assert.equal(route(board + counts, method), undefined)
+})
+
+test('mobile task history accepts only a single message UUID on the task detail route', () => {
+  const board = 'workspaces/' + workspace + '/agent-teams/board'
+  const task = board + '/tasks/' + room
+  const before = '?before=2f92cd28-c250-4efe-8193-e040c1e53b18'
+  const route = path => mobileRoute('GET', mobilePrefix + 'app/' + path)
+  assert.equal(route(task + before), '/api/v1/' + task + before)
+  for (const suffix of ['?reports=summary',before+'&reports=summary','/reports/'+workspace])
+    assert.equal(route(task + suffix), '/api/v1/' + task + suffix)
+  assert.equal(mobileRoute('PATCH', mobilePrefix + 'app/' + task + '/reports/' + workspace), undefined)
+  for (const path of [
+    task+'/reports/invalid',task+'/reports/'+room+before,task+'?reports=full',task+before+'&reports=summary&reports=summary',
+    board + before, task + '?before=', task + '?before=10', task + '?before=' + '0'.repeat(36),
+    task + '?after=' + room, task + before + '&limit=20', task + before + '&before=' + room,
+    task + before + '?extra=1', task.replace(room, '0'.repeat(36)) + before,
+    task.replace(workspace, '0'.repeat(36)) + before,
+  ]) assert.equal(route(path), undefined, path)
+  assert.equal(mobileRoute('PATCH', mobilePrefix + 'app/' + task + before), undefined)
 })
 
 test('mobile authentication is scoped to the explicitly configured local HTTPS ingress', t => {

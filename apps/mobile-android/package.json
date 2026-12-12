@@ -12,6 +12,7 @@
   "dependencies": {
     "@vacp/web": "workspace:*",
     "@vacp/mobile-ui": "workspace:*",
+    "@vacp/mobile-workbench": "workspace:*",
     "@capacitor/android": "8.6.3",
     "@capacitor/core": "8.6.3",
     "react": "^19",

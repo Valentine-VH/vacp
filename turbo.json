@@ -12,7 +12,7 @@
     "@vacp/web#dev": {
       "cache": false,
       "persistent": true,
-      "passThroughEnv": ["VACP_DEV_API_PORT", "VACP_PET_PACKS_DIR"]
+      "passThroughEnv": ["VACP_DEV_API_PORT", "VACP_DEV_PREVIEW_API_PORT", "VACP_PET_PACKS_DIR", "VITE_VACP_MOBILE_HTTPS_ORIGIN"]
     },
     "build": {
       "dependsOn": [
@@ -26,6 +26,16 @@
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/plugin/vacp-workspace-plus/**", "$TURBO_ROOT$/scripts/pack-workspace-plus.mjs"],
       "outputs": ["dist/**"]
+    },
+    "@vacp/web#build": {
+      "dependsOn": ["^build"],
+      "env": ["VITE_VACP_MOBILE_HTTPS_ORIGIN"],
+      "inputs": ["$TURBO_DEFAULT$", ".env*", "$TURBO_ROOT$/apps/server/src/console-directory.ts"],
+      "outputs": ["dist/**"]
+    },
+    "@vacp/web#typecheck": {
+      "dependsOn": ["^typecheck"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/server/src/console-directory.ts"]
     },
     "typecheck": {
       "dependsOn": [
