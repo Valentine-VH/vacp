@@ -14,6 +14,7 @@ import { ChatComposer, ChatHeading, ChatPanel, ConversationListButton, RecentCon
 import { agentOption, IdentityOptionRow, IdentitySelect } from './components/IdentitySelect'
 import { DshSessionTelemetry, type SessionStats } from './DshSessionTelemetry'
 import { DshTrajectory, toTraceRows, type TraceEntry } from './DshTrajectory'
+import { toolDiagnostics } from './tool-diagnostics'
 import { DshTurnProgress } from './DshTurnProgress'
 import { commandMenuItems, insertDshCommand, menuKeyAction, type DshMenuItem } from './dsh-command-menu'
 import { dshProgress, formatUsage, groupDshRounds, slashCommandTarget, sumUsage, type DshCommand, type RoundMessage } from './dsh-chat-rounds'
@@ -74,7 +75,8 @@ const permissionLabels:Record<string,string> = {
   'read-only':'仅可查看','workspace-write':'工作区内修改','danger-full-access':'完全权限',auto:'自动审查',custom:'自定义',
 }
 
-export default function DshConversations({ api,initialDevice,initialDeviceView,workspaceId,user }: {
+export default function DshConversations({ api,initialDevice,initialDeviceView,initialSession,workspaceId,user }: {
+  initialSession?:{id:string;group:string}
   workspaceId?:string; api:Api; initialDevice?:string; initialDeviceView?:AgentDeviceView; user:{id:string;email:string}
 }) {
   const {compact}=useWorkbench()
@@ -205,6 +207,7 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
     <Flex vertical gap={12} className="dsh-conversations">
       {mobileDevice ? <>
         {mobileItem?.groups.length ? <ScopedChat key={source+'/'+mobileDevice} source={source} workspaceId={workspaceId}
+          initialSession={mobileDevice===initialDevice && space?initialSession:undefined}
           groups={mobileItem.groups} deviceHeading={mobileHeading} userId={user.id} device={mobileItem} deviceId={mobileDevice} api={api}/>
           : <><header className="dsh-mobile-agent-heading">{mobileHeading}</header>
             {!recovering && <Alert type="info" title={loading?'正在加载 Agent…':error || (mobileItem?.online===false?'设备离线':'当前设备没有已授权的 DSH 工作区')} />}</>}
@@ -245,6 +248,7 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
       {loadError}
     </div>
       {device && (offline || device.chatAllowed!==false) && selectedDevice && device.groups.length>0 ? <ScopedChat
+        initialSession={selectedDevice===initialDevice && space?initialSession:undefined}
         key={source+'/'+selectedDevice} source={source} workspaceId={workspaceId} groups={device.groups}
         userId={user.id} device={device} deviceId={selectedDevice} api={api} />
         : <ChatPanel messages={[]} welcome={loading?{title:'正在查找在线客户端…'}:welcome} />}
@@ -313,7 +317,8 @@ function DshSessionGroup({title,items,listKey,onSelect,rowActions,api,deviceId,s
 
 const deviceCatalogues=createCatalogueCache<Session>()
 
-function ScopedChat({source,groups,workspaceId,deviceHeading,userId,device,deviceId,api}: {
+function ScopedChat({source,groups,workspaceId,deviceHeading,userId,device,deviceId,api,initialSession}: {
+  initialSession?:{id:string;group:string}
   source:string;device:Device;groups:DshGroup[];workspaceId?:string;deviceHeading?:ReactNode;userId:string;deviceId:string;api:Api
 }) {
   const {compact,navigation}=useWorkbench()
@@ -324,16 +329,16 @@ function ScopedChat({source,groups,workspaceId,deviceHeading,userId,device,devic
   const [catalogue,setCatalogue] = useState<Catalogue>()
   const [createScopes,setCreateScopes]=useState<Record<string,string>>({})
   const [newGroup,setNewGroup]=useState<string>()
-  const [query,setQuery]=useState(()=>navigation?.get(listKey+'/search')??'')
-  const [groupFilter,setGroupFilter]=useState(()=>navigation?.get(listKey+'/group')??'')
+  const [query,setQuery]=useState(()=>initialSession?'':navigation?.get(listKey+'/search')??'')
+  const [groupFilter,setGroupFilter]=useState(()=>initialSession?'':navigation?.get(listKey+'/group')??'')
   const deferredQuery=useDeferredValue(query)
   const listScroll=useRef<number|null>(null)
   const [fileRelay, setFileRelay] = useState<ChatFileLimits>()
   const [error, setError] = useState('')
-  const [selectedSession,setSelectedSession] = useState('')
-  const [threadGroup,setThreadGroup]=useState('')
-  const [mobileThreadOpen,setMobileThreadOpen] = useState(false)
-  const [onlyQuestions,setOnlyQuestions]=useState(()=>navigation?.get(listKey+'/questions')==='yes')
+  const [selectedSession,setSelectedSession] = useState(initialSession?.id??'')
+  const [threadGroup,setThreadGroup]=useState(initialSession?.group??'')
+  const [mobileThreadOpen,setMobileThreadOpen] = useState(!!initialSession)
+  const [onlyQuestions,setOnlyQuestions]=useState(()=>!initialSession && navigation?.get(listKey+'/questions')==='yes')
   function clearFilters() {
     setQuery('');setOnlyQuestions(false);setGroupFilter('')
     for (const field of ['search','questions','group']) navigation?.delete(listKey+'/'+field)
@@ -1367,8 +1372,9 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
   }
   const showStop=stop && running && connected && online && !question && !waitingMessage
 
+  const rows=useMemo(()=>toTraceRows(trace,messages),[trace,messages])
+  const repeated=useMemo(()=>toolDiagnostics(rows).latest,[rows])
   const items = useMemo<ChatMessage[]>(() => {
-    const rows=toTraceRows(trace,messages)
     const events=new Map(rows.map(row=>[row.seq,row]))
     const filesFor=(message:Message)=>message.files?.map((file,index)=>({
       key:message.seq+'-'+index,name:file.name,byte:file.bytes,
@@ -1452,7 +1458,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
     {effortName && (!compact || effort) && <Typography.Text type="secondary">{effortName}</Typography.Text>}
     <DownOutlined/>
   </Button>
-  const traceButton = stats && <Button size="small" type="text" className="dsh-trace-trigger" icon={<NodeIndexOutlined/>}
+  const traceButton = (stats || trace.length>0) && <Button size="small" type="text" className="dsh-trace-trigger" icon={<NodeIndexOutlined/>}
     onClick={()=>setTraceOpen(true)} aria-label="执行轨迹">{compact ? '轨迹' : '执行轨迹'}</Button>
   return <><ChatPanel messages={items} assistantName="DSH" assistantAvatarSize={compact ? 26 : undefined} conversations={conversations}
     loadEarlier={items.length ? {loading:earlier.loading,available:gaps.current.length>0 || diskPages.current.length>0 || hiddenHistory.current.length>0 || earlier.available,onLoad:()=>void loadEarlier()} : undefined}
@@ -1481,7 +1487,12 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
       } : undefined}/>
       : <Typography.Text type="secondary">暂无会话消息</Typography.Text>
       : online && !recovering && !streamRecovering && <Typography.Text type="secondary">正在等待会话记录…</Typography.Text>}
-    status={(question || waitingMessage || visibleReceipts.length>0 || notice || turnError || modelError) && <Flex vertical gap={8}>
+    status={(repeated || question || waitingMessage || visibleReceipts.length>0 || notice || turnError || modelError) && <Flex vertical gap={8}>
+      {repeated && <Alert type="warning" showIcon title={repeated.name+' 连续失败 '+repeated.streak+' 次'}
+        description={repeated.error} action={<Flex wrap gap={4}>
+          <Button size="small" onClick={()=>setTraceOpen(true)}>查看诊断</Button>
+          {showStop && writable && <Button size="small" danger loading={stoppingRun} onClick={()=>void stopTurn()}>停止本轮</Button>}
+        </Flex>}/>}
       {waitingMessage && <Alert type="info" title={waitingMessage} description={deviceLabel || undefined} showIcon/>}
       {question && (writable ? <DshQuestionCard key={question.id} card={question} connected={connectedToSession}
         submit={answers=>api(channel+'/question','PUT',{id:question.id,answers})}/>
@@ -1570,7 +1581,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
     </Drawer>}
     <Drawer title="执行轨迹" open={traceOpen} onClose={()=>setTraceOpen(false)} size="min(860px, 100vw)"
       extra={<Typography.Text type="secondary">最近 {trace.length} 项</Typography.Text>}>
-      {traceOpen && <DshTrajectory trace={trace} messages={messages}/>}
+      {traceOpen && <DshTrajectory trace={trace} messages={messages} toolsFirst={!!repeated}/>}
     </Drawer>
     <Modal open={confirmFullAccess} title="确认启用完全权限？"
       okText="启用完全权限" cancelText="取消" okButtonProps={{danger:true,disabled:settingsDisabled || !permissionEditable}}

@@ -333,6 +333,7 @@ function receive(device: Device, msg: Record<string, unknown>) {
           ...(item.outcome==='completed' || item.outcome==='error' ? {outcome:item.outcome} : {}),
           ...(item.running===true ? {running:true} : {}),
           ...(item.question===true ? {question:true} : {}),
+          ...(item.question===true && ['owner','operate','desktop'].includes(item.questionAccess) ? {questionAccess:item.questionAccess} : {}),
           groups:Array.isArray(item.groups) ? item.groups.slice(0,1000).filter(sessionId) : [] })
       }
     }
@@ -736,6 +737,27 @@ export class DshConversationsController {
     })
     if (!saved || saved.enabled!==enabled) throw new ConflictException('DSH 未确认更改，请刷新设备状态')
     return saved
+  }
+
+  @Get('pending')
+  @Header('Cache-Control','no-store')
+  async pending(@Req() req:WorkspaceRequest,@Param('workspace') workspace:string) {
+    if (!workspace) throw new NotFoundException()
+    const access=await chatAccess(req,workspace)
+    const online=await onlineDevices(access,workspace)
+    const result=[]
+    for (const device of online) {
+      const visible=new Set(visibleGroups(device,access.userId).map(group=>group.id))
+      for (const session of device.sessions.values()) {
+        if (!session.question || !canOperateSession(device,access.userId,session)) continue
+        // Legacy catalogues do not distinguish shared questions from owner-only approvals.
+        if (session.questionAccess==='desktop' || (device.userId!==access.userId && session.questionAccess!=='operate')) continue
+        const group=session.groups.find(id=>visible.has(id))
+        if (group) result.push({deviceId:device.routeId,deviceName:device.serviceAlias||device.name,
+          id:session.id,group,title:session.title,updatedAt:session.updatedAt})
+      }
+    }
+    return result.sort((a,b)=>b.updatedAt-a.updatedAt)
   }
 
   @Get('devices')

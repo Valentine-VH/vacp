@@ -218,7 +218,7 @@ export class IdentityController {
   @Get('workspaces/:id/projects')
   async projects(@Req() req: FastifyRequest, @Param('id') id: string) {
     await this.projectWorkspace(req, id)
-    const { rows } = await pool.query('SELECT id,name FROM vacp_projects WHERE workspace_id=$1 ORDER BY name,id', [id])
+    const { rows } = await pool.query('SELECT id,name FROM vacp_projects WHERE workspace_id=$1 AND personal_owner IS NULL ORDER BY name,id', [id])
     return rows
   }
 
@@ -227,7 +227,7 @@ export class IdentityController {
     await this.projectWorkspace(req, id)
     const { rows: [project] } = await pool.query(`
       INSERT INTO vacp_projects(id,workspace_id,name) VALUES($1,$2,$3)
-      ON CONFLICT(workspace_id,name) DO NOTHING RETURNING id,name
+      ON CONFLICT(workspace_id,name) WHERE personal_owner IS NULL DO NOTHING RETURNING id,name
     `, [randomUUID(),id,field(body,'name',1,80)])
     if (!project) throw new ConflictException('同一工作空间已存在该项目名称')
     return project
@@ -238,7 +238,7 @@ export class IdentityController {
     await this.projectWorkspace(req, id)
     if (!uuid.test(project)) throw new NotFoundException()
     try {
-      const { rows: [updated] } = await pool.query('UPDATE vacp_projects SET name=$3 WHERE workspace_id=$1 AND id=$2 RETURNING id,name',
+      const { rows: [updated] } = await pool.query('UPDATE vacp_projects SET name=$3 WHERE workspace_id=$1 AND id=$2 AND personal_owner IS NULL RETURNING id,name',
         [id,project,field(body,'name',1,80)])
       if (!updated) throw new NotFoundException()
       return updated

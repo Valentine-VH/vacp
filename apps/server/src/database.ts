@@ -155,9 +155,12 @@ export async function migrateIdentity() {
     CREATE TABLE IF NOT EXISTS vacp_projects (
       id uuid PRIMARY KEY,
       workspace_id uuid NOT NULL REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
-      name text NOT NULL,
-      UNIQUE(workspace_id,name)
+      name text NOT NULL
     );
+    ALTER TABLE vacp_projects ADD COLUMN IF NOT EXISTS personal_owner uuid REFERENCES vacp_users(id) ON DELETE CASCADE;
+    CREATE UNIQUE INDEX IF NOT EXISTS vacp_public_project_name ON vacp_projects(workspace_id,name) WHERE personal_owner IS NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS vacp_personal_project_name ON vacp_projects(workspace_id,personal_owner,name) WHERE personal_owner IS NOT NULL;
+    ALTER TABLE vacp_projects DROP CONSTRAINT IF EXISTS vacp_projects_workspace_id_name_key;
     CREATE TABLE IF NOT EXISTS vacp_mock_nodes (
       id uuid PRIMARY KEY, workspace_id uuid NOT NULL REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
       name text NOT NULL, credential text NOT NULL UNIQUE, last_seen timestamptz
@@ -372,6 +375,18 @@ export async function migrateIdentity() {
       ADD COLUMN IF NOT EXISTS request_digest text,
       ADD COLUMN IF NOT EXISTS reply_to_message_id uuid REFERENCES vacp_chat_messages(id) ON DELETE SET NULL,
       ADD COLUMN IF NOT EXISTS target_node_id uuid REFERENCES vacp_mock_nodes(id) ON DELETE SET NULL;
+    CREATE TABLE IF NOT EXISTS vacp_project_tasks (
+      id uuid PRIMARY KEY, room_id uuid NOT NULL, owner_id uuid NOT NULL,
+      project_id uuid REFERENCES vacp_projects(id) ON DELETE SET NULL,
+      agent_id uuid NOT NULL, title text NOT NULL, goal text NOT NULL,
+      criteria text NOT NULL DEFAULT '', context text NOT NULL DEFAULT '',
+      last_message_id uuid REFERENCES vacp_chat_messages(id) ON DELETE SET NULL,
+      revision integer NOT NULL DEFAULT 1, accepted_at timestamptz, updated_at timestamptz NOT NULL DEFAULT now(),
+      FOREIGN KEY (room_id,owner_id) REFERENCES vacp_chat_people(room_id,user_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS vacp_project_task_owner ON vacp_project_tasks(owner_id,room_id,updated_at DESC);
+    ALTER TABLE vacp_chat_messages ADD COLUMN IF NOT EXISTS project_task_id uuid REFERENCES vacp_project_tasks(id) ON DELETE SET NULL;
+    CREATE INDEX IF NOT EXISTS vacp_project_task_history ON vacp_chat_messages(project_task_id,sequence DESC) WHERE project_task_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS vacp_chat_message_cursor
       ON vacp_chat_messages(room_id,(COALESCE(sequence,-1)),created_at,id);
     CREATE UNIQUE INDEX IF NOT EXISTS vacp_chat_message_replay

@@ -45,7 +45,7 @@ function Console() {
     {attempt>0 && <ConnectionWait stopped={attempt>3} retry={()=>void reconnectBackend()}/>}
     <ConnectionRecoveryContext.Provider value={attempt>0}>
     {hash.split('?')[0]==='authorize' ? <Suspense fallback={null}><ClientAuthorization key={hash} hash={hash}/></Suspense> :
-      (mobile || (import.meta.env.DEV && new URLSearchParams(location.search).get('view')==='mobile')) && ['', 'chat','agent-teams','agent','more'].includes(hash) ? <Suspense fallback={null}><Workbench transport={webTransport}/></Suspense> : <App />}
+      (mobile || (import.meta.env.DEV && new URLSearchParams(location.search).get('view')==='mobile')) && ['', 'chat','agent-teams','projects','agent','more'].includes(hash) ? <Suspense fallback={null}><Workbench transport={webTransport}/></Suspense> : <App />}
     </ConnectionRecoveryContext.Provider>
   </XProvider>
 }

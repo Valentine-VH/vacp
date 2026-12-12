@@ -9,6 +9,7 @@ import { AppearanceSettings, useAppearance, useNativeBack } from '@vacp/mobile-u
 import ChatWorkbench from '../ChatWorkbench'
 import { CertificateLoginNotice } from '../SystemCertificates'
 import { AgentTeams } from '../AgentTeams'
+import { ProjectBoard, type PendingChat } from '../ProjectBoard'
 import { AgentDevices } from './MobileDevices'
 import { TeamHostSettings } from '../TeamHostSettings'
 import { useTeamCompletionNotifications, type TeamCompletion } from './TeamCompletionNotifications'
@@ -24,6 +25,7 @@ import './chat-thread.css'
 type Space = { id: string; name: string; role: string; permissions: string[] }
 const tabs = [
   {id:'chat',label:'Chat',Icon:MessageOutlined}, {id:'agent-teams',label:'Team',Icon:TeamOutlined},
+  {id:'projects',label:'项目',Icon:FolderOutlined},
   {id:'agent',label:'Agent',Icon:RobotOutlined}, {id:'more',label:'更多',Icon:AppstoreOutlined},
 ] as const
 type Page = typeof tabs[number]['id']
@@ -190,7 +192,7 @@ function Dashboard({user,transport,api,service,manage,logout,updateSettings,noti
   const [creatingSpace,setCreatingSpace]=useState(false)
   const [savingSpace,setSavingSpace]=useState(false)
   const [spaceCreationError,setSpaceCreationError]=useState('')
-  const [initialDevice,setInitialDevice]=useState<{id:string;visit:number;view:'mine'|'space';workspaceId:string}>()
+  const [initialDevice,setInitialDevice]=useState<{id:string;visit:number;view:'mine'|'space';workspaceId:string;session?:PendingChat}>()
   const space=spaces.find(item=>item.id===spaceId)
   const canCreateSpace=user.platformRole==='super_admin' || user.platformRole==='admin'
   const serviceOrigin=useContext(ServerLinkContext)?.origin??window.location.origin
@@ -261,10 +263,14 @@ function Dashboard({user,transport,api,service,manage,logout,updateSettings,noti
     <section key={spaceId} style={{display:'contents'}}>
       {error && !recovering && <Alert type="warning" title={error} action={<Button size="small" onClick={()=>setReload(n=>n+1)}>重试</Button>}/>}
       <CachedTab active={page==='chat'}><ChatWorkbench key={initialDevice?.visit} api={tabApi}
+        initialSession={initialDevice?.workspaceId===spaceId ? initialDevice.session : undefined}
         initialDevice={initialDevice?.workspaceId===spaceId ? initialDevice?.id : undefined}
         initialDeviceView={initialDevice?.workspaceId===spaceId ? initialDevice?.view : undefined} workspace={space} user={user} feed={roomFeed}/></CachedTab>
       <CachedTab active={page==='agent-teams'}>{space ? <AgentTeams key={space.id} workspaceId={space.id} userId={user.id} userName={user.nickname??user.email}
         writable={space.role!=='viewer'} canManage={space.permissions.includes('members:manage')} canMaintain={space.permissions.includes('team:manage')} api={api} feed={roomFeed}/> : <p>{loading?'正在读取工作空间…':'加入工作空间后可使用 Team。'}</p>}</CachedTab>
+      <CachedTab active={page==='projects'}>{space ? <ProjectBoard key={space.id} workspaceId={space.id} api={api} writable={space.role!=='viewer'}
+        onChat={session=>{setInitialDevice(prev=>({id:session.deviceId,workspaceId:space.id,view:'space',visit:(prev?.visit??0)+1,session}));go('chat')}}/>
+        : <p>{loading?'正在读取工作空间…':'加入工作空间后可使用项目。'}</p>}</CachedTab>
       <CachedTab active={page==='agent'}><AgentDevices api={tabApi} workspaceId={spaceId} userId={user.id} webAuthorization={!manage}
         canManageTags={!manage && !!space?.permissions.includes('members:manage')} open={(id,view)=>{
         setInitialDevice(prev=>({id,view,workspaceId:spaceId,visit:(prev?.visit??0)+1}));go('chat');setReturnToAgent(true)

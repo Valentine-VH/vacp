@@ -7,7 +7,8 @@ import { useWorkbench, type Api, type User } from './mobile/transport'
 import type { TeamRoomFeed } from './mobile/team-room-feed'
 import type { AgentDeviceView } from './AgentPluginLogins'
 
-export default function ChatWorkbench({workspace,user,api,initialDevice,initialDeviceView,feed}:{
+export default function ChatWorkbench({workspace,user,api,initialDevice,initialDeviceView,initialSession,feed}:{
+  initialSession?:{id:string;group:string}
   workspace?:{id:string;role:string}|null; user:User; api:Api; initialDevice?:string; initialDeviceView?:AgentDeviceView; feed?:TeamRoomFeed
 }) {
   const [mode,setMode]=useState<'dsh'|'members'>('dsh')
@@ -18,7 +19,7 @@ export default function ChatWorkbench({workspace,user,api,initialDevice,initialD
       ? <AgentTeams key={workspace.id} workspaceId={workspace.id} userId={user.id} userName={user.nickname??user.email}
           memberChatsOnly writable={workspace.role!=='viewer'} canManage={false} api={api} feed={feed}/>
       : <DshConversations key={workspace?.id} workspaceId={workspace?.id} api={api} user={user}
-          initialDevice={initialDevice} initialDeviceView={initialDeviceView}/>
+          initialDevice={initialDevice} initialDeviceView={initialDeviceView} initialSession={initialSession}/>
   return compact ? <>{channelSwitch}{conversations}</> :
     <DesktopChatWorkbench title="Chat" controls={channelSwitch}>{conversations}</DesktopChatWorkbench>
 }

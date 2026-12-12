@@ -8,6 +8,7 @@ import { digest as digestBytes } from './crypto.js'
 import { pool, inTransaction } from './database.js'
 import { revokeRoomAccess, watchRoomAccess } from './team-stream-access.js'
 import { actor, field, uuid } from './identity.js'
+import { boardProjects, checkProject, checkRevision, getTask, readBoard, taskFields, taskPrompt, trackDelivery } from './project-board.js'
 import type { WorkspaceRequest } from './workspace-access.js'
 import { promptFiles, readFileRelaySettings } from './file-relay-settings.js'
 import { cacheTeamFiles } from './team-file-cache.js'
@@ -114,6 +115,118 @@ const rosterSql = `
 
 @Controller('api/v1/workspaces/:workspaceId/agent-teams')
 export class AgentTeamsController {
+  @Get('board')
+  @Header('Cache-Control','no-store')
+  async board(@Req() req:Request,@Param('workspaceId') workspace:string) {
+    checkId(workspace)
+    const user=await actor(req)
+    await member(pool,workspace,user.id)
+    return readBoard(pool,workspace,user)
+  }
+
+  @Post('board/projects')
+  async addProject(@Req() req:Request,@Param('workspaceId') workspace:string,@Body() body:unknown) {
+    checkId(workspace)
+    const user=await actor(req)
+    return inTransaction(async db=>{
+      await member(db,workspace,user.id,true)
+      const {rows:[project]}=await db.query(`INSERT INTO vacp_projects(id,workspace_id,personal_owner,name)
+        VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING id,name`,[randomUUID(),workspace,user.id,field(body,'name',1,80)])
+      if (!project) throw new ConflictException('已有同名的个人项目')
+      return project
+    })
+  }
+
+  @Patch('board/projects/:project')
+  async renameProject(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('project') project:string,@Body() body:unknown) {
+    checkId(workspace)
+    checkId(project)
+    const user=await actor(req)
+    try {
+      return await inTransaction(async db=>{
+        await member(db,workspace,user.id,true)
+        const {rows:[saved]}=await db.query(`UPDATE vacp_projects SET name=$4 WHERE workspace_id=$1 AND id=$2 AND personal_owner=$3 RETURNING id,name`,
+          [workspace,project,user.id,field(body,'name',1,80)])
+        if (!saved) throw new NotFoundException()
+        return saved
+      })
+    } catch (error) {
+      if ((error as {code?:string}).code==='23505') throw new ConflictException('已有同名的个人项目')
+      throw error
+    }
+  }
+
+  @Post('board/tasks')
+  async addTask(@Req() req:Request,@Param('workspaceId') workspace:string,@Body() input:Record<string,unknown>) {
+    checkId(workspace)
+    const user=await actor(req)
+    const roomId=field(input,'roomId',1,36)
+    const agentId=optionalId(input,'agentId')
+    const project=optionalId(input,'projectId')
+    const messageId=optionalId(input,'messageId')
+    return inTransaction(async db=>{
+      await member(db,workspace,user.id,true)
+      await room(db,workspace,roomId,user.id,true)
+      if (messageId) {
+        const {rows:[msg]}=await db.query(`SELECT m.project_task_id,m.body,
+          COALESCE(t.team_context->>'targetAgentId',m.target_node_id::text,t.node_id::text) AS agent
+          FROM vacp_chat_messages m JOIN vacp_mock_tasks t ON t.id=m.task_id
+          WHERE m.id=$1 AND m.sender_id=$2 AND m.room_id=$3 FOR UPDATE OF m`,[messageId,user.id,roomId])
+        if (!msg) throw new NotFoundException('仅可收录自己发起的 Agent 任务')
+        if (msg.project_task_id) return {id:msg.project_task_id}
+        await trackDelivery(db,roomId,user.id,messageId,msg.agent,msg.body)
+        return {id:messageId}
+      }
+      await checkProject(db,workspace,user,project)
+      const roster=await db.query('SELECT 1 FROM vacp_team_roster_v2 WHERE room_id=$1 AND member_id=$2',[roomId,agentId])
+      if (!roster.rowCount) throw new NotFoundException('请选择会话中的 Agent')
+      const id=randomUUID()
+      await db.query(`INSERT INTO vacp_project_tasks(id,room_id,owner_id,agent_id,project_id,title,goal,criteria,context)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,[id,roomId,user.id,agentId,project,...taskFields(input)])
+      return {id}
+    })
+  }
+
+  @Get('board/tasks/:task')
+  @Header('Cache-Control','no-store')
+  async boardTask(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('task') id:string) {
+    checkId(workspace)
+    checkId(id)
+    const user=await actor(req)
+    await member(pool,workspace,user.id)
+    const {previousResult,...task}=await getTask(pool,workspace,user.id,id)
+    const {rows}=await pool.query(`SELECT id FROM vacp_chat_messages WHERE project_task_id=$1 AND room_id=$2 AND sender_id=$3
+      ORDER BY sequence DESC LIMIT 100`,[id,task.roomId,user.id])
+    const projects=await boardProjects(pool,workspace,user)
+    return {...task,projects,messages:rows.length?await this.messageRows(workspace,task.roomId,user.id,rows.map(row=>row.id)):[]}
+  }
+
+  @Patch('board/tasks/:task')
+  async updateTask(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('task') id:string,@Body() input:Record<string,unknown>) {
+    checkId(workspace)
+    checkId(id)
+    const user=await actor(req)
+    return inTransaction(async db=>{
+      await member(db,workspace,user.id,true)
+      const task=await getTask(db,workspace,user.id,id,true)
+      checkRevision(task,input)
+      if (input.action==='accept') {
+        if (task.status!=='review') throw new ConflictException('只能验收已成功交付的任务')
+        await db.query('UPDATE vacp_project_tasks SET accepted_at=now(),updated_at=now(),revision=revision+1 WHERE id=$1',[id])
+      } else {
+        if (input.action!=='edit') throw new BadRequestException('无效的任务操作')
+        const project=optionalId(input,'projectId')
+        await checkProject(db,workspace,user,project)
+        const fields=taskFields(input)
+        if (task.status==='accepted' && (task.goal!==fields[1] || task.criteria!==fields[2] || task.context!==fields[3]))
+          throw new ConflictException('已验收任务的执行要求不可更改')
+        await db.query(`UPDATE vacp_project_tasks SET project_id=$2,title=$3,goal=$4,criteria=$5,context=$6,
+          updated_at=now(),revision=revision+1 WHERE id=$1`,[id,project,...fields])
+      }
+      return {id}
+    })
+  }
+
   @Get('directory')
   async directory(@Req() req:Request,@Param('workspaceId') workspace:string) {
     checkId(workspace)
@@ -470,6 +583,7 @@ export class AgentTeamsController {
       SELECT message.* FROM (
         SELECT m.id,COALESCE(u.nickname,u.email) AS sender,m.sender_id AS "senderId",m.body,
           m.created_at AS "createdAt",m.sequence::text AS sequence,m.reply_to_message_id AS "replyToMessageId",
+          CASE WHEN m.sender_id=$3 THEN m.project_task_id END AS "boardTaskId",
           m.task_id AS "taskId",COALESCE(t.team_context->>'targetAgentId',m.target_node_id::text,n.id::text) AS "targetAgentId",
           COALESCE(t.team_context->>'memberName',n.name) AS "agentName",
           CASE ${rootProblemCases}
@@ -622,11 +736,14 @@ export class AgentTeamsController {
     const user = await actor(req)
     const input=(body ?? {}) as Record<string,unknown>
     const hasFiles = input.files!==undefined && !(Array.isArray(input.files) && input.files.length===0)
-    const content = hasFiles && typeof input.content==='string' && !input.content.trim() ? '' : field(body,'content',1,2000)
+    let content = hasFiles && typeof input.content==='string' && !input.content.trim() ? '' : field(body,'content',1,2000)
     const selected=optionalId(input,'agentId')
     const clientMessageId=optionalId(input,'clientMessageId')
-    const replyId=optionalId(input,'replyToMessageId')
-    const digest=digestBytes(JSON.stringify(hasFiles?[content,selected,replyId,input.files]:[content,selected,replyId]))
+    let replyId=optionalId(input,'replyToMessageId')
+    const boardId=optionalId(input,'boardTaskId')
+    if (boardId && (!clientMessageId || replyId || hasFiles || !selected)) throw new BadRequestException('任务派发参数无效')
+    const digest=digestBytes(JSON.stringify(boardId?[content,selected,replyId,boardId,input.revision]:
+      hasFiles?[content,selected,replyId,input.files]:[content,selected,replyId]))
     const saved = await inTransaction(async db=>{
       await member(db,workspace,user.id,true)
       const current = await room(db,workspace,id,user.id,true)
@@ -657,6 +774,13 @@ export class AgentTeamsController {
       if (execute && targetAgent.is_dsh && !targetAgent.authorized) throw new ForbiddenException('宿主授权已失效')
       if (execute && targetAgent.is_dsh && targetAgent.config_version && !targetAgent.capable) throw new ConflictException('宿主需要更新 Team 插件')
       if (files.length && execute && !targetAgent.accepts_files) throw new BadRequestException('该 Agent 当前不支持 Team 附件')
+      const board=boardId ? await getTask(db,workspace,user.id,boardId,true) : null
+      if (board) {
+        if (board.roomId!==current.id || !execute || board.agentId!==target || selected!==target) throw new NotFoundException('原会话或 Agent 不可用')
+        checkRevision(board,input)
+        content=taskPrompt(board,content)
+        replyId=board.lastMessageId
+      }
       let quoted
       if (replyId) {
         const {rows:[reference]}=await db.query(`
@@ -666,7 +790,7 @@ export class AgentTeamsController {
           WHERE cm.id=$1 AND cm.room_id=$2
         `,[replyId,id])
         if (!reference) throw new NotFoundException('引用消息不在当前会话')
-        quoted=reference
+        quoted=board?.previousResult ? {...reference,agentReply:board.previousResult} : reference
       }
       const mid = randomUUID()
       const {rows:[sequence]}=await db.query<{next_sequence:string}>(`
@@ -694,6 +818,12 @@ export class AgentTeamsController {
         (id,room_id,sender_id,body,task_id,sender_name,sequence,client_message_id,request_digest,reply_to_message_id,target_node_id)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
         [mid,id,user.id,content,taskId,user.nickname??user.email,sequence.next_sequence,clientMessageId,digest,replyId,execute ? targetAgent.node_id : null])
+      if (taskId && board) {
+        await db.query(`UPDATE vacp_project_tasks SET last_message_id=$2,updated_at=now(),revision=revision+1 WHERE id=$1`,[board.id,mid])
+        await db.query('UPDATE vacp_chat_messages SET project_task_id=$2 WHERE id=$1',[mid,board.id])
+      } else if (taskId) {
+        await trackDelivery(db,id,user.id,mid,target,content)
+      }
       if (files.length) await cacheTeamFiles(db,workspace,mid,files)
       return { id:mid,taskId }
     })

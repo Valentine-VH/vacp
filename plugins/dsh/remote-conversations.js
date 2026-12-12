@@ -233,7 +233,10 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       if (!online || connection!==socket) return
       const sessions = [...shares().values()].filter(entry => allowed(entry.id))
         // 待回答（黄点）：问题桥里挂着的会话存在未决问题卡。
-        .map(entry => ({...entry, question: Boolean(questions.get(entry.id))}))
+        .map(entry => {
+          const card=questions.get(entry.id)?.card
+          return {...entry,question:Boolean(card),...(card?{questionAccess:card.desktopOnly?'desktop':card.ownerOnly?'owner':'operate'}:{})}
+        })
       const canCreateNow = canCreate(ungrouped)
       const groups = listGroups()
       const teamSettings = teamControl?.read()

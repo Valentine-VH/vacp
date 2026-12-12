@@ -323,6 +323,12 @@
 
 /* 执行轨迹行内的工具/命令参数摘要 */
 .dsh-trajectory-detail {flex:0 1 220px;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
+.tool-count {border:1px solid var(--ant-color-border,#d9dfe8);border-radius:8px;cursor:pointer;font:inherit;color:inherit;background:none;padding:6px 10px;overflow-wrap:anywhere;}
+.tool-count[aria-pressed="true"],.tool-count:hover {border-color:var(--ant-color-primary,#3675dc);color:var(--ant-color-primary,#3675dc);}
+.tool-history details {padding:10px 0;border-bottom:1px solid var(--ant-color-border-secondary,#e3e7ee);overflow-wrap:anywhere;}
+.tool-history summary {cursor:pointer;line-height:2;}
+.tool-history summary .ant-tag {margin-inline:8px;}
+.tool-history details>div {padding:4px 14px;color:var(--ant-color-text-secondary,#626f86);}
 
 .dsh-session-group { min-width:0; }
 .dsh-session-group > h2 { margin:0; font:inherit; }

@@ -9,6 +9,7 @@ export type TeamChildTask = {
 }
 
 export type TeamMessage = {
+  boardTaskId?:string|null
   id: string; sender: string; senderId: string; body: string; createdAt: string; replyToMessageId: string | null
   targetAgentId: string | null; agentName: string | null; agentStatus: string | null; agentReply: string | null
   agentRuntime?: 'mock' | 'dsh'; agentDraft?: string | null; taskId?: string; files?: TeamFile[]

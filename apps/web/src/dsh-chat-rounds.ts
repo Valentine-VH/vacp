@@ -28,7 +28,7 @@ export function dshProgress(replies:readonly RoundMessage[],rows:readonly Progre
       const call=row.callId && calls.get(row.callId)
       const name=row.name || (call && call.name) || '工具'
       items.push({kind:agentTools.has(name)?'agent':'tool',seq:call ? call.seq : row.seq,name,
-        detail:(call && call.detail) ?? (call && details.get(call.name??'')) ?? details.get(row.name??''),
+        detail:row.detail ?? (call && call.detail) ?? (call && details.get(call.name??'')) ?? details.get(row.name??''),
         duration:row.duration,status:row.result==='error'?'error':'success'})
     }
     if (row.type==='tool/call' && !completed.has(row.callId)) {

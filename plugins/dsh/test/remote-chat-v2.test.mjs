@@ -285,6 +285,16 @@ test('the commands catalogue is pushed after snapshot and repushed on change wit
   assert.equal(commands().at(-1).items[1].hint,undefined)
 })
 
+test('tool validation diagnostics expose missing keys without relaying raw output',()=>{
+  const failed=content=>traceEvent({seq:2,time:3,type:'tool/result',data:{callId:'c1',message:{isError:true,content}}})
+  const row=failed([{type:'text',text:'Error: invalid arguments: missing required property "name" (secret)'}])
+  assert.equal(row.detail,'缺少必填参数 name')
+  assert.equal(row.callId,'c1')
+  assert.equal(traceEvent({seq:3,time:4,type:'tool/result',data:{message:{toolCallId:'native-call'}}}).callId,'native-call')
+  assert.equal(failed('invalid arguments: sensitive data').detail,'参数校验失败')
+  assert.equal(failed('private path and token').detail,undefined)
+})
+
 test('argSummary picks fields by priority and traceEvent covers commands', ()=>{
   assert.equal(argSummary(JSON.stringify({title:'  多行\n标题 '})),'多行')
   assert.equal(argSummary(JSON.stringify({description:'描述',name:'n'})),'描述')
@@ -294,6 +304,7 @@ test('argSummary picks fields by priority and traceEvent covers commands', ()=>{
   assert.equal(argSummary(JSON.stringify({url:'http://x/y',query:'q'})),'http://x/y')
   assert.equal(argSummary(JSON.stringify({name:'只有名字'})),'只有名字')
   assert.equal(argSummary('不是 JSON'),undefined)
+  assert.equal(argSummary('{ }'),'空参数 {}')
   assert.equal(argSummary(JSON.stringify({title:'  '})),undefined)
   assert.equal(argSummary(JSON.stringify({title:'x'.repeat(300)})).length,200)
   assert.equal(argSummary(undefined),undefined)

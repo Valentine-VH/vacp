@@ -9,6 +9,7 @@ export function argSummary(raw) {
   let parsed
   try { parsed = JSON.parse(raw) } catch { return }
   if (!parsed || typeof parsed !== 'object') return
+  if (!Array.isArray(parsed) && !Object.keys(parsed).length) return '空参数 {}'
   for (const key of ['title','description','command','cmd','path','pattern','url','query','name']) {
     const value = parsed[key]
     if (typeof value === 'string' && value.trim()) return oneLine(value)
@@ -27,6 +28,17 @@ export function sessionStats(values={}) {
     cachePercent:totalInput>0 ? usage.cacheReadTokens*100/totalInput : undefined,
     contextPercent:window>0 && used!==undefined ? used*100/window : undefined,
   }
+}
+
+// Report schema errors without transmitting arbitrary tool output, paths or credentials.
+function validationDetail(data) {
+  const parts=data?.message?.content
+  const message=Array.isArray(parts) ? parts.find(part=>part?.type==='text')?.text : parts
+  const text=typeof message==='string' ? message : data?.error?.message
+  if (typeof text!=='string') return
+  const missing=/^(?:Error:\s*)?invalid arguments:\s*missing required property ["']([\w.\[\]-]{1,80})["']/i.exec(text)
+  if (missing) return '缺少必填参数 '+missing[1]
+  if (/^(?:Error:\s*)?invalid arguments:/i.test(text)) return '参数校验失败'
 }
 
 export function traceEvent(event) {
@@ -57,8 +69,12 @@ export function traceEvent(event) {
     case 'command/run': return {...entry,name:identifier(data?.name),
       detail:typeof data?.args==='string' && data.args.trim() ? oneLine(data.args) : undefined}
     case 'command/done': return {...entry,result:data?.kind==='error'?'error':'completed'}
-    case 'tool/result': return {...entry,callId:identifier(data?.message?.source?.callId),
-      result:data?.message?.isError || data?.error ? 'error':'completed'}
+    case 'tool/result': {
+      const failed=data?.message?.isError || data?.error
+      const detail=failed && validationDetail(data)
+      return {...entry,callId:identifier(data?.message?.source?.callId ?? data?.message?.toolCallId ?? data?.callId),
+        result:failed ? 'error':'completed',...(detail?{detail}:{})}
+    }
     case 'compaction/end': return {...entry,compactionId:identifier(data?.compactionId),result:data?.error?'error':'completed'}
   }
 }

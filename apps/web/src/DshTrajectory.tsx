@@ -1,6 +1,7 @@
 import { Fragment, useMemo, useRef, useState } from 'react'
 import { Empty, Flex, Input, Segmented, Select, Tag, Typography } from 'antd'
 import { layoutTraceTime } from './dsh-trajectory-time'
+import { toolDiagnostics } from './tool-diagnostics'
 
 const lanes = [
   {id:'input',label:'输入'},
@@ -132,16 +133,45 @@ function TimedLanes({rows,visible,selected,onSelect}:{
   </div>
 }
 
-export function DshTrajectory({trace,messages}:{trace:TraceEntry[];messages:TraceMessage[]}) {
+function ToolHistory({rows}:{rows:TraceRow[]}) {
+  const {runs,summary}=toolDiagnostics(rows)
+  const [filter,setFilter]=useState<string>()
+  const name=filter && summary.has(filter) ? filter : undefined
+  if (!runs.length) return <Empty description="当前轨迹没有工具调用"/>
+  return <>
+    <Flex wrap gap={6}>
+      {[...summary].map(([key,count])=><button key={key} className="tool-count" aria-pressed={name===key}
+        onClick={()=>setFilter(name===key?undefined:key)}>
+        <strong>{key}</strong> {count.total} 次 · 成功 {count.completed} · 失败 {count.failed}
+      </button>)}
+    </Flex>
+    <div className="tool-history">
+      {runs.reverse().filter(run=>!name || run.name===name).map(run=><details key={run.seq}>
+        <summary>
+          <strong>{run.name}</strong> · {clock.format(run.time)}
+          {run.duration!==undefined && ' · '+elapsed(run.duration)}
+          {run.result==='error' ? <Tag color="red">{run.streak>=3?'连续失败 '+run.streak+' 次':'失败'}</Tag>
+            : run.result==='completed'?<Tag color="green">成功</Tag>:<Tag>暂无结果</Tag>}
+          {run.error && <Typography.Text type="danger">{run.error}</Typography.Text>}
+        </summary>
+        {run.input && <div>调用摘要　{run.input}</div>}
+        {run.turn!==undefined && <div>第 {run.turn} 轮</div>}
+        <div>事件 #{run.seq}　{run.callId}</div>
+      </details>)}
+    </div>
+  </>
+}
+
+export function DshTrajectory({trace,messages,toolsFirst}:{trace:TraceEntry[];messages:TraceMessage[];toolsFirst?:boolean}) {
   const [query,setQuery]=useState('')
   const [lane,setLane]=useState<Lane>()
   const [selected,setSelected]=useState<number>()
-  const [view,setView]=useState<'sequence'|'time'>('time')
+  const [view,setView]=useState<'sequence'|'time'|'tools'>(toolsFirst?'tools':'time')
   const [round,setRound]=useState<number>()
   const rows=useMemo(()=>toTraceRows(trace,messages),[trace,messages])
   const rounds=[...new Set(rows.flatMap(row=>row.turn===undefined?[]:[row.turn]))].sort((a,b)=>b-a)
   const activeRound=round!==undefined && rounds.includes(round)?round:undefined
-  const scoped=view==='time' && activeRound!==undefined?rows.filter(row=>row.turn===activeRound):rows
+  const scoped=view!=='sequence' && activeRound!==undefined?rows.filter(row=>row.turn===activeRound):rows
   const visible=scoped.filter(row=>(!lane || row.lane===lane) &&
     (!query.trim() || [row.label,row.name,row.text,row.turn].some(value=>String(value??'').toLowerCase().includes(query.trim().toLowerCase()))))
   const rowElements=useRef(new Map<number,HTMLLIElement>())
@@ -154,16 +184,16 @@ export function DshTrajectory({trace,messages}:{trace:TraceEntry[];messages:Trac
   return <Flex vertical gap={12}>
     <Flex gap={8} wrap>
       <Segmented size="small" aria-label="轨迹视图" value={view} onChange={setView}
-        options={[{value:'sequence',label:'按事件'},{value:'time',label:'按耗时'}]}/>
-      {view==='time' && rounds.length>0 && <Select<number|'all'> size="small" aria-label="选择轮次" value={activeRound??'all'}
+        options={[{value:'tools',label:'工具诊断'},{value:'sequence',label:'按事件'},{value:'time',label:'按耗时'}]}/>
+      {view!=='sequence' && rounds.length>0 && <Select<number|'all'> size="small" aria-label="选择轮次" value={activeRound??'all'}
         onChange={value=>setRound(value==='all'?undefined:value)}
         options={[{value:'all',label:'全部轮次'},...rounds.map(value=>({value,label:'第 '+value+' 轮'}))]}/>}
-      <Select allowClear size="small" aria-label="筛选轨迹泳道" placeholder="全部泳道" style={{minWidth:112}}
+      {view!=='tools' && <><Select allowClear size="small" aria-label="筛选轨迹泳道" placeholder="全部泳道" style={{minWidth:112}}
         value={lane} onChange={setLane} options={lanes.map(item=>({label:item.label,value:item.id}))}/>
       <Input allowClear size="small" aria-label="搜索轨迹" placeholder="搜索事件、模型、工具或消息"
-        value={query} onChange={event=>setQuery(event.target.value)} style={{width:240,maxWidth:'100%'}}/>
+        value={query} onChange={event=>setQuery(event.target.value)} style={{width:240,maxWidth:'100%'}}/></>}
     </Flex>
-    {visible.length ? <>
+    {view==='tools' ? <ToolHistory rows={scoped}/> : visible.length ? <>
       {view==='time' && <Typography.Text type="secondary" className="dsh-trajectory-scale">
         各轮共用同一比例 · 轮次之间的空闲时间已省略
       </Typography.Text>}

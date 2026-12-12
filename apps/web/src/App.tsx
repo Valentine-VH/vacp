@@ -13,6 +13,7 @@ import { DshResourceDefaults } from './DshResourceDefaults'
 import { PluginMarketplace } from './PluginMarketplace'
 import { AndroidAppDownload, ConnectedApps } from './AndroidAppDownload'
 import { AgentTeams } from './AgentTeams'
+import { ProjectBoard, type PendingChat } from './ProjectBoard'
 import { WorkspaceProjects } from './WorkspaceProjects'
 import { SystemAdmin, platformRoleLabel, systemSections, type PlatformRole } from './SystemAdmin'
 import { CertificateLoginNotice, SystemCertificates } from './SystemCertificates'
@@ -35,6 +36,7 @@ const sections = [
   { key: 'workspace', label: '工作空间', icon:<FolderOpenOutlined /> },
   { key: 'chat', label: 'Chat', icon:<MessageOutlined /> },
   { key: 'agent-teams', label: 'Team', icon:<TeamOutlined /> },
+  { key: 'projects', label: '项目', icon:<AppstoreOutlined /> },
   { key: 'agent', label: 'Agent', icon:<RobotOutlined /> },
   { key: 'plugin-market', label: '插件', icon:<ApiOutlined /> },
   { key: 'apps', label: 'App', icon:<MobileOutlined /> },
@@ -48,6 +50,7 @@ const pages = sections.flatMap(item => item.children ?? [item])
 const mobilePages = [
   { key: 'chat', label: 'Chat', icon: MessageOutlined },
   { key: 'agent-teams', label: 'Team', icon: TeamOutlined },
+  { key: 'projects', label: '项目', icon: AppstoreOutlined },
   { key: 'agent', label: 'Agent', icon: RobotOutlined },
 ]
 const sectionDescriptions: Record<string,string> = {
@@ -57,6 +60,7 @@ const sectionDescriptions: Record<string,string> = {
   'plugin-market': '查看 DeepSeek Harness 和 OpenCode 的插件版本、安装包和安装指南。',
   apps: '查看已连接的移动设备，下载 Android 工作台。',
   'agent-teams': '在当前工作空间组织成员与 Agent，开展群聊和私聊。',
+  projects: '处理会话请求，跟踪任务进展并验收交付。',
   skills: '发现技能、审核版本，并管理当前空间可用的技能。',
   mcp: '管理工作空间的 MCP 地址、认证与启用状态。',
   models: '统一配置上游模型、网关 Key 与请求频率。',
@@ -85,6 +89,9 @@ export default function App() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [section, setSection] = useState(sectionFromUrl)
+  const [pendingChat,setPendingChat]=useState<PendingChat>()
+  useEffect(()=>{if(section!=='chat')setPendingChat(undefined)},[section])
+  useEffect(()=>{setPendingChat(undefined)},[selected])
   const [openMenus, setOpenMenus] = useState<string[]>([])
   const [moreOpen, setMoreOpen] = useState(false)
   const [creating, setCreating] = useState(false)
@@ -404,8 +411,13 @@ export default function App() {
             {can('tools:manage') && <DshResourceDefaults key={workspace.id} workspaceId={workspace.id} api={api}/>}
           </>}
           {activeSection === 'chat' && <Suspense fallback={<Card><Spin aria-label="加载 Chat" /></Card>}>
-            <WorkbenchContext.Provider value={workbench}><ChatWorkbench workspace={workspace} user={user} api={api}/></WorkbenchContext.Provider>
+            <WorkbenchContext.Provider value={workbench}><ChatWorkbench workspace={workspace} user={user} api={api}
+              initialDevice={pendingChat?.deviceId} initialDeviceView={pendingChat?'space':undefined} initialSession={pendingChat}/></WorkbenchContext.Provider>
           </Suspense>}
+          {workspace && activeSection==='projects' && <WorkbenchContext.Provider value={workbench}>
+            <ProjectBoard key={workspace.id} workspaceId={workspace.id} api={api} writable={workspace.role!=='viewer'}
+              onChat={chat=>{setPendingChat(chat);navigate('chat')}}/>
+          </WorkbenchContext.Provider>}
           {workspace && activeSection === 'plugin-market' && <PluginMarketplace key={workspace.id} workspaceId={workspace.id} writable={can('members:manage')} api={api} />}
           {activeSection === 'apps' && <ConnectedApps api={api}/>}
           {workspace && activeSection === 'apps' && <AndroidAppDownload key={workspace.id} workspaceId={workspace.id} api={api} />}

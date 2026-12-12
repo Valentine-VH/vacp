@@ -18,6 +18,7 @@ import { useConversationSearch } from './components/chat/ConversationSearch'
 import { ChatStarters } from './components/chat/ChatStarters'
 import { teamActivityRevision } from './components/chat/team-task-state'
 import { TeamTaskCard } from './components/chat/TeamTaskCard'
+import { TaskDrawer } from './ProjectBoard'
 import {deletionPrefix,visibleMessages} from './components/chat/local-message-deletion'
 import './agent-teams.css'
 
@@ -103,6 +104,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
   const mine=(room:Room)=>room.kind==='direct' || room.createdBy===userId
   const visibleRooms=memberChatsOnly || view==='space' ? rooms : rooms.filter(mine)
   const [selected,setSelected] = useState('')
+  const [boardTask,setBoardTask]=useState<string>()
   const [mobileThreadOpen,setMobileThreadOpen] = useState(false)
   const [mobileMembersOpen,setMobileMembersOpen] = useState(false)
   const [messages,setMessages] = useState<Message[]>([])
@@ -549,6 +551,13 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
     })
     if (msg.agentName || showTask) {
       const response=agentBubble(msg.id+'-reply',msg.agentName??'Agent',msg.agentStatus,msg.agentReply,msg.agentDraft,msg.agentProcess)
+      if (msg.senderId===userId && msg.taskId && (msg.boardTaskId || writable)) {
+        response.actions=[{key:'task',label:msg.boardTaskId?'查看任务':'加入看板',onItemClick:()=>{
+          if (msg.boardTaskId) return setBoardTask(msg.boardTaskId)
+          void api<{id:string}>(base+'/board/tasks','POST',{roomId:selected,messageId:msg.id})
+            .then(task=>setBoardTask(task.id)).catch(e=>setError(e instanceof Error?e.message:'无法加入看板'))
+        }}]
+      }
       response.delivery=delivery(msg.taskId)
       if (showTask) {
         response.text=msg.agentReply??msg.agentDraft??''
@@ -565,7 +574,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
     }
     return items
   })
-  },[visibleMessagesInRoom,writable,base,selected,current,userId,drafts,draftKey])
+  },[visibleMessagesInRoom,writable,base,selected,current,userId,drafts,draftKey,api])
   function openRoom(id:string) {
     rememberPosition()
     setError('')
@@ -692,6 +701,8 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
         </> : undefined} : undefined} />
   const desktop=<><div className="desktop-chat-context">{filters}</div>{panel}</>
   return <>
+    {boardTask && <TaskDrawer key={boardTask} id={boardTask} {...{base,api,writable}}
+      changed={setBoardTask} close={()=>setBoardTask(undefined)}/>}
     {roomAction && <ConversationActionDialog key={roomAction.room.id+'/'+roomAction.action.kind}
       item={{id:roomAction.room.id,title:title(roomAction.room)}} action={roomAction.action} onClose={()=>setRoomAction(undefined)}/>}
     {dissolvingRoom && <Modal title={'解散'+roomKind(dissolvingRoom)+'？'} open okText="确认解散"

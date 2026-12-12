@@ -32,9 +32,10 @@ test('the device owner can resume a pending approval over SSE, while a shared vi
     yield {type:'snapshot',records:[]}
     if(!signal.aborted) await once(signal,'abort')
   }}
+  let memberAccess='read'
   const link=connectDshChannel(controller,{}, {address:origin,token:'vacp_account_'+'a'.repeat(43)},workspace,
     ()=>new Map([[agent.session.id,{id:agent.session.id,title:'Test',groups:['shared']}]]),
-    ()=>true,undefined,undefined,()=>false,undefined,()=>[{id:'shared',name:'Shared',memberAccess:'read'}],undefined,undefined,undefined,bridge)
+    ()=>true,undefined,undefined,()=>false,undefined,()=>[{id:'shared',name:'Shared',memberAccess}],undefined,undefined,undefined,bridge)
   links.set(workspace,link)
   const abort=new AbortController()
   t.after(()=>{abort.abort();link.close();stop();server.closeAllConnections();server.close()})
@@ -67,6 +68,16 @@ test('the device owner can resume a pending approval over SSE, while a shared vi
   assert.equal((await owner.next()).type,'snapshot')
   const {pending:card}=await owner.next()
   assert.equal(card.items[0].detail,details)
+  const inbox=()=>api.pending(request(ownerCookie),workspace)
+  for(let i=0;i<50 && !(await inbox()).length;i++) await new Promise(r=>setTimeout(r,20))
+  assert.deepEqual((await inbox()).map(item=>[item.id,item.group]),[[agent.session.id,'shared']])
+  assert.deepEqual(await api.pending(request(memberCookie),workspace),[])
+  memberAccess='operate'
+  link.refresh()
+  for(let i=0;i<50 && (await api.discover(request(memberCookie),workspace))[0]?.groups[0]?.memberAccess!=='operate';i++)
+    await new Promise(r=>setTimeout(r,20))
+  assert.equal((await api.discover(request(memberCookie),workspace))[0].groups[0].memberAccess,'operate')
+  assert.deepEqual(await api.pending(request(memberCookie),workspace),[])
   await owner.close()
   const resumed=await watch(ownerCookie)
   await resumed.next()
@@ -78,5 +89,7 @@ test('the device owner can resume a pending approval over SSE, while a shared vi
   let cleared=await resumed.next()
   while (cleared.type==='model' || cleared.type==='telemetry') cleared=await resumed.next()
   assert.deepEqual(cleared,{type:'question',pending:null})
+  for(let i=0;i<50 && (await inbox()).length;i++) await new Promise(r=>setTimeout(r,20))
+  assert.deepEqual(await inbox(),[])
   await assert.rejects(api.answerQuestion(request(ownerCookie),workspace,'device',agent.session.id,body),{status:409})
 })
