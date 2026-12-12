@@ -110,6 +110,7 @@ export class AgentPluginSessionsController {
         COALESCE(instance_data.items,'[]'::jsonb) AS instances
       FROM devices d CROSS JOIN viewer LEFT JOIN LATERAL (
         SELECT jsonb_agg(jsonb_build_object('id',i.id,'hostName',i.host_name,'serviceAlias',i.service_alias,'pluginVersion',i.plugin_version,'lastSeen',i.last_seen,
+          'joinedAt',COALESCE(i.created_at,d.created_at),
           'canManage',d.user_id=$2 OR $3 OR (viewer.role='admin' AND (w.account_id IS NOT NULL OR (d.plugin<>'dsh' AND d.used))),
           'inventoryOnly',d.plugin='dsh' AND d.user_id<>$2 AND w.account_id IS NULL,
           'tags',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',t.id,'name',t.name,'color',t.color) ORDER BY lower(t.name),t.id)

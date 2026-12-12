@@ -3,7 +3,7 @@ import type { WebSocket } from 'ws'
 // DSH 连接的协议类型与纯权限判定逻辑，从 dsh-conversations.ts 拆出。
 // 这里不持有运行状态：所有函数只依赖入参（device/access/session）。
 
-export type Scope = { id: string; userId: string; name: string; email: string; serviceAlias?: string|null }
+export type Scope = { id: string; userId: string; name: string; email: string; serviceAlias?: string|null; joinedAt?:Date|null }
 export type SharedSession = { id: string; title: string; updatedAt: number; groups: string[]; outcome?: 'completed'|'error'; running?: boolean; question?: boolean }
 export type LocalGroup = { id: string; name: string; canCreate?: boolean; workspaceShared?: boolean; memberAccess?:'read'|'operate'; membersCanChangePermissions?: boolean }
 export type ChatSettings = {webAllowed:boolean;groups:{id:string;name:string;enabled:boolean}[]}

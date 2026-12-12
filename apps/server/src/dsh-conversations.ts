@@ -241,7 +241,8 @@ function scope(workspace:string,account:{tokenHash:string}|{id:string},instanceI
 }
 async function readScope(workspace: string, account: { tokenHash: string } | { id: string }, instanceId?:string) {
   const { rows: [result] } = await pool.query<Scope>(`
-    SELECT a.id,a.user_id AS "userId",a.device AS name,u.email,i.service_alias AS "serviceAlias"
+    SELECT a.id,a.user_id AS "userId",a.device AS name,u.email,i.service_alias AS "serviceAlias",
+      COALESCE(i.created_at,a.created_at) AS "joinedAt"
     FROM vacp_plugin_accounts a LEFT JOIN vacp_plugin_account_instances i ON i.account_id=a.id AND i.id=$3::uuid
     JOIN vacp_users u ON u.id=a.user_id
     WHERE a.${'id' in account ? 'id' : 'token_hash'}=$2 AND a.plugin='dsh'
@@ -646,7 +647,10 @@ async function onlineDevices(access: ChatAccess, workspace?: string, id?: string
     (id===undefined || device.routeId===id) &&
     canSeeDevice(device,access) && device.ws.readyState===WebSocket.OPEN)
   const allowed = await Promise.all(candidates.map(device=>scope(device.workspace,{id:device.id},device.instanceId)))
-  candidates.forEach((device,index)=>{device.serviceAlias=allowed[index]?.serviceAlias})
+  candidates.forEach((device,index)=>{
+    device.serviceAlias=allowed[index]?.serviceAlias
+    device.joinedAt=allowed[index]?.joinedAt
+  })
   return candidates.filter((device,index)=>allowed[index] && devices.get(deviceKey(device.workspace,device.routeId))===device &&
     canSeeDevice(device,access) && device.ws.readyState===WebSocket.OPEN)
 }
@@ -739,14 +743,14 @@ export class DshConversationsController {
   async discover(@Req() req: WorkspaceRequest, @Param('workspace') workspace?: string) {
     const access = await chatAccess(req,workspace)
     const online = await onlineDevices(access,workspace)
-    const result = new Map<string,ReturnType<typeof deviceInfo> & {email:string;own:boolean;plugin:'dsh';scopes:{id:string;name:string}[];groups:LocalGroup[];supportsGroups:boolean}>()
+    const result = new Map<string,ReturnType<typeof deviceInfo> & {email:string;own:boolean;plugin:'dsh';scopes:{id:string;name:string}[];groups:LocalGroup[];supportsGroups:boolean;joinedAt:string|null}>()
     for (const device of online) {
       if (device.teamSettings && !device.groups?.length && !device.sessions.size && !device.canCreate) continue
       const name = device.workspace===defaultScope ? '默认（无工作空间）' : access.spaces.get(device.workspace)
       if (name===undefined || devices.get(deviceKey(device.workspace,device.routeId))!==device ||
         device.ws.readyState!==WebSocket.OPEN) continue
       const item = result.get(device.routeId) ?? {...deviceInfo(device),email:device.email,own:device.userId===access.userId,
-        plugin:'dsh',scopes:[],groups:[],supportsGroups:false}
+        plugin:'dsh',scopes:[],groups:[],supportsGroups:false,joinedAt:device.joinedAt?.toISOString()??null}
       item.scopes.push({id:device.workspace,name})
       if (device.groups) {
         item.supportsGroups=true

@@ -62,13 +62,22 @@ test('members see joined instances; closing a device disconnects only the permit
   }
   assert.deepEqual(record.instances.map(i=>i.id),[a])
   assert.equal(record.instances[0].online,true)
+  const instanceJoinedAt=record.instances[0].joinedAt
+  assert.ok(Number.isFinite(Date.parse(instanceJoinedAt)))
   assert.equal(record.canManage,false)
   const [inventory]=await directory.list(manager.req,w,'members')
   assert.deepEqual(new Map(inventory.instances.map(i=>[i.id,[i.canManage,i.inventoryOnly]])),
     new Map([[a,[true,false]],[b,[false,true]]]))
   const [memberInventory]=await directory.list(reader.req,w,'members')
   assert.deepEqual(memberInventory.instances.map(i=>i.id),[a])
-  assert.deepEqual(await new DshConversationsController().discover(reader.req,w),[])
+  const chat=new DshConversationsController()
+  assert.deepEqual(await chat.discover(reader.req,w),[])
+  const [ownDevice]=await chat.discover(host.req,w)
+  assert.equal(ownDevice.joinedAt,new Date(instanceJoinedAt).toISOString())
+  // Existing instances without a recorded registration time use their login's date.
+  await pool.query('UPDATE vacp_plugin_account_instances SET created_at=NULL WHERE account_id=$1 AND id=$2',[record.id,b])
+  const siblingDevice=(await chat.discover(host.req,w2)).find(device=>device.instanceId===b)
+  assert.equal(siblingDevice.joinedAt,new Date(record.createdAt).toISOString())
   await assert.rejects(directory.closeDevice(reader.req,w,record.id,a),{status:403})
   await assert.rejects(directory.closeDevice(manager.req,w,record.id,b),{status:404})
   const disconnected=once(ws,'close')

@@ -472,6 +472,9 @@ export async function migrateIdentity() {
     );
     ALTER TABLE vacp_plugin_account_instances ADD COLUMN IF NOT EXISTS service_alias text;
     ALTER TABLE vacp_plugin_account_instances ADD COLUMN IF NOT EXISTS closed_at timestamptz;
+    -- Keep historical instance dates unknown rather than recording the migration date.
+    ALTER TABLE vacp_plugin_account_instances ADD COLUMN IF NOT EXISTS created_at timestamptz;
+    ALTER TABLE vacp_plugin_account_instances ALTER COLUMN created_at SET DEFAULT now();
     ALTER TABLE vacp_plugin_accounts ADD COLUMN IF NOT EXISTS closed_at timestamptz;
     ALTER TABLE vacp_plugin_sessions ADD COLUMN IF NOT EXISTS hidden_at timestamptz;
     CREATE TABLE IF NOT EXISTS vacp_agent_workspace_devices (

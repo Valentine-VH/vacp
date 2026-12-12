@@ -14,9 +14,9 @@ export const statuses:Record<string,string> = {active:'已登录',expired:'已�
 export type PluginLogin = {
   canManage:boolean; canEditChat?:boolean; closeScope:'workspace'|'all'; online?:boolean; id:string; userId:string; email:string; nickname?:string|null; plugin:Plugin; device:string; pluginVersion:string
   createdAt:string; lastSeen:string; expiresAt:string; status:string
-  instances?: {online?:boolean;canManage?:boolean;canEditChat?:boolean;inventoryOnly?:boolean;id:string;hostName:string;serviceAlias?:string;pluginVersion:string;lastSeen:string;tags?:AgentTag[]}[]
+  instances?: {online?:boolean;canManage?:boolean;canEditChat?:boolean;inventoryOnly?:boolean;id:string;hostName:string;serviceAlias?:string;pluginVersion:string;lastSeen:string;joinedAt?:string|null;tags?:AgentTag[]}[]
 }
-type DeviceRow = PluginLogin & { instanceId:string; hostName?:string; serviceAlias?:string; inventoryOnly?:boolean; tags?:AgentTag[] }
+type DeviceRow = PluginLogin & { instanceId:string; hostName?:string; serviceAlias?:string; inventoryOnly?:boolean; joinedAt?:string|null; tags?:AgentTag[] }
 
 export function deviceIdentity(row:DeviceRow) {
   const connected=row.status==='active' && row.plugin==='dsh' && !row.inventoryOnly
@@ -32,8 +32,8 @@ export function loginDevices(sessions:PluginLogin[]):DeviceRow[] {
     row.instances?.length
       ? row.instances.map(instance => ({ ...row, online:instance.online,instanceId:instance.id, hostName:instance.hostName, serviceAlias:instance.serviceAlias,
         canManage:instance.canManage??row.canManage,canEditChat:instance.canEditChat,inventoryOnly:instance.inventoryOnly,
-        pluginVersion:instance.pluginVersion, lastSeen:instance.lastSeen,tags:instance.tags }))
-      : [{ ...row, instanceId:row.id }],
+        pluginVersion:instance.pluginVersion, lastSeen:instance.lastSeen,joinedAt:instance.joinedAt??row.createdAt,tags:instance.tags }))
+      : [{ ...row, instanceId:row.id,joinedAt:row.createdAt }],
   ).sort((left,right)=>left.email.localeCompare(right.email) ||
     Number(Boolean(right.online))-Number(Boolean(left.online)) ||
     Date.parse(right.createdAt)-Date.parse(left.createdAt) ||

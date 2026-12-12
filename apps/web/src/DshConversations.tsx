@@ -20,6 +20,7 @@ import { dshProgress, formatUsage, groupDshRounds, slashCommandTarget, sumUsage,
 import { ConversationActionDialog, conversationDateGroup } from './components/chat/ConversationList'
 import { deviceLabel as formatDeviceLabel } from './components/device-label'
 import { orderedDshGroups } from './dsh-group-order'
+import { agentSortOptions, orderAgents, readAgentSort } from './dsh-agent-sort'
 import { createCatalogueCache, loadCatalogues, mergeCatalogueSessions } from './dsh-catalogue'
 import { Conversations } from '@ant-design/x'
 import { ChatReconnect } from './components/chat/ChatPanel'
@@ -39,7 +40,7 @@ type Device = {online?:boolean; own?:boolean; catalogueBatch?:boolean; id: strin
 type Catalogue = { available:boolean; syncedAt?:number; unavailableReason?:'unauthorized'|'offline'; createScope?:string; sessions:Session[]; availableGroups?:string[] }
 const archiveDetail='将从 DSH 和 VACP 的会话列表移除。聊天记录保留，可在原 DSH 客户端恢复。'
 type DshGroup = {id:string;name:string}
-type DiscoveredDevice = Device & { online?:boolean; chatAllowed?:boolean; own?:boolean; email?:string; nickname?:string|null; groups:DshGroup[]; supportsGroups:boolean; tags?:AgentTag[] }
+type DiscoveredDevice = Device & { online?:boolean; chatAllowed?:boolean; own?:boolean; email?:string; nickname?:string|null; groups:DshGroup[]; supportsGroups:boolean; tags?:AgentTag[]; joinedAt?:string|null }
 type MessageAuthor = {wireId:string;name:string;own:boolean}
 type Message = RoundMessage & { cacheTag?:string; files?: { name: string; bytes: number; image?:number; file?:number }[]; wireId?:string; author?:MessageAuthor }
 type ModelSelection = {provider:string;model:string;reasoningEffort?:string}
@@ -79,6 +80,7 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
   const {compact}=useWorkbench()
   const recovering=useServiceRecovering()
   const selectionCache=useWorkbenchSelection(user.id,workspaceId)
+  const [agentSort,setAgentSort]=useState(()=>readAgentSort(selectionCache.get('chat-agent-sort')))
   const [view,setView]=useState<AgentDeviceView>(()=>workspaceId && (initialDeviceView??selectionCache.get('agent-view'))==='space'?'space':'mine')
   const space=view==='space' ? workspaceId : undefined
   const source=scopePath(space??'default')
@@ -121,9 +123,9 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
         if(row.plugin!=='dsh' || row.status!=='active')continue
         const id=row.instanceId===row.id?row.id:row.id+'~'+row.instanceId
         const discovered=byId.get(id)
-        if(discovered)byId.set(id,{...discovered,nickname:row.nickname,tags:row.tags})
+        if(discovered)byId.set(id,{...discovered,nickname:row.nickname,tags:row.tags,joinedAt:discovered.joinedAt??row.joinedAt})
         else if(!space && row.userId===user.id)byId.set(id,{id,name:row.device,hostName:row.hostName,serviceAlias:row.serviceAlias,
-          instanceId:row.instanceId,email:row.email,nickname:row.nickname,groups:[],supportsGroups:true,online:!!row.online,chatAllowed:false,tags:row.tags})
+          instanceId:row.instanceId,email:row.email,nickname:row.nickname,groups:[],supportsGroups:true,online:!!row.online,chatAllowed:false,tags:row.tags,joinedAt:row.joinedAt})
       }
       const discovered=[...byId.values()]
       setDiscovery(previous=>({source,devices:discovered.map(item=>{
@@ -162,11 +164,21 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
     setLoading(true)
     setError('')
   }
-  const deviceOptions = matching.map(item=>{
+  const deviceOptions = orderAgents(matching.map(item=>{
     const option=agentOption({...item,instanceId:item.instanceId || item.id,
       memberName:item.nickname,client:item.name || 'DeepSeek Harness',online:item.online!==false})
-    return item.online!==false && item.chatAllowed===false?{...option,disabled:true,status:'Chat 未授权',online:undefined}:option
-  })
+    return {joinedAt:item.joinedAt,option:item.online!==false && item.chatAllowed===false
+      ? {...option,disabled:true,status:'Chat 未授权',online:undefined} : option}
+  }),agentSort).map(({option})=>option)
+  const sortLabel=agentSortOptions.find(item=>item.key===agentSort)?.label
+  const sortControl=<Dropdown trigger={['click']} menu={{items:[...agentSortOptions],selectable:true,selectedKeys:[agentSort],
+    onClick:({key})=>{
+      const next=readAgentSort(key)
+      setAgentSort(next)
+      selectionCache.set('chat-agent-sort',next)
+    }}}>
+    <Button size="small" aria-label={'Agent 排序：'+sortLabel}>{agentSort==='default'?'排序':sortLabel}<DownOutlined aria-hidden/></Button>
+  </Dropdown>
   const offline=device?.online===false
   const welcome = offline ? {title:'Agent 离线',description:'设备重新连接后可继续会话。'} : device?.chatAllowed===false
     ? {title:'Chat 未授权',description:'设备所有者可以在 DSH 中共享工作区。'} : device ? device.groups?.length
@@ -197,7 +209,7 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
           : <><header className="dsh-mobile-agent-heading">{mobileHeading}</header>
             {!recovering && <Alert type="info" title={loading?'正在加载 Agent…':error || (mobileItem?.online===false?'设备离线':'当前设备没有已授权的 DSH 工作区')} />}</>}
       </> : <>
-        <h1>Agent 列表</h1>
+        <div className="dsh-agent-directory-heading"><h1>Agent 列表</h1>{sortControl}</div>
         {scopeControl}
         {loadError}
         {deviceOptions.length ? <ul className="dsh-agent-directory" ref={mobileAgentDirectory}>{deviceOptions.map(option=><li key={option.value}>
@@ -222,7 +234,7 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
       <div id="dsh-desktop-source" className="desktop-chat-fields" hidden={sourceSelected && !editingSource}>
         {scopeControl}
         <div className="desktop-chat-field">
-          <label htmlFor="dsh-desktop-client">Agent 客户端</label>
+          <div className="dsh-agent-directory-heading"><label htmlFor="dsh-desktop-client">Agent 客户端</label>{sortControl}</div>
           <IdentitySelect id="dsh-desktop-client" aria-label="Agent 客户端" value={device?.id} loading={loading}
             placeholder={selectedDevice&&!device&&!loading&&!activeTag?'所选客户端不可用':'选择 Agent 客户端'}
             notFoundContent={space?'当前工作空间暂无可用客户端':'暂无自己的客户端'}
