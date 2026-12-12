@@ -104,6 +104,19 @@
 }
 .vacp-chat-conversation-button:focus-visible { outline-offset: -2px; }
 
+/* 会话活动状态独立于设备在线状态，Chat 与 Team 共用。 */
+.vacp-session-dot {display:inline-block;flex:none;width:8px;height:8px;border-radius:50%;box-shadow:0 0 0 2px var(--ant-color-bg-container,transparent);}
+.vacp-session-dot[data-status="unknown"] {border:1px solid var(--ant-color-text-tertiary,#888);}
+.vacp-session-dot[data-status="running"] {background:var(--ant-color-primary,#1677ff);}
+.vacp-session-dot[data-status="question"] {background:var(--ant-color-warning,#faad14);}
+.vacp-session-dot[data-status="error"] {background:#e5484d;}
+.vacp-session-dot[data-status="completed"] {background:var(--ant-color-success,#52c41a);}
+.vacp-chat-conversation-button.vacp-session-row { display:flex; align-items:center; gap:6px; }
+.vacp-session-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.vacp-session-row .vacp-session-state { flex:none; font-size:12px; font-weight:600; color:var(--accent,#254ad6); }
+.vacp-session-row .vacp-session-state[data-status="question"] { color:#915100; }
+.vacp-session-row .vacp-session-state[data-status="error"] { color:#b32b37; }
+
 .vacp-chat-main {
   min-width: 0;
 }
@@ -261,7 +274,7 @@
 
 /* The list controls stay mounted while the selected conversation changes. */
 .desktop-chat-workbench {
-  --chat-list-width: clamp(200px, 17vw, 256px);
+  --chat-list-width: clamp(232px, 19vw, 280px);
   display: grid;
   flex: 1 0 365px;
   min-width: 0;

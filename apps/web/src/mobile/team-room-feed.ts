@@ -1,4 +1,5 @@
 import type { TeamFile } from '../components/chat/TeamDeliverables'
+import type { TeamHistory } from './team-history'
 
 export type TeamProcess = {kind:'progress'|'tool'|'thinking';text:string}[]
 
@@ -17,17 +18,21 @@ export type TeamMessage = {
 
 type Listener = {
   messages: (items: TeamMessage[]) => void
+  history?: (earlier:boolean,loading:boolean)=>void
   error?: (error: unknown) => void
   connection?: (attempt: number) => void
 }
 type Observe = (path: string, changed: () => void, lost: (attempt: number) => void) => () => void
 const pending = new Set(['queued', 'running', 'waiting', 'offline'])
 
-// Both the Team pane and native completion notifications consume the same room snapshot.
-export function createTeamRoomFeed(read: (path: string) => Promise<TeamMessage[]>, observe: Observe, canRead: () => boolean) {
+// Multiple views of one room share the same snapshot and subscription.
+export function createTeamRoomFeed(read: (path: string) => Promise<TeamMessage[]>, observe: Observe, canRead: () => boolean,
+  openHistory?:(path:string)=>TeamHistory) {
   const rooms = new Map<string, ReturnType<typeof open>>()
 
-  function open(path: string) {
+  function open(path: string, sync:boolean) {
+    const history=sync ? openHistory?.(path) : undefined
+    let earlier=false,loading=false
     const listeners = new Set<Listener>()
     let snapshot: TeamMessage[] | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -54,6 +59,14 @@ export function createTeamRoomFeed(read: (path: string) => Promise<TeamMessage[]
       else schedule(0)
     }
 
+    function loadEarlier() {
+      if (!history || !earlier || loading || closed || !canRead()) return
+      loading=true
+      for (const listener of listeners) listener.history?.(earlier,true)
+      if (reading) dirty=true
+      else { clearTimeout(timer);void refresh() }
+    }
+
     async function refresh() {
       due = Infinity
       if (closed || !canRead()) return
@@ -61,18 +74,41 @@ export function createTeamRoomFeed(read: (path: string) => Promise<TeamMessage[]
       reading = true
       lastRead = Date.now()
       let delay = 120_000
+      const older=loading
       try {
-        const items = await read(path + '/messages')
+        let items:TeamMessage[]
+        if (history) {
+          const page=await history.read(older)
+          if (!page || closed) return
+          items=page.messages
+          earlier=page.earlier
+          if (page.catchUp || older) dirty=true
+        } else items=await read(path + '/messages')
         if (closed) return
         snapshot = items
         if (items.some(m => pending.has(m.agentStatus ?? '') || m.childTasks.some(t => pending.has(t.status)))) delay = 15_000
         for (const listener of listeners) listener.messages(items)
       } catch (error) {
-        snapshot = undefined
+        if (closed) return
+        const status=(error as {status?:number})?.status
+        if (status===401 || status===403 || status===404 || status===409) {
+          snapshot=undefined
+          earlier=false
+          history?.clear()
+          if (status===409) dirty=true
+          else {
+            stop()
+            attempt=4
+            dirty=false
+            for (const listener of listeners) listener.connection?.(attempt)
+          }
+        }
         delay = 5000
         if (!closed) for (const listener of listeners) listener.error?.(error)
       } finally {
         reading = false
+        if (older || !earlier) loading=false
+        if (history && !closed) for (const listener of listeners) listener.history?.(earlier,loading)
         if (dirty || attempt <= 3) schedule(dirty ? 0 : delay)
         dirty = false
       }
@@ -80,7 +116,10 @@ export function createTeamRoomFeed(read: (path: string) => Promise<TeamMessage[]
 
     function connect() {
       stop()
-      attempt = 0
+      if (attempt !== 0) {
+        attempt = 0
+        for (const listener of listeners) listener.connection?.(0)
+      }
       stop = observe(path + '/updates', () => {
         attempt = 0
         for (const listener of listeners) listener.connection?.(0)
@@ -98,28 +137,37 @@ export function createTeamRoomFeed(read: (path: string) => Promise<TeamMessage[]
       listen(listener: Listener) {
         listeners.add(listener)
         listener.connection?.(attempt)
+        if (history) listener.history?.(earlier,loading)
         if (snapshot) listener.messages(snapshot)
         if (listeners.size === 1) connect()
-        else if (!reading) changed()
+        else if (!reading && attempt<=3) changed()
         return () => {
           listeners.delete(listener)
           if (listeners.size) return
           closed = true
           clearTimeout(timer)
           stop()
+          history?.close()
           rooms.delete(path)
         }
       },
-      changed, connect,
+      changed, connect, loadEarlier,
+      forget(){history?.clear();snapshot=undefined},
     }
   }
   return {
-    listen(path: string, listener: Listener) {
+    listen(path: string, listener: Listener, sync=false) {
       let entry = rooms.get(path)
-      if (!entry) { entry = open(path); rooms.set(path, entry) }
+      if (!entry) { entry = open(path,sync); rooms.set(path, entry) }
       return entry.listen(listener)
     },
     refresh(path: string) { rooms.get(path)?.changed() },
+    forget(path:string) {
+      const entry=rooms.get(path)
+      if (entry) entry.forget()
+      else openHistory?.(path).clear()
+    },
+    loadEarlier(path:string) { rooms.get(path)?.loadEarlier() },
     reconnect(path: string) { rooms.get(path)?.connect() },
   }
 }

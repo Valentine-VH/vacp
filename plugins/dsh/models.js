@@ -4,6 +4,17 @@ import { pathToFileURL } from 'node:url'
 import { createVacpClient } from './account-client.js'
 
 const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+// These profiles bypass DSH's config parser. Leave 2 MiB of the gateway's
+// 8 MiB request limit for messages, tool definitions and JSON overhead.
+const requestImageBudget = {
+  requestImagePixelBudget: 2048 * 2048,
+  requestImageMaxBytes: 1024 * 1024, // older adapters
+  maxImageBytes: 1024 * 1024, // resolved field used by newer pi-ai adapters
+  maxRequestImageBytes: 6 * 1024 * 1024,
+  requestImageBudgetCount: 4,
+  maxRequestImages: 50,
+  imageOffloadCountQuantum: 10,
+}
 
 const noAmbientAuth = {
   credentials: {
@@ -110,9 +121,7 @@ export async function createWorkspaceModels(ctx) {
       })
       return [provider, {
         provider, displayName, workspaceId: workspace.id, workspaceName:workspace.name, streamIdleTimeoutMs: 120000,
-        // Workspace profiles bypass the DSH config parser. Supply its per-image defaults here.
-        requestImagePixelBudget: 2048 * 2048,
-        requestImageMaxBytes: 1024 * 1024,
+        ...requestImageBudget,
         configuredMaxTokens: new Map(models.map(model => [model.id, model.maxTokens])), modelErrors: new Map(),
         piProvider: {
           id: provider, name: displayName, baseUrl,

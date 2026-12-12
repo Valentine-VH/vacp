@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { EventEmitter, once } from 'node:events'
 import test from 'node:test'
 import pg from 'pg'
 
@@ -85,7 +86,22 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
   assert.equal((await api.messages(request,space,room)).at(-1).sender,'owner@example.test')
   assert.deepEqual(review.context.history,[])
   const session='session-vacp-team-'+review.id
+  const stream=Object.assign(new EventEmitter(),{
+    writeHead(status){assert.equal(status,200)},
+    write(chunk){
+      if (chunk.startsWith('data:')) this.emit('totals',JSON.parse(chunk.slice(5)))
+      return true
+    },
+    end(){this.emit('close')},
+  })
+  t.after(()=>stream.end())
+  const nextCounts=()=>once(stream,'totals',{signal:AbortSignal.timeout(3000)})
+  const baseline=nextCounts()
+  await api.completions(request,space,{raw:stream,hijack(){}})
+  assert.deepEqual(await baseline,[{member:0,leader:0}])
+  const reviewed=nextCounts()
   await finishTeamDshTask(node,review.id,'通过',null,session)
+  assert.deepEqual(await reviewed,[{member:1,leader:0}])
   const saved=await pool.query("SELECT team_context->>'nativeSessionId' AS session FROM vacp_mock_tasks WHERE id=$1",[review.id])
   assert.equal(saved.rows[0].session,session)
   const child=(await claimTeamDshTask(node)).packet
@@ -96,15 +112,22 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
   assert.deepEqual(child.context.collaborators,[])
   assert.equal(await claimTeamDshTask(node),undefined)
   const image={name:'memory_summary.png',data:'iVBORw0KGgo='}
+  const delegated=nextCounts()
   await finishTeamDshTask(node,child.id,'来自审阅成员',null,null,child.lease,[image])
+  assert.deepEqual(await delegated,[{member:2,leader:0}])
   const resumed=(await claimTeamDshTask(node)).packet
   assert.equal(resumed.id,job.id)
   assert.notEqual(resumed.lease,job.lease)
   assert.deepEqual(resumed.context.childResults.map(r=>r.result),['来自审阅成员'])
   await finishTeamDshTask(node,job.id,'过期回执',null,null,job.lease,[image])
   assert.equal((await api.messages(request,space,room))[0].agentStatus,'running')
+  const completed=nextCounts()
   await finishTeamDshTask(node,job.id,'已汇总',null,null,resumed.lease,[image])
+  assert.deepEqual(await completed,[{member:2,leader:1}])
   await finishTeamDshTask(node,job.id,'重复回执',null,null,resumed.lease,[image])
+  stream.end()
+  const counts=await pool.query('SELECT * FROM vacp_team_completion_counts')
+  assert.deepEqual(counts.rows,[{workspace_id:space,user_id:user,member_count:'2',leader_count:'1'}])
   const messages=await api.messages(request,space,room)
   assert.equal(messages[0].childTasks[0].agentName,'复核')
   assert.equal(messages[0].agentReply,'已汇总')
@@ -173,6 +196,10 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
   assert.ok((await api.list(request,space)).find(r=>r.id===legacy).participants.some(p=>p.id===node))
 
   // A workspace member contributes a device without joining the owner's Team room.
+  const readTotals=async()=> (await pool.query(
+    'SELECT * FROM vacp_team_completion_counts WHERE workspace_id=$1 ORDER BY user_id',[space])).rows
+  const guestTotals=async()=> (await readTotals()).find(row=>row.user_id===guest)
+  const beforeContributing=await guestTotals()
   const guestAccount=randomUUID(), guestInstance=randomUUID()
   await pool.query("INSERT INTO vacp_plugin_accounts(id,user_id,plugin,device,plugin_version,token_hash) VALUES($1,$2,'dsh','Guest desktop','0.0.1',$3)",[guestAccount,guest,randomUUID()])
   const shared=await bindTeamDevice(space,guestAccount,guestInstance,'Guest desk',true,true)
@@ -211,6 +238,7 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
   assert.equal(crossHostSummary.context.childResults[0].result,receipt)
   await finishTeamDshTask(shared,leaderJob.id,'跨账号完成',null,null,crossHostSummary.lease)
   assert.equal((await api.messages(request,space,room)).at(-1).agentReply,'跨账号完成')
+  assert.deepEqual(await guestTotals(),beforeContributing)
 
   await t.test('role delegation uses live host capacity, preserves pinned members and queues offline matches',async()=>{
     const {id}=await api.create(request,space,{kind:'group',name:'角色派单',userIds:[],agentIds:[]})
@@ -296,7 +324,11 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
   await api.send(request,space,room,{content:'明确点名',agentId:contributor.id})
   const reviewJob=(await claimTeamDshTask(shared)).packet
   assert.equal(reviewJob.context.duty,'reviewer')
+  const beforeArchive=await readTotals()
+  await api.archive(request,space,room,{archived:true})
   await finishTeamDshTask(shared,reviewJob.id,'审阅完成',null)
+  assert.deepEqual(await readTotals(),beforeArchive)
+  await api.archive(request,space,room,{archived:false})
   await api.send(request,space,room,{content:'待领取',agentId:shared})
   await disableTeamDevice(space,guestAccount,guestInstance)
   assert.equal(await claimTeamDshTask(shared),undefined)

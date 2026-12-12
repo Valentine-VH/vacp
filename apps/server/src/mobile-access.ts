@@ -13,9 +13,9 @@ const chat = '(?:' + workspace + ')?dsh-conversations/'
 const rooms = workspace + 'agent-teams/rooms'
 const routes: Record<string, RegExp> = {
   GET: new RegExp('^(?:auth/me|workspaces|' + workspace + 'dsh-conversations/team-hosts|' + chat + '(?:devices|devices/' + id + '/catalogue|file-relay-settings)|' +
-    chat + id + '/' + id + '/(?:stream|history|model|messages/[0-9a-fA-F-]{36}|images/[0-9]{1,16}/[0-9]{1,2}/preview|files/[0-9]{1,16}/(?:[0-9]|1[01])(?:/(?:preview|info))?)|' + workspace + '(?:projects|agent-plugin-sessions|dsh-conversations/' + id + '/chat-settings|agent-teams/(?:directory|file-relay-settings))|' +
+    chat + id + '/' + id + '/(?:stream|history|model|messages/[0-9a-fA-F-]{36}|images/[0-9]{1,16}/[0-9]{1,2}/preview|files/[0-9]{1,16}/(?:[0-9]|1[01])(?:/(?:preview|info))?)|' + workspace + '(?:projects|agent-plugin-sessions|dsh-conversations/' + id + '/chat-settings|agent-teams/(?:directory|file-relay-settings|notifications/updates))|' +
     rooms + '(?:/' + id + '/(?:messages|updates|files/' + id + '(?:/preview)?))?)$'),
-  POST: new RegExp('^(?:workspaces|' + workspace + 'projects|' + chat + id + '/sessions|' + chat + id + '/' + id + '/(?:messages|command|fork|cancel)|' + rooms + '(?:/' + id + '/(?:messages|agent-members|participants))?)$'),
+  POST: new RegExp('^(?:workspaces|' + workspace + 'projects|' + chat + 'devices/' + id + '/catalogue|' + chat + id + '/sessions|' + chat + id + '/' + id + '/(?:messages|command|fork|cancel)|' + rooms + '(?:/' + id + '/(?:messages|sync|agent-members|participants))?)$'),
   PUT: new RegExp('^(?:' + chat + id + '/' + id + '/(?:permission|model|question|teamwork|title|archive|queue)|' + workspace + 'dsh-conversations/'+id+'/(?:team-execution|chat-settings)|' +
     rooms + '/' + id + '/(?:title|archive))$'),
   PATCH: new RegExp('^(?:' + workspace + 'projects/[0-9a-fA-F-]{36}|' + rooms + '/' + id + '/(?:settings|agent-members/[0-9a-fA-F-]{36}))$'),
@@ -64,11 +64,14 @@ export function rewriteMobileUrl(req: IncomingMessage): string {
 export type MobileRequest = { raw?: IncomingMessage; headers: { authorization?: string; cookie?: string } }
 export function isMobileRequest(req: MobileRequest) { return !!req.raw && mobileCalls.has(req.raw) }
 export const mobileDigest = (text: string) => createHash('sha256').update(text).digest('hex')
-export async function mobileActor(req: MobileRequest) {
+export function mobileSessionHash(req: MobileRequest) {
   const match = /^Bearer (vacp_ma_[\w-]{43})$/.exec(req.headers.authorization ?? '')
   if (!isMobileRequest(req) || !match) throw new UnauthorizedException()
+  return mobileDigest(match[1])
+}
+export async function mobileActor(req: MobileRequest) {
   const { rows: [user] } = await pool.query<{id:string;email:string;nickname:string|null;platformRole:PlatformRole;sessionId:string}>(
-    'SELECT u.id,u.email,u.nickname,u.platform_role AS "platformRole",s.id AS "sessionId" FROM vacp_mobile_sessions s JOIN vacp_users u ON u.id=s.user_id WHERE s.access_hash=$1 AND s.access_until>now() AND s.expires_at>now()', [mobileDigest(match[1])])
+    'SELECT u.id,u.email,u.nickname,u.platform_role AS "platformRole",s.id AS "sessionId" FROM vacp_mobile_sessions s JOIN vacp_users u ON u.id=s.user_id WHERE s.access_hash=$1 AND s.access_until>now() AND s.expires_at>now()', [mobileSessionHash(req)])
   if (!user) throw new UnauthorizedException()
   if (req.raw?.url?.split('?')[0]?.endsWith('/auth/me')) {
     await pool.query('UPDATE vacp_mobile_sessions SET connected_at=now() WHERE id=$1',[user.sessionId])

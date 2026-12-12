@@ -266,6 +266,12 @@ export async function migrateIdentity() {
       user_id uuid REFERENCES vacp_users(id) ON DELETE CASCADE, PRIMARY KEY(room_id,user_id)
     );
     CREATE INDEX IF NOT EXISTS vacp_chat_people_user ON vacp_chat_people(user_id,room_id);
+    CREATE TABLE IF NOT EXISTS vacp_team_completion_counts (
+      workspace_id uuid REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
+      user_id uuid REFERENCES vacp_users(id) ON DELETE CASCADE,
+      member_count bigint NOT NULL DEFAULT 0, leader_count bigint NOT NULL DEFAULT 0,
+      PRIMARY KEY (workspace_id,user_id)
+    );
     CREATE TABLE IF NOT EXISTS vacp_chat_room_preferences (
       room_id uuid NOT NULL, user_id uuid NOT NULL,
       archived boolean NOT NULL DEFAULT false, label text,
@@ -366,6 +372,8 @@ export async function migrateIdentity() {
       ADD COLUMN IF NOT EXISTS request_digest text,
       ADD COLUMN IF NOT EXISTS reply_to_message_id uuid REFERENCES vacp_chat_messages(id) ON DELETE SET NULL,
       ADD COLUMN IF NOT EXISTS target_node_id uuid REFERENCES vacp_mock_nodes(id) ON DELETE SET NULL;
+    CREATE INDEX IF NOT EXISTS vacp_chat_message_cursor
+      ON vacp_chat_messages(room_id,(COALESCE(sequence,-1)),created_at,id);
     CREATE UNIQUE INDEX IF NOT EXISTS vacp_chat_message_replay
       ON vacp_chat_messages(room_id,sender_id,client_message_id) WHERE client_message_id IS NOT NULL;
     ALTER TABLE vacp_mock_tasks ADD COLUMN IF NOT EXISTS team_context jsonb,
@@ -377,6 +385,10 @@ export async function migrateIdentity() {
       ADD COLUMN IF NOT EXISTS team_process jsonb;
     ALTER TABLE vacp_mock_nodes ADD COLUMN IF NOT EXISTS dsh_team_files boolean NOT NULL DEFAULT false;
     CREATE INDEX IF NOT EXISTS vacp_team_tasks_room ON vacp_mock_tasks ((team_context->>'roomId')) WHERE team_context IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS vacp_chat_latest_task
+      ON vacp_chat_messages(room_id,(COALESCE(sequence,-1)),created_at,id) WHERE task_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS vacp_team_running_room
+      ON vacp_mock_tasks ((team_context->>'roomId'),lease_until) WHERE status='running';
     CREATE INDEX IF NOT EXISTS vacp_team_dispatch_queue ON vacp_mock_tasks(node_id,dispatch_until) WHERE status='queued';
     CREATE UNIQUE INDEX IF NOT EXISTS vacp_team_delegation_key ON vacp_mock_tasks(parent_task_id,delegation_key)
       WHERE parent_task_id IS NOT NULL;

@@ -4,6 +4,7 @@ import { ArrowLeftOutlined } from '@ant-design/icons'
 import { PetCompanion, useMobileViewport, useServiceRecovering, type PetState } from '@vacp/mobile-ui'
 import { Conversations, Welcome, type ConversationsProps, type WelcomeProps } from '@ant-design/x'
 import { useWorkbench } from '../../mobile/transport'
+import { maxStreamRetries, offlineAttempt } from '../../mobile/watch'
 import { ChatComposer, type ChatComposerProps } from './ChatComposer'
 import { ChatTranscript, type ChatTranscriptProps } from './ChatTranscript'
 
@@ -47,10 +48,11 @@ export function ChatHeading({title,subtitle,actions}:{title:string;subtitle?:Rea
 
 export function ChatReconnect({attempt,onRetry}:{attempt:number;onRetry:()=>void}) {
   const recovering=useServiceRecovering()
-  if (recovering || attempt<=0) return null
-  const stopped=attempt>3
+  if (recovering || attempt===0) return null
+  if (attempt===offlineAttempt) return <Typography.Text type="secondary" role="status">网络离线</Typography.Text>
+  const stopped=attempt>maxStreamRetries
   return stopped ? <Button size="small" onClick={onRetry}>重连会话</Button> :
-    <Typography.Text type="secondary" role="status">{`会话重连中（${attempt}/3）`}</Typography.Text>
+    <Typography.Text type="secondary" role="status">{`会话重连中（${attempt}/${maxStreamRetries}）`}</Typography.Text>
 }
 
 export function ChatPanel({ composer, composerNode, composerFooter, conversations, conversationActions, conversationFilter, conversationFooter, welcome, header, status, empty, sidePanel, backLabel='返回 Chat 会话列表',

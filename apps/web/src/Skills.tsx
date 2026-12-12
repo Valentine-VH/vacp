@@ -119,13 +119,14 @@ export function Skills({ id, writable, api }: { id: string; writable: boolean; a
 
   const installationInProgress=reviews.some(item=>item.installRequested&&item.status==='pending'&&
     (item.scanStatus==='queued'||item.scanStatus==='running'))
-  usePolling(async () => {
+  usePolling(async signal => {
     // 静默刷新：显式 refresh 才向用户展示请求失败，避免打断审核表单。
     const [next, repository] = await Promise.all([
       api<Review[]>(base + '/reviews'), api<Repository>(base + '/repository'),
     ])
+    if (signal.aborted) return
     setReviews(next); setRepository(repository)
-  }, { interval: 2000, enabled: writable && (tab === 'reviews' || installationInProgress), backoff: 2, immediate: false })
+  }, { interval: 2000, enabled: writable && (tab === 'reviews' || installationInProgress), backoff: 2, immediate: false, pauseWhenHidden: true })
 
   useEffect(() => {
     if (tab !== 'market' || source === 'internal') return

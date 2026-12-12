@@ -2,6 +2,8 @@ import type { WorkbenchTransport } from './transport'
 
 // Match the Android workbench's background session timeout.
 export const mobileBackgroundGraceMs = 10 * 60_000
+export const maxStreamRetries = 3
+export const offlineAttempt = -1
 
 type WatchOptions = {
   backgroundGraceMs?: number
@@ -13,6 +15,7 @@ export function watch(transport: Pick<WorkbenchTransport, 'subscribe'>, path: st
   lost: (attempt: number) => void, { backgroundGraceMs = 0, requestPath, onForeground }: WatchOptions = {}) {
   let epoch = 0
   let failures = 0
+  let waitingForNetwork = false
   let close: (() => void) | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let networkTimer: ReturnType<typeof setTimeout> | undefined
@@ -22,29 +25,47 @@ export function watch(transport: Pick<WorkbenchTransport, 'subscribe'>, path: st
   function disconnect() {
     ++epoch
     clearTimeout(retryTimer)
+    clearTimeout(networkTimer)
     close?.()
     close = undefined
   }
 
-  function connect() {
+  function offline() {
+    if (failures > maxStreamRetries || waitingForNetwork) return
     disconnect()
-    if ((deadline !== undefined && Date.now() >= deadline) || navigator.onLine === false) return
+    waitingForNetwork = true
+    lost(offlineAttempt)
+  }
+
+  function connect() {
+    if (failures > maxStreamRetries) return
+    if (navigator.onLine === false) return offline()
+    disconnect()
+    if (deadline !== undefined && Date.now() >= deadline) return
+    if (waitingForNetwork) {
+      waitingForNetwork = false
+      lost(failures)
+    }
     const current = epoch
-    close = transport.subscribe(requestPath?.() ?? path, text => {
+    const stop = transport.subscribe(requestPath?.() ?? path, text => {
       if (current !== epoch) return
       failures = 0
       data(text)
     }, () => {
       if (current !== epoch) return
-      clearTimeout(retryTimer)
-      lost(++failures)
-      retryTimer = setTimeout(connect, Math.min(1000 * 2 ** (failures - 1), 30_000))
+      if (navigator.onLine === false) return offline()
+      // Retire this subscription immediately. Native clients may report a close twice.
+      disconnect()
+      if (++failures <= maxStreamRetries) retryTimer = setTimeout(connect, 1000 * 2 ** (failures - 1))
+      lost(failures)
     })
+    if (current === epoch) close = stop
+    else stop()
   }
 
   function resume() {
-    failures = 0
-    lost(0)
+    if (failures > maxStreamRetries || navigator.onLine === false) return
+    if (!waitingForNetwork && !failures) lost(0)
     connect()
   }
 
@@ -59,12 +80,13 @@ export function watch(transport: Pick<WorkbenchTransport, 'subscribe'>, path: st
       const expired = Date.now() >= deadline
       deadline = undefined
       clearTimeout(backgroundTimer)
-      if (expired || !close || failures) resume()
+      if (expired || !close) resume()
       else onForeground?.()
     }
   }
 
-  const restart = () => {
+  const restart = (event: Event) => {
+    if (failures > maxStreamRetries || (event.type === 'online' && close)) return
     clearTimeout(networkTimer)
     networkTimer = setTimeout(resume, 750)
   }
@@ -73,7 +95,7 @@ export function watch(transport: Pick<WorkbenchTransport, 'subscribe'>, path: st
   document.addEventListener('visibilitychange', visibilityChanged)
   window.addEventListener('vacp-reconnected', restart)
   window.addEventListener('online', restart)
-  window.addEventListener('offline', restart)
+  window.addEventListener('offline', offline)
   return () => {
     clearTimeout(backgroundTimer)
     clearTimeout(networkTimer)
@@ -81,6 +103,6 @@ export function watch(transport: Pick<WorkbenchTransport, 'subscribe'>, path: st
     document.removeEventListener('visibilitychange', visibilityChanged)
     window.removeEventListener('vacp-reconnected', restart)
     window.removeEventListener('online', restart)
-    window.removeEventListener('offline', restart)
+    window.removeEventListener('offline', offline)
   }
 }

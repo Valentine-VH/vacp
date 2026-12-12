@@ -1,16 +1,18 @@
 import { previewMaxBytes, previewAttachment, downloadAttachment } from './file-preview.js'
-import { Body, Controller, Delete, GoneException, ForbiddenException, Get, Header, NotFoundException, Query, Param, Patch, Post, Put, Req, Res, BadRequestException, ConflictException } from '@nestjs/common'
+import { Body, Controller, Delete, GoneException, ForbiddenException, Get, Header, HttpCode, NotFoundException, Query, Param, Patch, Post, Put, Req, Res, BadRequestException, ConflictException } from '@nestjs/common'
 import {agentOnline} from './agent-presence.js'
 import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import type { Pool, PoolClient } from 'pg'
 import { digest as digestBytes } from './crypto.js'
 import { pool, inTransaction } from './database.js'
+import { revokeRoomAccess, watchRoomAccess } from './team-stream-access.js'
 import { actor, field, uuid } from './identity.js'
 import type { WorkspaceRequest } from './workspace-access.js'
 import { promptFiles, readFileRelaySettings } from './file-relay-settings.js'
 import { cacheTeamFiles } from './team-file-cache.js'
-import { deleteChatRoom, teamChanged, watchTeam } from './team-updates.js'
+import { activityStatus, roomActivityFields, rootProblemCases, childProblemCases, type RoomActivity } from './team-room-activity.js'
+import { deleteChatRoom, teamChanged, watchTeam, watchTeamCompletions } from './team-updates.js'
 
 type Request = WorkspaceRequest
 type Room = { dshTeamwork:boolean; id:string; kind:'group'|'direct'; name:string|null; createdBy:string|null; replyMode:'mention'|'leader'; leaderId:string|null }
@@ -138,8 +140,8 @@ export class AgentTeamsController {
     if(archived!==undefined && archived!=='1') throw new BadRequestException('归档筛选无效')
     checkId(workspace)
     const user = await actor(req)
-    const {rows} = await pool.query<Room>(`
-      SELECT ${roomFields},r.updated_at AS "updatedAt",pref.label AS "personalLabel",
+    const {rows} = await pool.query<Room & RoomActivity>(`
+      SELECT ${roomFields},${roomActivityFields},r.updated_at AS "updatedAt",pref.label AS "personalLabel",
         (r.kind='direct' OR (m.role<>'viewer' AND
           (r.created_by=p.user_id OR m.role IN ('owner','admin','maintainer')))) AS "canRename",
         (m.role IN ('owner','admin') OR (m.role<>'viewer' AND COALESCE(r.created_by=p.user_id,false))) AS "canDissolve",
@@ -154,7 +156,8 @@ export class AgentTeamsController {
     const {rows:roster} = await pool.query<Participant & {room_id:string;account:string|null;instanceId:string|null}>(rosterSql,[rows.map(r=>r.id),user.id])
     const participants=roster.map(({account,...person})=>({...person,online:account
       ? person.online && agentOnline(workspace,account,person.instanceId??undefined) : person.online}))
-    return rows.map(r=>({...r,participants:participants.filter(row=>row.room_id===r.id)}))
+    return rows.map(({activeTask,latestProblems,...r})=>({...r,activityStatus:activityStatus({activeTask,latestProblems}),
+      messageSync:true,participants:participants.filter(row=>row.room_id===r.id)}))
   }
 
   @Put('rooms/:id/title')
@@ -206,6 +209,7 @@ export class AgentTeamsController {
       }
       await deleteChatRoom(db,id)
     })
+    revokeRoomAccess(id)
     teamChanged(id)
     return {id}
   }
@@ -262,6 +266,7 @@ export class AgentTeamsController {
         AND (team_context->>($3::text)=$2 OR ($3='targetAgentId' AND team_context->>'delegatedByAgentId'=$2))`,
         [id,target,kind==='human'?'requestedByUserId':'targetAgentId'])
     })
+    if (kind==='human') revokeRoomAccess(id,target)
     teamChanged(id)
     return {id}
   }
@@ -404,16 +409,70 @@ export class AgentTeamsController {
     checkId(workspace)
     const user = await actor(req)
     await room(pool,workspace,id,user.id)
+    return this.messageRows(workspace,id,user.id)
+  }
+
+  // Page by the database ordering, including pre-sequence rows. Only the
+  // anchor's ID travels over the wire, preserving sub-millisecond precision.
+  @Post('rooms/:id/sync')
+  @HttpCode(200)
+  @Header('Cache-Control','no-store')
+  async syncMessages(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('id') id:string,
+    @Body() input:{before?:unknown;after?:unknown;known?:unknown;watch?:unknown}) {
+    checkId(workspace)
+    const user=await actor(req)
+    checkId(id)
+    const {before,after,known=[],watch=[]}=input??{}
+    if ((before!==undefined && after!==undefined) ||
+        [before,after].some(value=>value!==undefined && (typeof value!=='string' || !uuid.test(value))) ||
+        !Array.isArray(known) || known.length>200 || !Array.isArray(watch) || watch.length>60 ||
+        watch.some(value=>typeof value!=='string' || !uuid.test(value))) {
+      throw new BadRequestException('无效的会话同步参数')
+    }
+    const tags=new Map<string,string>()
+    for (const item of known) {
+      if (typeof item?.id!=='string' || !uuid.test(item.id) || typeof item.tag!=='string' || !/^[0-9a-f]{24}$/.test(item.tag))
+        throw new BadRequestException('无效的消息版本')
+      tags.set(item.id,item.tag)
+    }
+    const cursor=before??after
+    const direction=after?'ASC':'DESC'
+    const {rows:[page]}=await pool.query<{ids:string[];anchor:string|null}>(`
+      SELECT anchor.id AS anchor,ARRAY(
+        SELECT m.id FROM vacp_chat_messages m WHERE m.room_id=r.id
+          ${cursor?`AND (COALESCE(m.sequence,-1),m.created_at,m.id) ${after?'>':'<'}
+                     (COALESCE(anchor.sequence,-1),anchor.created_at,anchor.id)`:''}
+        ORDER BY COALESCE(m.sequence,-1) ${direction},m.created_at ${direction},m.id ${direction} LIMIT 41
+      ) AS ids
+      FROM vacp_chat_rooms r
+      JOIN vacp_chat_people p ON p.room_id=r.id AND p.user_id=$3
+      JOIN vacp_effective_members a ON a.workspace_id=r.workspace_id AND a.user_id=p.user_id
+      LEFT JOIN vacp_chat_messages anchor ON anchor.room_id=r.id AND anchor.id=$4
+      WHERE r.id=$1 AND r.workspace_id=$2
+    `,[id,workspace,user.id,cursor??null])
+    if (!page) throw new NotFoundException()
+    if (cursor && !page.anchor) throw new ConflictException('消息游标已失效，请重新同步')
+    const ids=page.ids.slice(0,40)
+    if (!after) ids.reverse()
+    // The room and current membership are also checked in messageRows. A
+    // watch ID from a different room can never select its content.
+    const targets=[...new Set([...ids,...watch])]
+    const rows=targets.length ? await this.messageRows(workspace,id,user.id,targets) : []
+    const items=rows.flatMap(row=>{
+      const tag=digestBytes(JSON.stringify(row)).slice(0,24)
+      return tags.get(row.id)===tag?[]:[{...row,tag}]
+    })
+    return {ids,items,more:page.ids.length>40}
+  }
+
+  private async messageRows(workspace:string,id:string,userId:string,targets?:string[]) {
     const {rows} = await pool.query(`
       SELECT message.* FROM (
         SELECT m.id,COALESCE(u.nickname,u.email) AS sender,m.sender_id AS "senderId",m.body,
           m.created_at AS "createdAt",m.sequence::text AS sequence,m.reply_to_message_id AS "replyToMessageId",
           m.task_id AS "taskId",COALESCE(t.team_context->>'targetAgentId',m.target_node_id::text,n.id::text) AS "targetAgentId",
           COALESCE(t.team_context->>'memberName',n.name) AS "agentName",
-          CASE WHEN n.dsh_account_id IS NOT NULL AND t.status='running' AND t.lease_until<now() THEN 'unknown'
-            WHEN t.runtime_error IS NOT NULL THEN 'failed'
-            WHEN (t.status='queued' OR (t.status='running' AND t.lease_until<now()))
-              AND t.dispatch_until<=now() THEN 'expired'
+          CASE ${rootProblemCases}
             WHEN t.status='queued' AND pending.children THEN 'waiting'
             WHEN t.status='queued' AND n.last_seen IS NOT NULL AND n.last_seen>now()-interval '20 seconds' THEN 'queued'
             WHEN t.status='queued' AND t.dispatch_until IS NOT NULL THEN 'offline' ELSE t.status END AS "agentStatus",
@@ -428,10 +487,7 @@ export class AgentTeamsController {
           COALESCE((SELECT jsonb_agg(jsonb_build_object('id',child.id,'agentName',COALESCE(child.team_context->>'memberName',worker.name),
             'input',child.input,'requestedRoleName',child.team_context->>'requestedRoleName',
             'waitReason',${hostWaitReason('child','worker')},
-            'status',CASE WHEN child.runtime_error IS NOT NULL THEN 'failed'
-              WHEN worker.dsh_account_id IS NOT NULL AND child.status='running' AND child.lease_until<now() THEN 'unknown'
-              WHEN child.status<>'succeeded' AND child.dispatch_until<=now()
-              AND (child.lease_until IS NULL OR child.lease_until<now()) THEN 'expired'
+            'status',CASE ${childProblemCases}
               WHEN child.status='queued' AND (worker.last_seen IS NULL OR worker.last_seen<=now()-interval '20 seconds') THEN 'offline'
               ELSE child.status END,
             'result',COALESCE(child.result,child.runtime_error),'process',child.team_process,
@@ -447,10 +503,54 @@ export class AgentTeamsController {
           SELECT 1 FROM vacp_mock_tasks child WHERE child.parent_task_id=t.id
             AND ((child.status='queued' AND child.dispatch_until>now()) OR (child.status='running' AND child.lease_until>=now()))
         ) AS children) pending
-        WHERE r.id=$1 AND r.workspace_id=$2 ORDER BY m.sequence DESC NULLS LAST,m.created_at DESC,m.id DESC LIMIT 100
+        WHERE r.id=$1 AND r.workspace_id=$2 ${targets?'AND m.id=ANY($4::uuid[])':''}
+        ORDER BY COALESCE(m.sequence,-1) DESC,m.created_at DESC,m.id DESC LIMIT 100
       ) message ORDER BY sequence::bigint NULLS FIRST,"createdAt",id
-    `,[id,workspace,user.id])
+    `,targets?[id,workspace,userId,targets]:[id,workspace,userId])
     return rows
+  }
+
+  @Get('notifications/updates')
+  async completions(@Req() req:Request,@Param('workspaceId') workspace:string,
+    @Res() reply:{hijack():void;raw:ServerResponse}) {
+    checkId(workspace)
+    const user=await actor(req)
+    await member(pool,workspace,user.id)
+    const response=reply.raw
+    if (response.destroyed) return
+    reply.hijack()
+    response.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8',
+      'Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no'})
+    let reading=false, dirty=false, closed=false
+    let last=''
+    async function refresh() {
+      if (closed || response.writableEnded) return
+      if (reading) { dirty=true;return }
+      reading=true
+      try {
+        if (last && (await actor(req)).id!==user.id) return response.end()
+        const {rows:[counts]}=await pool.query(`
+          SELECT COALESCE(c.member_count,0)::text AS member,COALESCE(c.leader_count,0)::text AS leader
+          FROM vacp_effective_members m LEFT JOIN vacp_team_completion_counts c
+            ON c.workspace_id=m.workspace_id AND c.user_id=m.user_id
+          WHERE m.workspace_id=$1 AND m.user_id=$2
+        `,[workspace,user.id])
+        if (closed || response.writableEnded) return
+        if (!counts) return response.end()
+        const next=JSON.stringify({member:Number(counts.member),leader:Number(counts.leader)})
+        if (!response.write(last===next ? ': heartbeat\n\n' : 'data: '+next+'\n\n')) response.end()
+        last=next
+      } catch { response.end() }
+      finally {
+        reading=false
+        if (dirty) {dirty=false;void refresh()}
+      }
+    }
+    const unsubscribe=watchTeamCompletions(workspace,user.id,refresh)
+    // Also reconcile cross-process updates below the Android 20 s read timeout.
+    const heartbeat=setInterval(refresh,10_000)
+    response.once('close',()=>{closed=true;clearInterval(heartbeat);unsubscribe()})
+    void refresh()
   }
 
   @Get('rooms/:id/updates')
@@ -459,18 +559,15 @@ export class AgentTeamsController {
     checkId(workspace)
     const user = await actor(req)
     await room(pool,workspace,id,user.id)
-    reply.hijack()
     const response = reply.raw
+    if (response.destroyed) return
+    reply.hijack()
     response.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8',
       'Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no'})
     const notify = () => { if (!response.writableEnded && !response.write('data: changed\n\n')) response.end() }
     const unsubscribe = watchTeam(id,notify)
-    const heartbeat = setInterval(() => {
-      void actor(req,true).then(actor=>room(pool,workspace,id,actor.id)).then(()=>{
-        if (!response.writableEnded && !response.write(': heartbeat\n\n')) response.end()
-      }).catch(()=>response.end())
-    },5000)
-    response.on('close',()=>{clearInterval(heartbeat);unsubscribe()})
+    watchRoomAccess(req,workspace,id,user.id,response)
+    response.once('close',unsubscribe)
     notify()
   }
 

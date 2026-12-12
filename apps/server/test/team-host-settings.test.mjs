@@ -133,7 +133,12 @@ test('DSH owns per-workspace Team settings and confirms changes over its live co
     assert.equal((await local(space,'&webConfigAllowed=1')).status,200)
     await until(async()=>(await read())?.webAllowed)
     await assert.rejects(toggle(false,other.req),{status:404})
-    await assert.rejects(toggle(false,owner.req,second),{status:404})
+    // The global Web setting exposes every joined workspace. Enabling or
+    // disabling Team in one workspace must not change the other's switch.
+    await until(async()=>(await api.teamHosts(owner.req,second))[0]?.webAllowed)
+    assert.deepEqual(await toggle(false,owner.req,second),{enabled:false,webAllowed:true})
+    assert.equal((await read()).enabled,true)
+    await assert.rejects(toggle(false,other.req,second),{status:404})
     assert.deepEqual(await toggle(false),{enabled:false,webAllowed:true})
     await until(async()=>(await node())?.last_seen===null)
     assert.equal((await local(space)).data.teamSettings.enabled,false)
@@ -176,7 +181,7 @@ test('DSH owns per-workspace Team settings and confirms changes over its live co
     assert.deepEqual(sessions.map(s=>teamModes.get(s.sessionId)),[true,true])
     assert.equal((await team.messages(owner.req,space,room))[0].childTasks[0].result,marker)
     assert.equal((await local(space)).data.sessions.length,0)
-    assert.deepEqual((await local(second)).data.teamSettings,{enabled:false,webAllowed:true})
+    assert.deepEqual((await local(second)).data.teamSettings,{enabled:false,webAllowed:true,preset:'workspace-write'})
     assert.equal((await local(space,'&webConfigAllowed=0')).status,200)
     await until(async()=>(await read())?.webAllowed===false)
     await assert.rejects(toggle(false),{status:403})

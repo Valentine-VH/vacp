@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Card, Drawer, Dropdown, Form, Input, List, Modal, Popconfirm, Select, Space, Switch, Tag, Typography } from 'antd'
-import { DownOutlined, PlusOutlined, TeamOutlined, UserOutlined } from '@ant-design/icons'
+import { DownOutlined, EllipsisOutlined, PlusOutlined, TeamOutlined, UserOutlined } from '@ant-design/icons'
 import { agentOption, IdentityOptionRow, IdentitySelect, type IdentityOption } from './components/IdentitySelect'
 import { ServerLinkContext, chatRequestId, useWorkbench, useWorkbenchSelection, saveDraft, useThreadBack, type Api } from './mobile/transport'
 import { settleTeamDraft } from './mobile/chat-drafts'
@@ -8,7 +8,7 @@ import { refreshWhenVisible, teamFeed } from './mobile/team-refresh'
 import type { TeamRoomFeed, TeamMessage as Message, TeamProcess } from './mobile/team-room-feed'
 import { MessageMarkdown } from './components/chat/MessageMarkdown'
 import { playPetCompletion, useNativeBack, useServiceRecovering, type PetState } from '@vacp/mobile-ui'
-import { ChatHeading, ChatPanel, RecentConversations, useConversationList, useChatAttachments, type ChatFileLimits, type ChatMessage, type ChatSenderRef } from './components/chat'
+import { ChatHeading, ChatPanel, ConversationListButton, type ConversationActivity, RecentConversations, useConversationList, useChatAttachments, type ChatFileLimits, type ChatMessage, type ChatSenderRef } from './components/chat'
 import { ConversationActionDialog,type ConversationAction } from './components/chat/ConversationList'
 import { AgentDeviceViewSwitch,type AgentDeviceView } from './AgentPluginLogins'
 import { ChatReconnect, DesktopChatWorkbench } from './components/chat/ChatPanel'
@@ -16,6 +16,7 @@ import { ThoughtChain } from '@ant-design/x'
 import { deviceLabel } from './components/device-label'
 import { useConversationSearch } from './components/chat/ConversationSearch'
 import { ChatStarters } from './components/chat/ChatStarters'
+import { teamActivityRevision } from './components/chat/team-task-state'
 import { TeamTaskCard } from './components/chat/TeamTaskCard'
 import {deletionPrefix,visibleMessages} from './components/chat/local-message-deletion'
 import './agent-teams.css'
@@ -26,7 +27,7 @@ type Participant = { id:string; name:string; kind:'human'|'agent'; online:boolea
   sessionMembers?:boolean; nodeId?:string; hostName?:string; serviceAlias?:string; duty?:'worker'|'reviewer'; binding?:'fixed'|'task'; instructions?:string; version?:number; configVersion?:number }
 type MemberFields = {displayName:string;nodeId:string;duty:'worker'|'reviewer';binding:'fixed'|'task';instructions?:string;roles?:string[]}
 type RoomSettings = { dshTeamwork:boolean; name:string|null; createdBy:string|null; replyMode:'mention'|'leader'; leaderId:string|null }
-type Room = RoomSettings & { memberChat:boolean; canDissolve?:boolean; canRename?:boolean; personalLabel?:string|null; id:string; kind:'group'|'direct'; updatedAt?:string; participants:Participant[];roles?:TeamRole[] }
+type Room = RoomSettings & { activityStatus?:ConversationActivity|null; messageSync?:boolean; memberChat:boolean; canDissolve?:boolean; canRename?:boolean; personalLabel?:string|null; id:string; kind:'group'|'direct'; updatedAt?:string; participants:Participant[];roles?:TeamRole[] }
 type Group = { name:string; userIds?:string[]; agentIds?:string[] }
 type Enrollment = { id:string; name:string; token:string }
 
@@ -128,8 +129,9 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
   const [messageError,setMessageError] = useState('')
   const [fileLimits,setFileLimits] = useState<ChatFileLimits>()
   const {transport,compact,drafts}=useWorkbench()
-  // teamFeed 只依赖 transport/api；多余的 workspaceId/userId 依赖会导致无谓的 feed 重建与 SSE 重连。
-  const roomFeed=useMemo(()=>feed ?? teamFeed(transport,api,false),[feed,transport,api])
+  const origin=useContext(ServerLinkContext)?.origin??window.location.origin
+  const roomFeed=useMemo(()=>feed ?? teamFeed(transport,api,origin,userId),[feed,transport,api,origin,userId])
+  const [history,setHistory]=useState({available:false,loading:false})
   const limitsCache=useMemo(()=>({expires:0}),[base,userId,api])
   const {visible,footer:conversationFooter,rememberPosition}=useConversationList(roomList,visibleRooms.length,!mobileThreadOpen)
   useNativeBack('popup',Boolean(dissolvingRoom),()=>{if(!busy)setDissolvingRoom(undefined)})
@@ -152,10 +154,12 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
   const activeRoom = useRef(selected)
   activeRoom.current = selected
   const current = rooms.find(room=>room.id===selected)
+  const sync=current?.messageSync===true
   const canEditRoom=current?.kind==='group' && writable && (canManage || canMaintain || current.createdBy===userId)
 
   function removeRoom(id:string,dissolved=false) {
     if (dissolved) removedRooms.current.add(id)
+    roomFeed.forget(base+'/rooms/'+id)
     if (selectionCache.get(selectionSlot)===id) selectionCache.remove(selectionSlot)
     setRooms(previous=>previous.filter(room=>room.id!==id))
     drafts?.delete(base+'/rooms/'+id)
@@ -263,6 +267,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
   const [loadedRoom,setLoadedRoom]=useState('')
   useEffect(()=>{
     setStreamAttempt(0)
+    setHistory({available:false,loading:false})
     if(messagesRoom.current!==draftKey){setMessages([]);setLoadedRoom('');messagesRoom.current=draftKey}
     setMessageError('')
     setTarget(drafts?.get(draftKey)?.target)
@@ -271,11 +276,18 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
     setText(drafts?.get(draftKey)?.text??'')
     if (!selected) return
     let pendingTasks = new Set<string>()
+    let lastActivity: string | undefined
     return roomFeed.listen(draftKey,{
       connection:setStreamAttempt,
+      history(available,loading) {
+        setHistory(prev=>prev.available===available && prev.loading===loading ? prev : {available,loading})
+      },
       messages(next) {
         if (next.some(item=>item.agentStatus==='succeeded' && pendingTasks.has(item.id))) playPetCompletion()
         pendingTasks = new Set(next.filter(item=>['queued','running','waiting','offline'].includes(item.agentStatus ?? '')).map(item=>item.id))
+        const activity = teamActivityRevision(next)
+        if (lastActivity !== undefined && activity !== lastActivity) refreshList(n=>n+1)
+        lastActivity = activity
         setMessages(next)
         setLoadedRoom(draftKey)
         setMessageError('')
@@ -288,8 +300,8 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
         if (cause instanceof Error && 'status' in cause && [401,403,404].includes(Number(cause.status))) setMessages([])
         setMessageError(cause instanceof Error ? cause.message : '无法读取消息，正在重试')
       },
-    })
-  },[selected,roomFeed,draftKey,drafts])
+    },sync)
+  },[selected,roomFeed,draftKey,drafts,sync])
 
   async function run(action:()=>Promise<void>) {
     setBusy(true)
@@ -481,8 +493,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
   const leader=agents.find(agent=>agent.id===current?.leaderId)
   const targetAgent=agents.find(agent=>agent.id===target && agent.canInvoke!==false)
   const mentionAll={key:'all',label:'@ 全体',disabled:busy}
-  const modeLabel=current?.replyMode==='leader' ? 'Leader 回复每条人类消息' : '点名回复'
-  const origin=useContext(ServerLinkContext)?.origin??window.location.origin
+  const modeLabel=current?.replyMode==='leader' ? (compact?'逐条回复':'Leader 回复每条人类消息') : '点名回复'
   const prefix=deletionPrefix(origin,userId,workspaceId,selected)
   const [deletions,refreshDeletions]=useState(0)
   const [pendingDelete,setPendingDelete]=useState<{prefix:string;id:string}>()
@@ -616,6 +627,11 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
   </div>
   const offlineAgents=agents.filter(agent=>!agent.online)
   const offlineSummary=offlineAgents.length ? offlineAgents.map(agent=>agent.name).join('、')+' 离线' : ''
+  function openRoomSettings() {
+    if (!current || !canEditRoom || busy) return
+    setError('')
+    setSettings(current)
+  }
   const header=current && <ChatHeading title={title(current)} subtitle={current.kind==='group'
     ? <span>{modeLabel}{leader && ' · Leader '+leader.name+(leader.online?'':'（离线）')+(leader.canInvoke===false?'（未授权）':'')}
         {offlineAgents.length>0 && <Tag title={offlineSummary}>{offlineAgents.length} 位 Agent 离线</Tag>}</span>
@@ -624,24 +640,28 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
       {current.kind==='group' && <>
       <Button size="small" type="text" icon={<TeamOutlined/>} className="agent-teams-members-toggle"
         aria-label={'群成员 · '+current.participants.length} onClick={()=>setMobileMembersOpen(true)}>{current.participants.length}</Button>
-      {canEditRoom && <Button size="small" disabled={busy} onClick={()=>{setError('');setSettings(current)}}>房间设置</Button>}
+      {canEditRoom && !compact && <Button size="small" disabled={busy} onClick={openRoomSettings}>房间设置</Button>}
     </>}
       <Dropdown trigger={['click']} menu={{items:[
+        ...(compact && canEditRoom ? [{key:'settings',label:'房间设置',onClick:openRoomSettings}] : []),
         ...actionsFor(current).map(action=>({key:action.kind,label:action.kind==='rename'?'重命名会话':action.kind==='archive'?'归档会话':'恢复会话',
           onClick:()=>setRoomAction({room:current,action})})),
         ...(current.canDissolve ? [{key:'dissolve',label:'解散'+roomKind(current),danger:true,onClick:()=>{setDissolveError('');setDissolvingRoom(current)}}] : []),
-      ]}}><Button type="text" size="small" aria-label="会话操作" aria-haspopup="menu" disabled={busy}>⋯</Button></Dropdown>
+      ]}}><Button type="text" size="small" icon={<EllipsisOutlined/>} aria-label="会话操作" aria-haspopup="menu" disabled={busy}/></Dropdown>
     </>}/>
   const threadOpen=Boolean(current && mobileThreadOpen)
-  const filters=<Space wrap>
+  const filters=<Space wrap className="team-room-filters">
     {!memberChatsOnly && <AgentDeviceViewSwitch value={view} onChange={setRoomView} mineLabel="我的" size="small" ariaLabel="Team 会话范围"/>}
-    <Button size="small" aria-pressed={archived} onClick={()=>{
+    <Button size={compact?'middle':'small'} aria-pressed={archived} onClick={()=>{
       setArchived(!archived);setSelected('');setMobileThreadOpen(false);setRooms([])
     }}>{archived?'返回会话':'已归档'}</Button>
   </Space>
-  const panel=<ChatPanel messages={messagesRoom.current===draftKey?transcript:[]} conversations={{
+  const panel=<ChatPanel messages={messagesRoom.current===draftKey?transcript:[]}
+    loadEarlier={sync && loadedRoom===draftKey && history.available
+      ? {...history,onLoad:()=>roomFeed.loadEarlier(draftKey)} : undefined} conversations={{
       groupable:true,
-      items:search.matches.map(room=>({key:room.id,label:title(room),group:roomKind(room),disabled:busy,
+      items:search.matches.map(room=>({key:room.id,group:roomKind(room),disabled:busy,
+        label:<ConversationListButton title={title(room)} status={room.activityStatus} active={room.id===selected} disabled={busy}/>,
         icon:room.kind==='group'?<TeamOutlined title="群聊"/>:<UserOutlined title="私聊"/>})),
       activeKey:selected||undefined,onActiveChange:id=>{if(!busy)openRoom(id)},
     }} conversationActions={!archived && actions} conversationFilter={!compact && <>{listNotice}{search.filter}</>} conversationFooter={!search.searching && conversationFooter}
@@ -687,7 +707,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
       }}>对方和你在其他设备上的聊天记录会保留。</Modal>
     {compact ? <Card title={<h1>{memberChatsOnly?'成员私聊':'团队会话'}</h1>} className="chat-workbench agent-teams">
       {!threadOpen && <div style={{marginBottom:12}}>{filters}</div>}
-      {!threadOpen ? <RecentConversations key={roomList} title={archived?'已归档会话':memberChatsOnly?'成员私聊':'群聊与私聊'} listKey={roomList} visible={visible} items={visibleRooms.map(room=>({id:room.id,title:title(room),
+      {!threadOpen ? <RecentConversations key={roomList} title={archived?'已归档会话':memberChatsOnly?'成员私聊':'群聊与私聊'} listKey={roomList} visible={visible} items={visibleRooms.map(room=>({id:room.id,title:title(room),status:room.activityStatus,
             updatedAt:room.updatedAt,detail:[roomKind(room),room.participants.length+' 位成员',
               room.participants.some(p=>p.kind==='agent' && !p.online)?'有 Agent 离线':null].filter(Boolean).join(' · '),
             icon:room.kind==='group'?<TeamOutlined/>:<UserOutlined/>}))}

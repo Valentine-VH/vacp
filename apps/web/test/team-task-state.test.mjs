@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {teamTaskProgress,teamTaskState} from '../src/components/chat/team-task-state.ts'
+import {teamActivityRevision,teamTaskProgress,teamTaskState} from '../src/components/chat/team-task-state.ts'
 
 test('the card distinguishes an occupied host from ordinary dispatch and from an offline device',()=>{
   assert.notEqual(teamTaskState('queued','host_busy'),teamTaskState('queued'))
@@ -17,4 +17,18 @@ test('a child requiring reconciliation remains visible even when a sibling is of
     {agentName:'开发',status:'unknown'},
     {agentName:'设计',status:'succeeded'},
   ]),{count:'分工完成 1/3',blocker:'开发 · 执行结果待核对'})
+})
+
+test('only changes relevant to room activity refresh the shared list, including running children', () => {
+  const task = { id:'a', agentStatus:'queued', childTasks:[] }
+  const before = teamActivityRevision([task])
+  const running = { ...task, agentStatus:'running' }
+  assert.notEqual(teamActivityRevision([running]), before)
+  const waiting = { ...task, agentStatus:'waiting', childTasks:[{ status:'running' }] }
+  const live = teamActivityRevision([waiting])
+  assert.notEqual(teamActivityRevision([{ ...waiting, childTasks:[{ status:'failed' }] }]), live)
+  assert.equal(teamActivityRevision([{ ...waiting, agentDraft:'streaming' }, { id:'chat', agentStatus:null, childTasks:[] }]), live)
+  const newer = { ...task, id:'b', agentStatus:'succeeded' }
+  assert.notEqual(teamActivityRevision([waiting, newer]), teamActivityRevision([newer]))
+  assert.equal(teamActivityRevision([{ ...task, agentStatus:'failed' }, newer]), teamActivityRevision([newer]))
 })

@@ -259,20 +259,6 @@
 .dsh-progress-agents[data-running="true"] summary {color:var(--ant-color-primary-text,#1c4fd8);}
 .dsh-progress-agents[data-running="true"] summary .anticon-loading {color:var(--ant-color-primary,#1677ff);}
 
-/* 会话列表状态点：蓝=执行中、黄=待回答、绿=执行完未读。 */
-.vacp-session-dot {display:inline-block;flex:none;width:8px;height:8px;border-radius:50%;box-shadow:0 0 0 2px var(--ant-color-bg-container,transparent);}
-.vacp-session-dot[data-status="unknown"] {border:1px solid var(--ant-color-text-tertiary,#888);}
-.vacp-session-dot[data-status="running"] {background:var(--ant-color-primary,#1677ff);}
-.vacp-session-dot[data-status="question"] {background:var(--ant-color-warning,#faad14);}
-.vacp-session-dot[data-status="error"] {background:#e5484d;}
-.vacp-session-dot[data-status="completed"] {background:var(--ant-color-success,#52c41a);}
-.vacp-session-label {display:inline-flex;align-items:center;gap:6px;min-width:0;}
-
-/* 电灯泡菜单里的命令项：命令名 + 灰色描述小字。 */
-.dsh-bulb-command {display:inline-flex;align-items:baseline;gap:8px;min-width:0;}
-.dsh-bulb-command small {color:var(--muted,var(--ant-color-text-secondary,#53617a));font-size:12px;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px;}
-
 /* 生成中的排队条：输入即排队，行右侧提供引导按钮（参考 DSH QueueDock）。 */
 .dsh-queue-dock {display:grid;gap:4px;padding:6px 10px;border:1px dashed var(--ant-color-border-secondary,#e0e5ee);
   border-radius:10px;background:var(--ant-color-fill-quaternary,transparent);}
@@ -306,13 +292,26 @@
   max-height:min(280px,42dvh);overflow-y:auto;padding:4px;
   background:var(--ant-color-bg-elevated,#fff);border:1px solid var(--ant-color-border-secondary,#e0e5ee);
   border-radius:10px;box-shadow:0 6px 24px rgba(15,23,42,.14);}
-.dsh-slash-item {display:flex;align-items:baseline;gap:8px;width:100%;padding:6px 8px;border:0;border-radius:7px;
+.dsh-slash-menu {overscroll-behavior:contain;grid-template-columns:minmax(0,1fr);}
+.dsh-slash-heading {display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px 3px;
+  color:var(--ant-color-text-secondary,#53617a);font-size:12px;font-weight:600;}
+.dsh-slash-heading small {font:inherit;font-weight:400;}
+.dsh-slash-menu [role='group'] + [role='group'] {border-top:1px solid var(--ant-color-border-secondary,#e0e5ee);}
+.dsh-slash-item {display:flex;align-items:baseline;gap:8px;width:100%;padding:7px 10px;border:0;border-radius:7px;
   background:transparent;color:inherit;font:inherit;text-align:start;cursor:pointer;}
-.dsh-slash-item[aria-selected='true'],.dsh-slash-item:hover {background:var(--ant-color-fill-tertiary,#f0f3f8);}
-.dsh-slash-name {flex-shrink:0;color:var(--ant-color-primary,#1677ff);font-size:13px;font-weight:600;}
-.dsh-slash-desc {flex:1 1 auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+.dsh-slash-item:disabled {opacity:.55;cursor:not-allowed;}
+.dsh-slash-item[aria-selected='true'],.dsh-slash-item:enabled:hover {background:var(--ant-color-fill-tertiary,#f0f3f8);}
+.dsh-slash-name {color:var(--ant-color-primary,#1677ff);font-size:13px;font-weight:600;overflow-wrap:anywhere;}
+.dsh-slash-desc,.dsh-slash-hint {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
   color:var(--muted,var(--ant-color-text-secondary,#53617a));font-size:12.5px;}
-.dsh-slash-hint {flex-shrink:0;color:var(--muted,var(--ant-color-text-secondary,#53617a));font-size:12px;}
+.dsh-slash-desc {flex:1 1 auto;text-align:end;}
+.dsh-slash-hint {max-width:40%;}
+@media (max-width: 720px) {
+  .dsh-slash-menu {max-height:min(300px,40dvh);}
+  .dsh-slash-item {min-height:44px;display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 8px;}
+  .dsh-slash-hint {max-width:100%;white-space:normal;overflow-wrap:anywhere;}
+  .dsh-slash-desc {grid-column:1/-1;text-align:start;}
+}
 
 /* 执行轨迹行内的工具/命令参数摘要 */
 .dsh-trajectory-detail {flex:0 1 220px;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
@@ -326,8 +325,11 @@
 .dsh-group-toggle > span:not(.anticon) { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .dsh-group-toggle > small { font-weight:normal; }
 .dsh-group-toggle:disabled { cursor:default; }
-.dsh-desktop-filters { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px; }
-.dsh-desktop-filters .ant-select { grid-column:1/-1; }
+.dsh-session-filters { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; min-width:0; }
+.dsh-session-filters:has(.ant-select) .mw-conversation-search { grid-column:1/-1; }
+.dsh-session-filters :is(.ant-select,.ant-input-affix-wrapper) { min-width:0; }
+.dsh-session-empty { display:grid; justify-items:start; gap:4px; color:var(--muted,var(--console-muted)); }
+.dsh-session-empty .ant-btn { padding-inline:0; }
+.desktop-chat-workbench .dsh-session-filters .ant-btn { padding-inline:8px; }
 .dsh-desktop-list-actions { display:flex; align-items:center; justify-content:space-between; }
-.desktop-chat-workbench .dsh-session-group .vacp-chat-conversation-button { display:flex; align-items:center; gap:6px; }
 .dsh-mobile-session-list .dsh-group-toggle { min-height:44px; }

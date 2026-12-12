@@ -44,8 +44,13 @@ test('service aliases refresh the DSH model picker without changing model routes
   registry.sync({...account,name:'正式环境'},spacesWithVision)
   assert.deepEqual((await adapter.listModels('vacp-a'))[0].inputModalities,['text','image'])
   const imageTarget=(width,height)=>adapter.imageRequestTarget('vacp-a','chat',{width,height})
-  assert.deepEqual(imageTarget(300,200),{width:300,height:200,maxBytes:1024*1024})
-  assert.deepEqual(imageTarget(4096,4096),{width:2048,height:2048,maxBytes:1024*1024})
+  // DSH split maxBytes into a hard cap and an encoding target. Both forms
+  // must supply finite limits, even for profiles created outside its parser.
+  const mib=1024*1024
+  const small=imageTarget(300,200)
+  const limits='maxBytes' in small ? {maxBytes:mib} : {maxImageBytes:mib,imageTargetBytes:mib}
+  assert.deepEqual(small,{width:300,height:200,...limits})
+  assert.deepEqual(imageTarget(4096,4096),{width:2048,height:2048,...limits})
   assert.deepEqual((await adapter.listModels('vacp-b'))[0].inputModalities,['text'])
   registry.sync({...account,name:'正式环境'},spaces)
   assert.deepEqual(await adapter.listModels('vacp-a'),before)

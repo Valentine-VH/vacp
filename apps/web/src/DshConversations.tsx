@@ -5,20 +5,22 @@ import { DshQuestionCard, type DshQuestion } from './DshQuestionCard'
 import {usePageVisible} from './usePageVisible'
 import {usePolling} from './usePolling'
 import { playPetCompletion, useNativeBack, useServiceRecovering } from '@vacp/mobile-ui'
-import { forwardRef, memo, useContext, useDeferredValue, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { forwardRef, memo, useContext, useDeferredValue, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ComponentProps, ReactNode } from 'react'
 import { Alert, Button, Card, Drawer, Dropdown, Flex, Input, Menu, Modal, Select, Tag, Tooltip, Typography, type MenuProps } from 'antd'
-import { ArrowLeftOutlined, CheckOutlined, CodeOutlined, DeleteOutlined, DownOutlined, EditOutlined, InboxOutlined, MessageOutlined, NodeIndexOutlined, PaperClipOutlined, PlusOutlined, ReloadOutlined, RightOutlined, SafetyOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, BulbOutlined, CheckOutlined, DeleteOutlined, DownOutlined, EditOutlined, InboxOutlined, MessageOutlined, NodeIndexOutlined, PaperClipOutlined, PlusOutlined, ReloadOutlined, RightOutlined, SafetyOutlined, SearchOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import type { ConversationsProps } from '@ant-design/x'
-import { ChatComposer, ChatHeading, ChatPanel, RecentConversations, useConversationList, useChatAttachments, defaultPromptItems, type ChatMessage, type ChatFileLimits, type ChatSenderRef, type ChatComposerProps } from './components/chat'
+import { ChatComposer, ChatHeading, ChatPanel, ConversationListButton, RecentConversations, useConversationList, useChatAttachments, defaultPromptItems, type ChatMessage, type ChatFileLimits, type ChatSenderRef, type ChatComposerProps } from './components/chat'
 import { agentOption, IdentityOptionRow, IdentitySelect } from './components/IdentitySelect'
 import { DshSessionTelemetry, type SessionStats } from './DshSessionTelemetry'
 import { DshTrajectory, toTraceRows, type TraceEntry } from './DshTrajectory'
 import { DshTurnProgress } from './DshTurnProgress'
-import { dshProgress, formatUsage, groupDshRounds, slashCommandTarget, slashMenuMatches, sumUsage, type DshCommand, type RoundMessage } from './dsh-chat-rounds'
+import { commandMenuItems, insertDshCommand, menuKeyAction, type DshMenuItem } from './dsh-command-menu'
+import { dshProgress, formatUsage, groupDshRounds, slashCommandTarget, sumUsage, type DshCommand, type RoundMessage } from './dsh-chat-rounds'
 import { ConversationActionDialog, conversationDateGroup } from './components/chat/ConversationList'
 import { deviceLabel as formatDeviceLabel } from './components/device-label'
 import { orderedDshGroups } from './dsh-group-order'
+import { createCatalogueCache, loadCatalogues, mergeCatalogueSessions } from './dsh-catalogue'
 import { Conversations } from '@ant-design/x'
 import { ChatReconnect } from './components/chat/ChatPanel'
 import {AgentDeviceViewSwitch,loginDevices,type AgentDeviceView,type PluginLogin} from './AgentPluginLogins'
@@ -26,14 +28,14 @@ import {ChatStarters} from './components/chat/ChatStarters'
 import { ServerLinkContext, useWorkbench, useWorkbenchSelection, saveDraft, chatRequestId, useThreadBack, type Api, type Drafts } from './mobile/transport'
 import { mobileBackgroundGraceMs, watch } from './mobile/watch'
 import { dropHistoryCache, historyPageSize, readHistoryCache, readHistoryPage, writeHistoryCache } from './components/chat/history-cache'
-import { DshSessionDot, dshSessionStatus, type DshSessionStatus } from './dsh-session-status'
+import { dshSessionStatus } from './dsh-session-status'
 import {AgentTagLabel,type AgentTag} from './AgentTags'
 import './dsh-conversations.css'
 
 type Session = { id: string; title: string; updatedAt?:number; lastSentAt?:number; scope:string; files:boolean; modelPicker:boolean; canChangePermissions?:boolean
   steer?:boolean; chatImages?:boolean; canRename?:boolean; canArchive?:boolean; writable?:boolean; queueDock?:boolean; group?:string
   slashCommands?:boolean; queueEdit?:boolean; forkChat?:boolean; stop?:boolean; outcome?:'completed'|'error'; running?:boolean; question?:boolean }
-type Device = {online?:boolean; id: string; name: string; hostName?: string; serviceAlias?:string; instanceId?: string }
+type Device = {online?:boolean; own?:boolean; catalogueBatch?:boolean; id: string; name: string; hostName?: string; serviceAlias?:string; instanceId?: string }
 type Catalogue = { available:boolean; syncedAt?:number; unavailableReason?:'unauthorized'|'offline'; createScope?:string; sessions:Session[]; availableGroups?:string[] }
 const archiveDetail='将从 DSH 和 VACP 的会话列表移除。聊天记录保留，可在原 DSH 客户端恢复。'
 type DshGroup = {id:string;name:string}
@@ -85,6 +87,7 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
   const [loading,setLoading]=useState(true)
   const [editingSource,setEditingSource]=useState(false)
   const [error,setError] = useState('')
+  const [refreshId,refreshAgents]=useState(0)
   const [tagId,setTagId]=useState<string>()
   const [mobileDevice,setMobileDevice]=useState(initialDevice)
   const mobileAgentDirectory=useRef<HTMLUListElement>(null)
@@ -104,12 +107,13 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
   const selectionKey=(mode:AgentDeviceView)=>'chat-agent/'+mode
   const [selectedDevice,setSelectedDevice]=useState(()=>initialDevice??selectionCache.get(selectionKey(view)))
   const pageVisible=usePageVisible()
-  usePolling(async () => {
+  usePolling(async signal => {
     try {
       const [available,logins]=await Promise.all([
         api<DiscoveredDevice[]>(source+'/devices'),
         workspaceId ? api<PluginLogin[]>('workspaces/'+workspaceId+'/agent-plugin-sessions').catch(()=>[]) : [],
       ])
+      if (signal.aborted) return
       const ownDevices=available.filter(item=>item.own ?? item.email?.toLowerCase()===user.email.toLowerCase())
       const usable=space ? available.filter(item=>item.groups.length>0) : ownDevices
       const byId=new Map(usable.map(item=>[item.id,item]))
@@ -124,15 +128,19 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
       const discovered=[...byId.values()]
       setDiscovery(previous=>({source,devices:discovered.map(item=>{
         const cached=previous?.source===source && previous.devices.find(entry=>entry.id===item.id)
-        return !item.online && cached && item.groups.length===0 ? {...item,groups:cached.groups} : item
+        return item.online===false && cached && item.groups.length===0
+          ? {...item,groups:cached.groups,catalogueBatch:cached.catalogueBatch} : item
       })})); setError('')
       if (!compact && usable.length===1) setSelectedDevice(previous=>previous??usable[0].id)
     }
     catch (cause) {
-      setError(cause instanceof Error ? cause.message : '客户端列表加载失败')
+      if (!signal.aborted) setError(cause instanceof Error ? cause.message : '客户端列表加载失败')
     }
-    finally { setLoading(false) }
-  }, { interval: 10000, enabled: pageVisible })
+    finally { if (!signal.aborted) setLoading(false) }
+  }, { interval: 10000, enabled: pageVisible, restartKey:source+'/'+refreshId })
+  const loadError=!recovering && error && <Alert type="error" title={error} showIcon action={
+    <Button size="small" loading={loading} onClick={()=>{setLoading(true);refreshAgents(n=>n+1)}}>重试</Button>
+  }/>
 
   const tags=[...new Map(devices.flatMap(item=>item.tags??[]).map(tag=>[tag.id,tag])).values()]
     .sort((left,right)=>left.name.localeCompare(right.name,'zh-CN'))
@@ -147,6 +155,7 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
   },[selectedDevice,selectionCache,view,device])
   function changeView(next:AgentDeviceView) {
     if (next===view) return
+    selectionCache.set('agent-view',next)
     setSelectedDevice(selectionCache.get(selectionKey(next)))
     setView(next)
     setTagId(undefined)
@@ -169,9 +178,9 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
     : {title:'选择设备后即可查看会话'}
   const scopeControl=workspaceId && <Flex align="center" wrap="wrap" gap={8} className="dsh-scope-field dsh-agent-view">
         <AgentDeviceViewSwitch value={view} onChange={changeView} mineLabel="我的" size="small"/>
-        <Select<string> aria-label="按标签筛选 Agent" className="dsh-agent-tag" allowClear showSearch={false}
+        {tags.length>0 && <Select<string> aria-label="按标签筛选 Agent" className="dsh-agent-tag" allowClear showSearch={false}
           value={activeTag} onChange={setTagId} placeholder="所有标签"
-          options={tags.map(tag=>({value:tag.id,label:<AgentTagLabel tag={tag}/>}))}/>
+          options={tags.map(tag=>({value:tag.id,label:<AgentTagLabel tag={tag}/>}))}/>}
       </Flex>
   const mobileItem=devices.find(item=>item.id===mobileDevice)
   const mobileHeading=mobileDevice && <>
@@ -190,7 +199,7 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
       </> : <>
         <h1>Agent 列表</h1>
         {scopeControl}
-        {!recovering && error && <Alert type="error" title={error} showIcon/>}
+        {loadError}
         {deviceOptions.length ? <ul className="dsh-agent-directory" ref={mobileAgentDirectory}>{deviceOptions.map(option=><li key={option.value}>
           <button type="button" className="mw-row dsh-mobile-agent"
             data-agent-id={option.value} onClick={()=>setMobileDevice(option.value)}>
@@ -221,7 +230,7 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
             onChange={id=>setSelectedDevice(id)} />
         </div>
       </div>
-      {!recovering && error && <Alert type="error" title={error} showIcon />}
+      {loadError}
     </div>
       {device && (offline || device.chatAllowed!==false) && selectedDevice && device.groups.length>0 ? <ScopedChat
         key={source+'/'+selectedDevice} source={source} workspaceId={workspaceId} groups={device.groups}
@@ -285,11 +294,12 @@ function DshSessionGroup({title,items,listKey,onSelect,rowActions,api,deviceId,s
     {expanded && (compact ? <RecentConversations {...{title,listKey,onSelect,rowActions,visible,footer}} hideTitle
       items={items.map(item=>({...item,status:dshSessionStatus(item)}))} searchable={false} empty={{title:'暂无会话'}}/>
       : <><Conversations activeKey={activeId} groupable onActiveChange={onSelect} items={rows.map(item=>({key:item.id,
-          label:<button type="button" data-status-session={item.id} className="vacp-chat-conversation-button" title={item.title}
-            aria-current={item.id===activeId || undefined}><DshSessionDot status={dshSessionStatus(item)}/>{item.title}</button>,
+          label:<ConversationListButton sessionId={item.id} title={item.title} active={item.id===activeId} status={dshSessionStatus(item)}/>,
           group:conversationDateGroup(item.updatedAt)}))}/>{footer}</>)}
   </section>
 }
+
+const deviceCatalogues=createCatalogueCache<Session>()
 
 function ScopedChat({source,groups,workspaceId,deviceHeading,userId,device,deviceId,api}: {
   source:string;device:Device;groups:DshGroup[];workspaceId?:string;deviceHeading?:ReactNode;userId:string;deviceId:string;api:Api
@@ -298,7 +308,7 @@ function ScopedChat({source,groups,workspaceId,deviceHeading,userId,device,devic
   const selectionCache=useWorkbenchSelection(userId,workspaceId)
   const recovering=useServiceRecovering()
   const listKey='list/'+source+'/'+deviceId+'/'
-  const groupIds=JSON.stringify(groups.map(item=>item.id))
+  const groupIds=JSON.stringify([...new Set(groups.map(item=>item.id))])
   const [catalogue,setCatalogue] = useState<Catalogue>()
   const [createScopes,setCreateScopes]=useState<Record<string,string>>({})
   const [newGroup,setNewGroup]=useState<string>()
@@ -312,9 +322,10 @@ function ScopedChat({source,groups,workspaceId,deviceHeading,userId,device,devic
   const [threadGroup,setThreadGroup]=useState('')
   const [mobileThreadOpen,setMobileThreadOpen] = useState(false)
   const [onlyQuestions,setOnlyQuestions]=useState(()=>navigation?.get(listKey+'/questions')==='yes')
-  const filteredSessions=(catalogue?.sessions??[]).filter(item=>!onlyQuestions || item.question)
-  const questionFilter=<Button size="small" aria-pressed={onlyQuestions} type={onlyQuestions?'primary':'default'}
-    onClick={()=>{setOnlyQuestions(!onlyQuestions);navigation?.set(listKey+'/questions',onlyQuestions?'no':'yes')}}>需交互</Button>
+  function clearFilters() {
+    setQuery('');setOnlyQuestions(false);setGroupFilter('')
+    for (const field of ['search','questions','group']) navigation?.delete(listKey+'/'+field)
+  }
   const back=useThreadBack(mobileThreadOpen,selectedSession,()=>setMobileThreadOpen(false))
   const [creating,setCreating] = useState(false)
   const [creationError,setCreationError] = useState('')
@@ -337,46 +348,71 @@ function ScopedChat({source,groups,workspaceId,deviceHeading,userId,device,devic
     setSelectedSession(id)
     setMobileThreadOpen(true)
   }
+  const batch=device.catalogueBatch===true
+  const origin=useContext(ServerLinkContext)?.origin??window.location.origin
+  const retainOffline=device.own===true || source===scopePath('default')
   useEffect(() => {
     if (!pageVisible) return
     let active = true
     let refresh: ReturnType<typeof setTimeout>
+    const ids=JSON.parse(groupIds) as string[]
+    const path=source+'/devices/'+encodeURIComponent(deviceId)+'/catalogue'
+    const cache=deviceCatalogues.open(origin,userId,path)
     async function load() {
       const epoch = catalogueEpoch.current
       try {
-        const ids=JSON.parse(groupIds) as string[]
-        const fetchGroup=(id:string)=>api<Catalogue>(source+'/devices/'+encodeURIComponent(deviceId)+'/catalogue?group='+encodeURIComponent(id))
-        const results=await Promise.allSettled(ids.map(fetchGroup))
+        const result=await loadCatalogues<Session>(api,path,ids,cache.versions(),batch)
         if (!active || epoch!==catalogueEpoch.current) return
-        const readings=results.flatMap((result,index)=>result.status==='fulfilled'?[{id:ids[index],data:result.value}]:[])
+        const readings=cache.accept(result)
         if (!readings.length) throw new Error('会话列表加载失败，请重试')
         const available=readings.filter(item=>item.data.available)
         if (available.length) setSyncedAt(Math.max(...available.map(item=>item.data.syncedAt??0))||undefined)
         setCreateScopes(Object.fromEntries(available.flatMap(({id,data})=>data.createScope?[[id,data.createScope]]:[])))
-        const updated=available.flatMap(({id,data})=>data.sessions.map(session=>({...session,group:id})))
         setCatalogue(previous=>{
-          const refreshed=new Set(readings.filter(({data})=>data.available || data.unavailableReason==='unauthorized').map(item=>item.id))
-          const retained=previous?.sessions.filter(item=>ids.includes(item.group??'') && !refreshed.has(item.group??''))??[]
-          const sessions=[...retained,...updated]
-            .sort((a,b)=>(b.updatedAt??0)-(a.updatedAt??0))
+          const sessions=mergeCatalogueSessions(previous?.sessions??[],ids,readings,retainOffline)
           return {available:available.length>0,availableGroups:available.map(item=>item.id),unavailableReason:available.length?undefined:
             readings.every(item=>item.data.unavailableReason==='unauthorized')?'unauthorized':'offline',sessions}
         })
         setError(readings.length===ids.length?'':'部分工作区暂未同步，可刷新重试')
       } catch (cause) {
-        if (active && epoch===catalogueEpoch.current) setError(cause instanceof Error ? cause.message : '会话列表加载失败')
+        if (active && epoch===catalogueEpoch.current) {
+          if ([401,403,404].includes((cause as {status?:number})?.status??0)) {
+            cache.clear()
+            setCatalogue({available:false,unavailableReason:'unauthorized',sessions:[]})
+            setCreateScopes({})
+          }
+          setError(cause instanceof Error ? cause.message : '会话列表加载失败')
+        }
       } finally {
         if (active) refresh = setTimeout(load, compact?30000:10000)
       }
     }
     void load()
+    return () => { active = false; clearTimeout(refresh) }
+  }, [api, origin, userId, source, groupIds, deviceId, revision, pageVisible,compact,batch,retainOffline])
+  useEffect(()=>{
+    if (!pageVisible) return
+    let active=true
     void api<ChatFileLimits>('dsh-conversations/file-relay-settings')
       .then(settings=>{if(active) setFileRelay(settings)})
       .catch(()=>{if(active) setFileRelay(undefined)})
-    return () => { active = false; clearTimeout(refresh) }
-  }, [api, source, groupIds, deviceId, revision, pageVisible,compact])
+    return ()=>{active=false}
+  },[api,origin,pageVisible])
 
-  const session = catalogue?.sessions.find(item => item.id===selectedSession && item.group===threadGroup)
+  const groupVisible=groups.some(group=>group.id===threadGroup)
+  const session = groupVisible
+    ? catalogue?.sessions.find(item => item.id===selectedSession && item.group===threadGroup) : undefined
+  // A newly forked thread can be selected before it appears in the catalogue.
+  const opened=useRef<Session | undefined>(undefined)
+  useEffect(()=>{
+    const previous=opened.current
+    opened.current=session
+    if (selectedSession && !session && (!groupVisible ||
+      (previous?.id===selectedSession && previous.group===threadGroup))) {
+      setSelectedSession('')
+      setMobileThreadOpen(false)
+    }
+  },[selectedSession,session,groupVisible,threadGroup])
   const sessionAvailable=(item:Session)=>Boolean(catalogue?.available && device?.online!==false &&
     catalogue.availableGroups?.includes(item.group??''))
   const channel = session
@@ -444,28 +480,40 @@ function ScopedChat({source,groups,workspaceId,deviceHeading,userId,device,devic
     icon={<ReloadOutlined/>} onClick={()=>setRevision(value=>value+1)} /></Tooltip>
   const ordered=orderedDshGroups(groups,catalogue?.sessions??[])
   const selectedGroup=ordered.find(item=>item.id===groupFilter)
-  const candidates=ordered.filter(item=>Boolean(createScopes[item.id]))
+  const candidates=ordered.filter(item=>Boolean(createScopes[item.id]) && (!selectedGroup || selectedGroup.id===item.id))
   const term=deferredQuery.trim().toLocaleLowerCase()
-  const matches=filteredSessions.filter(item=>(!selectedGroup || item.group===selectedGroup.id) && item.title.toLocaleLowerCase().includes(term))
+  const visibleIds=new Set(selectedGroup?[selectedGroup.id]:groups.map(group=>group.id))
+  const results=(catalogue?.sessions??[]).filter(item=>visibleIds.has(item.group??'') && item.title.toLocaleLowerCase().includes(term))
+  const questions=results.filter(item=>item.question)
+  const matches=onlyQuestions?questions:results
+  const noMatches=Boolean(catalogue?.available && !matches.length && (term || onlyQuestions || selectedGroup))
+  const emptyTitle=!noMatches ? welcome.title : term?'没有匹配的会话':onlyQuestions?'暂无待处理会话':'当前工作区暂无会话'
   const newSession=()=>{
-    const preferred=candidates.find(item=>item.id===selectedGroup?.id)
-    if (preferred || candidates.length===1) void create((preferred??candidates[0]).id)
+    if (candidates.length===1) void create(candidates[0].id)
     else if (candidates.length) setNewGroup(candidates[0].id)
   }
   const addSession=device.online!==false && candidates.length>0 && <Button type="primary" size={compact?'middle':'small'}
     icon={<PlusOutlined/>} loading={creating} aria-label="新建会话" onClick={newSession}>{compact?'新建':'新建会话'}</Button>
-  const filters=<div className={compact?'dsh-session-filters':'dsh-desktop-filters'}>
+  const filters=<div className="dsh-session-filters">
+    <Input type="search" autoComplete="off" allowClear prefix={<SearchOutlined aria-hidden/>}
+      className="mw-conversation-search" aria-label={compact?'搜索此 Agent 的会话':'搜索会话'} placeholder="搜索会话"
+      value={query} onChange={event=>{setQuery(event.target.value);navigation?.set(listKey+'/search',event.target.value)}}/>
     {groups.length>1 && <Select aria-label="筛选 DSH 工作区" value={selectedGroup?.id??''}
       options={[{value:'',label:'全部工作区'},...ordered.map(item=>({value:item.id,label:item.name}))]}
       onChange={id=>{setGroupFilter(id);navigation?.set(listKey+'/group',id)}}/>}
-    <Input type="search" autoComplete="off" allowClear className="mw-conversation-search" aria-label={compact?'搜索此 Agent 的会话':'搜索会话'} placeholder="搜索会话"
-      value={query} onChange={event=>{setQuery(event.target.value);navigation?.set(listKey+'/search',event.target.value)}}/>
-    {questionFilter}{compact && refresh}
+    <Button aria-pressed={onlyQuestions} type={onlyQuestions?'primary':'default'}
+      title="只看等待回答或审批的会话"
+      onClick={()=>{setOnlyQuestions(!onlyQuestions);navigation?.set(listKey+'/questions',onlyQuestions?'no':'yes')}}>
+      待处理{questions.length>0 && ' '+questions.length}
+    </Button>
+    {compact && refresh}
   </div>
   const sessionGroups=<>
     {!recovering && (error||creationError) && <Alert type="warning" title={error||creationError}/>}
-    {!matches.length && <div className="mw-empty" role="status">{term?'没有匹配的会话':onlyQuestions?'暂无待处理会话':
-      selectedGroup && catalogue?.available?'当前工作区暂无会话':welcome.title}</div>}
+    {!matches.length && <div className="mw-empty dsh-session-empty" role="status">
+      {emptyTitle}
+      {noMatches && <Button type="link" onClick={clearFilters}>清除筛选</Button>}
+    </div>}
     {ordered.map(group=>{
       const items=matches.filter(item=>item.group===group.id)
       return <DshSessionGroup key={group.id} api={api} deviceId={deviceId} title={group.name} items={items}
@@ -512,7 +560,7 @@ function ScopedChat({source,groups,workspaceId,deviceHeading,userId,device,devic
         conversations={compact?{activeKey:selectedSession}:undefined}
         onAccepted={()=>setRevision(value=>value+1)}
         mobileThreadOpen={mobileThreadOpen} onMobileBack={back} api={api} />
-        : <ChatPanel messages={[]} welcome={welcome} />}
+        : <ChatPanel messages={[]} welcome={noMatches?{title:emptyTitle,description:'调整搜索内容或清除左侧筛选条件。'}:welcome} />}
   </>
 
 }
@@ -529,22 +577,56 @@ type DshDraftHandle = {
  * 会话主体（消息列表/轨迹/统计）不再随每个字符重渲染。
  */
 const DshDraftComposer = memo(forwardRef<DshDraftHandle,
-  Omit<ChatComposerProps, 'value' | 'onChange'> & { drafts: Drafts | undefined; channel: string; commands?: DshCommand[]; onEmptyChange?: (empty: boolean) => void }>(
-function DshDraftComposer({ drafts, channel, commands, onEmptyChange, onSubmit, ...rest }, ref) {
+  Omit<ChatComposerProps, 'value' | 'onChange'> & { drafts: Drafts | undefined; channel: string; commands?: DshCommand[]; openModel?: () => void; onEmptyChange?: (empty: boolean) => void }>(
+function DshDraftComposer({ drafts, channel, commands = [], openModel, onEmptyChange, onSubmit, ...rest }, ref) {
   const [text, setText] = useState(drafts?.get(channel)?.text ?? '')
   const current = useRef(text)
   const empty = useRef(!text.trim())
   const input = useRef<ChatSenderRef>(null)
   const last = useRef(onEmptyChange)
   last.current = onEmptyChange
-  // 斜杠命令菜单：draft 以 '/' 开头且首 token 输入中时弹出，前缀过滤，键盘/点击选中补全 '/name '。
+  const [menu, setMenu] = useState<'slash' | 'bulb' | null>(null)
   const [slashIndex, setSlashIndex] = useState(0)
-  const slashItems = slashMenuMatches(text, commands ?? [])
+  const menuId = useId()
+  const anchor = useRef<HTMLDivElement>(null)
   const slashList = useRef<HTMLDivElement>(null)
-  useEffect(() => { if (slashIndex >= slashItems.length) setSlashIndex(0) }, [slashItems.length, slashIndex])
+  const openFiles = useRef<() => void>(null)
+  const disabled = Boolean(rest.disabled || rest.submitting)
+  const bulb = menu === 'bulb'
+  const options = { bulb, file: Boolean(rest.attachments && !rest.attachments.disabled), model: Boolean(openModel) }
+  const items = menu && !disabled ? commandMenuItems(text, commands, options) : []
+  const replaceToken = !text.trim() || commandMenuItems(text, commands, { ...options, bulb: false }).length > 0
+  const hasFiles = Boolean(rest.attachments?.items?.length)
+  const commandNote = hasFiles ? '请先处理附件' : !replaceToken ? '请先处理当前草稿' : '选中后填入，发送时执行'
+  const canComplete = replaceToken && !hasFiles
+  const promptBase = replaceToken ? '' : text + (/\s$/.test(text) ? '' : '\n')
+  const prompts = bulb && !disabled && !slashCommandTarget(promptBase, commands)
+    ? defaultPromptItems.filter(item => (promptBase + item.value).length <= (rest.maxLength ?? Infinity)) : []
+  type Choice = DshMenuItem | typeof defaultPromptItems[number]
+  const choices: Choice[] = [...items.filter(item => item.kind !== 'command' || canComplete), ...prompts]
+  const active = choices[slashIndex] ?? choices[0]
+  const visible = items.length + prompts.length > 0
+  function closeMenu() { setMenu(null); setSlashIndex(0) }
+  useNativeBack('popup', Boolean(rest.compact && visible), closeMenu)
   useEffect(() => {
-    if (slashIndex>0) slashList.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({block:'nearest'})
-  }, [slashIndex])
+    if (disabled) closeMenu()
+  }, [disabled])
+  useEffect(() => {
+    if (!visible) return
+    function outside(event: Event) {
+      if (event.target instanceof Node && !anchor.current?.contains(event.target)) closeMenu()
+    }
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('focusin', outside)
+    return () => {
+      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('focusin', outside)
+    }
+  }, [visible])
+  useLayoutEffect(() => {
+    if (!visible) return
+    slashList.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
+  }, [visible, slashIndex, bulb, text])
   useImperativeHandle(ref, () => ({
     get: () => current.current,
     set: value => { apply(typeof value === 'function' ? value(current.current) : value) },
@@ -560,56 +642,78 @@ function DshDraftComposer({ drafts, channel, commands, onEmptyChange, onSubmit, 
       last.current?.(isEmpty)
     }
   }
-  function pickSlash(command: DshCommand) {
-    apply('/' + command.name + ' ')
-    setSlashIndex(0)
+  function pick(item: Choice) {
+    if (disabled) return
+    closeMenu()
+    if (!('kind' in item)) {
+      apply(promptBase + item.value)
+    } else if (item.kind === 'command') {
+      if (!canComplete) return
+      apply(insertDshCommand(text, item.name, items))
+    } else {
+      if (replaceToken) apply('')
+      if (item.kind === 'file') openFiles.current?.()
+      else openModel?.()
+      return
+    }
     input.current?.focus({ cursor: 'end' })
   }
-  // 电灯泡菜单：会话有命令目录时，把 DSH 斜杠命令（如 /compact 压缩）与输入建议合并展示。
-  // 点命令 = 选中该命令（填入 '/name '，回车走既有 /command 执行路径）；点建议 = 追加到草稿。
-  const bulbSuggestions = (commands?.length ?? 0) > 0 ? {
-    items: [
-      ...commands!.map(command => ({ key: 'cmd-' + command.name,
-        label: <span className="dsh-bulb-command" title={command.description}>/{command.name}
-          {command.description && <small>{command.description}</small>}</span>,
-        value: '/' + command.name + ' ', icon: <CodeOutlined /> })),
-      ...defaultPromptItems,
-    ],
-    onSelect: (phrase: string) => {
-      if (phrase.startsWith('/')) {
-        const command = commands!.find(item => '/' + item.name + ' ' === phrase)
-        if (command) pickSlash(command)
-        return
-      }
-      apply(text + (text && !/\s$/.test(text) ? '\n' : '') + phrase)
-      input.current?.focus({ cursor: 'end' })
-    },
-  } : undefined
-  return <div className="dsh-composer-anchor">
-    {slashItems.length>0 && <div className="dsh-slash-menu" role="listbox" aria-label="斜杠命令" ref={slashList}>
-      {slashItems.map((command,index)=><button key={command.name} type="button" role="option"
-        className="dsh-slash-item" aria-selected={index===slashIndex}
-        onMouseDown={event=>event.preventDefault()} onClick={()=>pickSlash(command)}>
-        <span className="dsh-slash-name">/{command.name}</span>
-        <span className="dsh-slash-desc">{command.description}</span>
-        {command.hint && <span className="dsh-slash-hint">{command.hint}</span>}
-      </button>)}
+  function group(label: string, entries: Choice[], note?: string) {
+    if (!entries.length) return null
+    return <div role="group" aria-label={label}>
+      <div className="dsh-slash-heading">{label}{note && <small>{note}</small>}</div>
+      {entries.map(item => {
+        const command = 'kind' in item
+        const description = command ? item.description : item.value
+        return <button key={command ? '/' + item.name : item.key} type="button" role="option" tabIndex={-1}
+          className="dsh-slash-item" aria-selected={active === item} title={description}
+          disabled={command && item.kind === 'command' && !canComplete}
+          onMouseDown={event => event.preventDefault()} onClick={() => pick(item)}>
+          <span className="dsh-slash-name">{command ? '/' + item.name : item.label}</span>
+          {command && item.hint && <span className="dsh-slash-hint">{item.hint}</span>}
+          <span className="dsh-slash-desc">{description}</span>
+        </button>
+      })}
+    </div>
+  }
+  return <div className="dsh-composer-anchor" ref={anchor}
+    onPointerDownCapture={event => {
+      const target = event.target
+      if (target instanceof Element && !target.closest('.dsh-slash-menu,.dsh-bulb-trigger,textarea')) closeMenu()
+    }}
+    onKeyDownCapture={event => {
+      if (!visible || !(event.target instanceof Element && event.target.closest('textarea,.dsh-bulb-trigger'))) return
+      const action = menuKeyAction(event.nativeEvent)
+      if (!action || (action !== 'close' && !active)) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (action === 'close') closeMenu()
+      else if (action === 'pick') pick(active)
+      else setSlashIndex((choices.indexOf(active) + (action === 'next' ? 1 : -1) + choices.length) % choices.length)
+    }}>
+    {visible && <div className="dsh-slash-menu" role="listbox" aria-label="斜杠命令" id={menuId} ref={slashList}>
+      {group('DSH 指令', items.filter(item => item.kind === 'command'), commandNote)}
+      {group('VACP 快捷操作', items.filter(item => item.kind !== 'command'))}
+      {group('输入建议', prompts)}
     </div>}
-    <ChatComposer {...rest} value={text} senderRef={input} suggestions={bulbSuggestions}
-      onChange={value => { current.current = value; setText(value); saveDraft(drafts, channel, { text: value });
-        const isEmpty = !value.trim()
-        if (isEmpty !== empty.current) { empty.current = isEmpty; last.current?.(isEmpty) } }}
-      onKeyDown={event => {
-        if (!slashItems.length) return
-        if (event.key==='ArrowDown') { event.preventDefault(); setSlashIndex(index=>(index+1)%slashItems.length) }
-        else if (event.key==='ArrowUp') { event.preventDefault(); setSlashIndex(index=>(index-1+slashItems.length)%slashItems.length) }
-        else if ((event.key==='Enter' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) || event.key==='Tab') {
-          event.preventDefault()
-          pickSlash(slashItems[Math.min(slashIndex,slashItems.length-1)])
-          return false
-        }
-      }}
-      onSubmit={onSubmit}/>
+    <ChatComposer {...rest} value={text} senderRef={input} openAttachmentsRef={openFiles}
+      suggestionTrigger={<Button size="small" type={visible ? 'default' : 'text'} className="dsh-bulb-trigger"
+        icon={<BulbOutlined />} aria-label="输入建议" title="指令与输入建议" disabled={disabled}
+        aria-haspopup="listbox" aria-expanded={visible} aria-controls={visible ? menuId : undefined}
+        onKeyDown={event => {
+          if (!visible && event.key === 'ArrowDown') { event.preventDefault(); setMenu('bulb') }
+        }}
+        onClick={() => { setSlashIndex(0); setMenu(bulb ? null : 'bulb') }}>
+        {!rest.compact && '输入建议'}
+      </Button>}
+      onChange={value => { apply(value); setSlashIndex(0); setMenu(value.startsWith('/') ? 'slash' : null) }}
+      onSubmit={value => {
+        const native = commandMenuItems(value.trim(), commands, { ...options, bulb: false })
+          .find(item => item.kind !== 'command' && '/' + item.name === value.trim().toLowerCase())
+        if (native) { if (!replaceToken) apply(''); pick(native); return }
+        closeMenu()
+        onSubmit(value)
+      }}/>
   </div>
 }))
 
@@ -820,6 +924,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
   useEffect(() => {
     setStreamAttempt(0)
     setConnected(false)
+    setCommands([])
     if (!online) {
       return
     }
@@ -969,7 +1074,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
           setCommands(frame.items)
           break
       }
-    },attempt=>{setConnected(false);setStreamAttempt(attempt)},requestPath)
+    },attempt=>{setConnected(false);setCommands([]);setStreamAttempt(attempt)},requestPath)
   }, [channel, online, transport, streamRevision, chatStream, compact])
 
   useEffect(()=>{
@@ -1087,6 +1192,10 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
     let sent:ChatReceipt|undefined
     // 斜杠命令：整行以 '/' 开头且首 token 命中命令目录 → 走 command 端点，不再投递 messages。
     const slashLine=slashCommandTarget(message,slashCommands?commands:[])
+    if (slashLine && attachments.hasFiles) {
+      setNotice('DSH 指令不支持附件，请先移除附件或单独发送。')
+      return
+    }
     if (slashLine) return sendCommand(slashLine)
     busy.current = true
     setPending(true)
@@ -1313,7 +1422,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
     return history.sort((a,b)=>a.position-b.position).map(({message})=>message)
   }, [messages,trace,running,connected,draft,draftReasoning,liveThinking,question,waitingMessage,chatImages,channel,writable,continued,online,pending,compact,forkEnabled])
   const recovering=useServiceRecovering()
-  const streamRecovering=online && streamAttempt>0
+  const streamRecovering=online && streamAttempt!==0
   const showConnection=!recovering && !streamRecovering
   const connectedToSession = connected && online
   const activeRun = running && connectedToSession && !question && !waitingMessage
@@ -1321,10 +1430,11 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
   function refreshChoices(open:boolean) {
     if (open && !modelLoading) setModelRefresh(value=>value+1)
   }
+  function openModelPicker() { setModelSheetOpen(true); refreshChoices(true) }
   const modelButton = <Button size="small" type="text" className="dsh-model-menu-trigger"
     aria-label="模型与思考等级" title={[modelLabel,effortName].filter(Boolean).join(' · ')}
-    aria-haspopup={compact ? 'dialog' : 'menu'} aria-expanded={compact ? modelSheetOpen : undefined}
-    onClick={compact ? ()=>{setModelSheetOpen(true);refreshChoices(true)} : undefined}
+    aria-haspopup={compact ? 'dialog' : 'menu'} aria-expanded={modelSheetOpen}
+    onClick={compact ? openModelPicker : undefined}
     loading={modelSaving} aria-busy={modelLoading || modelSaving} disabled={settingsDisabled}>
     <span>{modelName??'请选择模型'}</span>
     {effortName && (!compact || effort) && <Typography.Text type="secondary">{effortName}</Typography.Text>}
@@ -1417,6 +1527,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
         ))}
       </div>}
       <DshDraftComposer ref={draftInput} drafts={drafts} channel={channel} commands={slashCommands?commands:undefined}
+      openModel={modelPicker && !settingsDisabled ? openModelPicker : undefined}
       onEmptyChange={setDraftEmpty} onSubmit={value => void send(value)} compact={compact}
       disabled={!connected || !online || modelSaving} submitting={pending}
       stopping={showStop} onStop={()=>void stopTurn()}
@@ -1438,7 +1549,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
           : <Tag>附件中转已停用</Tag>)}
       </>}
       endTools={modelPicker && (compact ? modelButton : <Dropdown trigger={['click']} placement="topRight" disabled={settingsDisabled}
-        menu={{items:settingsItems,triggerSubMenuAction:'click'}} onOpenChange={refreshChoices}>{modelButton}</Dropdown>)}
+        menu={{items:settingsItems,triggerSubMenuAction:'click'}} open={modelSheetOpen} onOpenChange={open=>{setModelSheetOpen(open);refreshChoices(open)}}>{modelButton}</Dropdown>)}
       attachments={attachments.props} /></>}/>
     {compact && modelPicker && <Drawer title="模型与协作" placement="bottom" size="auto" open={modelSheetOpen}
       onClose={()=>setModelSheetOpen(false)} destroyOnHidden styles={{body:{padding:'0 12px 12px',maxHeight:'60dvh'}}}>

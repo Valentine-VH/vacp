@@ -222,6 +222,8 @@ export function ChatTranscript({ messages, assistantName = '助手', assistantAv
           list.current?.scrollTo({ top: 'bottom', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
         }}>回到最新消息</Button>}
     </div>
-      : <div className="vacp-chat-empty">{empty ?? <Typography.Text type="secondary">暂无消息</Typography.Text>}</div>}
+      : <div className="vacp-chat-empty">{loadEarlier?.available
+        ? <Button loading={loadEarlier.loading} onClick={loadEarlier.onLoad}>加载更早的消息</Button>
+        : empty ?? <Typography.Text type="secondary">暂无消息</Typography.Text>}</div>}
   </div>
 }

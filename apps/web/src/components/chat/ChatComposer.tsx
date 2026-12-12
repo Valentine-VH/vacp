@@ -22,6 +22,8 @@ export type ChatComposerProps = {
   attachments?: AttachmentsProps
   prompts?: PromptsProps
   suggestions?: Pick<SuggestionProps, 'items' | 'onSelect'>
+  suggestionTrigger?: ReactNode
+  openAttachmentsRef?: Ref<() => void>
   speech?: SenderProps['allowSpeech']
   context?: ReactNode
   tools?: ReactNode
@@ -62,7 +64,7 @@ function supportsDictation() {
 
 export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入消息', submitLabel='发送消息', maxLength,
   disabled, submitting, compact = false, attachments, prompts, suggestions = defaultSuggestions,
-  speech = supportsDictation(), context, tools, endTools, onKeyDown, stopping, onStop, senderRef }: ChatComposerProps) {
+  suggestionTrigger, openAttachmentsRef, speech = supportsDictation(), context, tools, endTools, onKeyDown, stopping, onStop, senderRef }: ChatComposerProps) {
   const inputRef = useRef<ChatSenderRef>(null)
   useImperativeHandle(senderRef, () => inputRef.current!, [])
   const attachmentsRef = useRef<ComponentRef<typeof Attachments>>(null)
@@ -78,6 +80,7 @@ export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入�
   // 生成中不禁用发送：执行中发送即排队，由队列条提供引导入口。
   const cannotSend = Boolean(disabled || submitting)
   const canAttach = Boolean(attachments && !cannotSend && !attachments.disabled)
+  useImperativeHandle(openAttachmentsRef, () => () => { if (canAttach) setAttachmentOpen(true) }, [canAttach])
   const count = attachments?.items?.length ?? 0
   useEffect(()=>{ setAttachmentOpen(count>0) },[count])
   const pendingAttachments = attachments?.items?.some(file => file.status !== 'done')
@@ -170,7 +173,7 @@ export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入�
                 disabled={!canAttach && !count} aria-label={count?'附件 · '+count:'附件'} title="附件"
                 aria-expanded={attachmentOpen} aria-controls={detailsId} onClick={()=>setAttachmentOpen(open=>!open)}/>
             </Badge>}
-            {showSuggestions && <Suggestion items={suggestions.items} onSelect={selectSuggestion}
+            {suggestionTrigger ?? (showSuggestions && <Suggestion items={suggestions.items} onSelect={selectSuggestion}
               open={suggestionOpen && !cannotSend} onOpenChange={setSuggestionOpen}
               classNames={{ popup: 'vacp-compose-suggestions' }}>
               {({ onTrigger, onKeyDown, open }) => <Button size="small" type={open ? 'default' : 'text'}
@@ -185,7 +188,7 @@ export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入�
                 }}>
                 {!compact && '输入建议'}
               </Button>}
-            </Suggestion>}
+            </Suggestion>)}
             {tools}
           </Flex>
           <Flex gap={compact ? 4 : 6} align="center" justify="flex-end" wrap={!compact} className="vacp-chat-end-tools">

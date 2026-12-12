@@ -1,5 +1,6 @@
 export { ChatHeading, ChatPanel, type ChatPanelProps } from './ChatPanel'
-export { RecentConversations, useConversationList } from './ConversationList'
+export { ConversationStatus, type ConversationState, type ConversationActivity } from './ConversationStatus'
+export { ConversationListButton, RecentConversations, useConversationList } from './ConversationList'
 export { ChatComposer, defaultPromptItems, type ChatComposerProps, type ChatSenderRef } from './ChatComposer'
 export { ChatTranscript, type ChatTranscriptProps, type ChatMessage, type ChatFeedback } from './ChatTranscript'
 export { useChatAttachments, type ChatFileLimits } from './useChatAttachments'

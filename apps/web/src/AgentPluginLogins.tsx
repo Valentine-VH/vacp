@@ -1,6 +1,6 @@
 import { usePageVisible } from './usePageVisible'
 import { usePolling } from './usePolling'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {deviceLabel} from './components/device-label'
 import {AgentChatSettings,type AgentChatTarget} from './AgentChatSettings'
 import {AgentTagLabel,AgentTagManager,type AgentTag} from './AgentTags'
@@ -68,7 +68,13 @@ export function AgentPluginLogins({workspaceId,userId,api,canManageTags}:{
   const [managingTags,setManagingTags]=useState(false)
   const [detailKey,setDetailKey]=useState<string>()
 
-  async function refresh() { setSessions(await api<PluginLogin[]>(base+'?inventory=members')) }
+  const refreshId=useRef(0)
+  async function refresh(signal?:AbortSignal) {
+    const id=++refreshId.current
+    const next=await api<PluginLogin[]>(base+'?inventory=members')
+    if(signal?.aborted || id!==refreshId.current)return
+    setSessions(next);setError('')
+  }
   async function run(action:()=>Promise<void>) {
     setError('')
     setBusy(true)
@@ -78,9 +84,8 @@ export function AgentPluginLogins({workspaceId,userId,api,canManageTags}:{
   }
 
   const visible=usePageVisible()
-  usePolling(async () => {
-    const next=await api<PluginLogin[]>(base+'?inventory=members')
-    setSessions(next);setError('')
+  usePolling(async signal => {
+    if(!busy)await refresh(signal)
   },{interval:15000,enabled:visible,backoff:2,onError:e=>setError(e instanceof Error?e.message:'设备状态刷新失败')})
   const rows = loginDevices(sessions.filter(row=>(view==='space' || row.userId===userId) && (!filter || row.plugin===filter)))
   const detail=rows.find(row=>row.id+'/'+row.instanceId===detailKey)

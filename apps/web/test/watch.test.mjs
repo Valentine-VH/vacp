@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mobileBackgroundGraceMs, watch } from '../src/mobile/watch.ts'
+import { mobileBackgroundGraceMs, offlineAttempt, watch } from '../src/mobile/watch.ts'
 
 function setup(t, grace = mobileBackgroundGraceMs) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
@@ -104,4 +104,76 @@ test('desktop disconnects on hide and opens again on return', t => {
   assert.equal(s.streams[0].closes, 1)
   s.visibility('visible')
   assert.equal(s.streams.length, 2)
+})
+
+test('three failed retries stop the stream, even across visibility and network events', t => {
+  const s = setup(t)
+  for (const [index, delay] of [1000, 2000, 4000].entries()) {
+    s.streams[index].lost()
+    s.streams[index].lost()
+    s.streams[index].frame('late')
+    t.mock.timers.tick(delay - 1)
+    assert.equal(s.streams.length, index + 1)
+    t.mock.timers.tick(1)
+  }
+  s.streams[3].lost()
+  s.visibility('hidden')
+  s.visibility('visible')
+  s.window.dispatchEvent(new Event('online'))
+  s.window.dispatchEvent(new Event('vacp-reconnected'))
+  t.mock.timers.tick(120_000)
+  assert.deepEqual(s.attempts, [1, 2, 3, 4])
+  assert.deepEqual(s.frames, [])
+  assert.deepEqual(s.streams.map(item => item.closes), [1, 1, 1, 1])
+})
+
+test('offline pauses retries and coming online restores one stream without replacing a healthy one', t => {
+  const s = setup(t)
+  navigator.onLine = false
+  s.window.dispatchEvent(new Event('offline'))
+  s.streams[0].lost()
+  t.mock.timers.tick(60_000)
+  assert.deepEqual(s.attempts, [offlineAttempt])
+  assert.equal(s.streams.length, 1)
+  navigator.onLine = true
+  s.window.dispatchEvent(new Event('online'))
+  s.window.dispatchEvent(new Event('online'))
+  t.mock.timers.tick(750)
+  s.streams[1].frame('restored')
+  s.window.dispatchEvent(new Event('online'))
+  t.mock.timers.tick(10_000)
+  assert.deepEqual(s.frames, ['restored'])
+  assert.deepEqual(s.attempts, [offlineAttempt, 0])
+  assert.equal(s.streams.length, 2)
+})
+
+test('only receiving data resets the consecutive failure count', t => {
+  const s = setup(t)
+  s.streams[0].lost()
+  s.visibility('hidden')
+  s.visibility('visible')
+  s.streams[1].lost()
+  t.mock.timers.tick(2000)
+  s.streams[2].frame('ok')
+  s.streams[2].lost()
+  assert.deepEqual(s.attempts,[1, 2, 1])
+})
+
+test('going offline during backoff preserves the count and a foreground event keeps the pending retry', t => {
+  const s = setup(t)
+  s.streams[0].lost()
+  navigator.onLine = false
+  s.window.dispatchEvent(new Event('offline'))
+  s.window.dispatchEvent(new Event('offline'))
+  t.mock.timers.tick(10_000)
+  assert.equal(s.streams.length, 1)
+  navigator.onLine = true
+  s.window.dispatchEvent(new Event('online'))
+  t.mock.timers.tick(750)
+  assert.deepEqual(s.attempts, [1, offlineAttempt, 1])
+  s.visibility('hidden')
+  s.visibility('visible')
+  assert.equal(s.streams.length, 2)
+  s.streams[1].lost()
+  assert.equal(s.attempts.at(-1), 2)
 })

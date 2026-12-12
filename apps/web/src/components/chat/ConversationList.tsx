@@ -5,7 +5,7 @@ import { EditOutlined, InboxOutlined, MessageOutlined, RollbackOutlined, RightOu
 import { useNativeBack } from '@vacp/mobile-ui'
 import { useWorkbench } from '../../mobile/transport'
 import { SwipeActions } from '../SwipeActions'
-import { DshSessionDot, type DshSessionStatus } from '../../dsh-session-status'
+import { ConversationStatus, type ConversationState } from './ConversationStatus'
 
 const pageSize = 5
 
@@ -32,7 +32,19 @@ export function useConversationList(key:string, total:number, showingList:boolea
   return {visible,footer,rememberPosition}
 }
 
-type RecentConversation = {id:string;title:string;updatedAt?:number|string;detail?:string;icon?:ReactNode;status?:DshSessionStatus}
+/** 保持桌面行的原生按钮语义，点击由外层 Conversations 统一处理。 */
+export function ConversationListButton({ title, status, active, disabled, sessionId }: {
+  title: string; status?: ConversationState | null; active: boolean; disabled?: boolean; sessionId?: string
+}) {
+  return <button type="button" data-status-session={sessionId} className="vacp-chat-conversation-button vacp-session-row"
+    title={title} aria-current={active || undefined} disabled={disabled}>
+    <ConversationStatus part="dot" status={status}/>
+    <span className="vacp-session-title">{title}</span>
+    <ConversationStatus part="label" status={status}/>
+  </button>
+}
+
+type RecentConversation = {id:string;title:string;updatedAt?:number|string;detail?:string;icon?:ReactNode;status?:ConversationState|null}
 export type ConversationAction =
   | {kind:'rename';run:(title:string)=>Promise<void>}
   | {kind:'archive'|'restore';detail:string;run:()=>Promise<void>}
@@ -102,8 +114,10 @@ export function RecentConversations({title,items,listKey,visible,actions,notice,
     const updated = item.updatedAt != null ? new Date(item.updatedAt) : undefined
     const available=disabled?[]:rowActions?.(item.id)??[]
     const row=<button data-status-session={item.status ? item.id : undefined} type="button" disabled={disabled} className="mw-conversation">
-        <span className="mw-conversation-icon"><span aria-hidden="true">{item.icon??<MessageOutlined/>}</span>{item.status && <DshSessionDot status={item.status}/>}</span>
-        <span className="mw-conversation-text"><strong>{item.title}</strong>{item.detail && <small>{item.detail}</small>}</span>
+        <span className="mw-conversation-icon"><span aria-hidden="true">{item.icon??<MessageOutlined/>}</span><ConversationStatus part="dot" status={item.status}/></span>
+        <span className="mw-conversation-text"><strong>{item.title}</strong>{item.detail && <small>{item.detail}</small>}
+          <ConversationStatus part="label" status={item.status}/>
+        </span>
         {updated && Number.isFinite(updated.getTime()) && <time dateTime={updated.toISOString()} title={updated.toLocaleString('zh-CN')}>
           {(group==='今天' || group==='昨天' ? clockFormat : dateFormat).format(updated)}
         </time>}

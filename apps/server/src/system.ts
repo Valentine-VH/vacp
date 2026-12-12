@@ -1,6 +1,7 @@
 import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Header, NotFoundException, Param, Post, Put, Query, Req } from '@nestjs/common'
 import { defaultQuotaMiB, defaultTTLHours } from './team-file-cache.js'
 import { deleteChatRoom, teamChanged } from './team-updates.js'
+import { revokeRoomAccess } from './team-stream-access.js'
 import { pool, inTransaction } from './database.js'
 import { actor, field, uuid } from './identity.js'
 import { readFileRelaySettings, updateFileRelaySettings } from './file-relay-settings.js'
@@ -49,6 +50,7 @@ export class SystemController {
       if (!room.rowCount) throw new NotFoundException('Team 已解散或不存在')
       await deleteChatRoom(db,id)
     })
+    revokeRoomAccess(id)
     teamChanged(id)
     return {id}
   }

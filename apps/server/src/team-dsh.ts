@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { pool } from './database.js'
-import { teamChanged } from './team-updates.js'
+import { recordTeamCompletion, teamChanged } from './team-updates.js'
 import { promptFiles, readFileRelaySettings, reserveFileRelay } from './file-relay-settings.js'
 import { HttpException, ServiceUnavailableException } from '@nestjs/common'
 import { cacheTeamFiles, defaultTTLHours } from './team-file-cache.js'
@@ -335,7 +335,9 @@ export async function finishTeamDshTask(node:string,id:string,result:string|null
         await db.query("UPDATE vacp_mock_tasks SET result=left(result,7800) || $2 WHERE id=$1",[id,'\n\n文件未同步：'+cause.message])
       }
     }
+    const notify=updated && error===null ? await recordTeamCompletion(db,id) : undefined
     await db.query('COMMIT')
+    notify?.()
     if (updated) teamChanged(updated.room)
   } catch (cause) {await db.query('ROLLBACK');throw cause}
   finally {release?.();db.release()}

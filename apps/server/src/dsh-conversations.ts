@@ -8,6 +8,7 @@ import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer } from 'ws'
 import { accountHash, readInstance, rememberInstance } from './agent-plugin-sessions.js'
 import {devices,deviceKey} from './agent-presence.js'
+import { readCatalogues } from './dsh-catalogue.js'
 import { pool } from './database.js'
 import { digest } from './crypto.js'
 import { previewAttachment, downloadAttachment } from './file-preview.js'
@@ -755,7 +756,7 @@ export class DshConversationsController {
       }
       result.set(device.routeId,item)
     }
-    return [...result.values()]
+    return [...result.values()].map(device=>({...device,catalogueBatch:true}))
   }
 
   @Get('devices/:device/catalogue')
@@ -763,28 +764,32 @@ export class DshConversationsController {
   async catalogue(@Req() req:WorkspaceRequest,@Param('workspace') workspace:string|undefined,
     @Param('device') id:string,@Query('group') group?:string) {
     if (!sessionId(group)) throw new BadRequestException('无效的 DSH 工作区')
-    const access = await chatAccess(req,workspace)
-    const online = await onlineDevices(access,workspace,id)
-    const sources = online
-      .filter(device=>visibleGroups(device,access.userId).some(item=>item.id===group))
-      .sort((a,b)=>Number(b.workspace===defaultScope)-Number(a.workspace===defaultScope) || a.workspace.localeCompare(b.workspace))
-    const sessions = new Map<string,ReturnType<typeof sessionView> & {scope:string;lastSentAt?:number}>()
-    for (const source of sources) {
-      const visible=[...source.sessions.values()].filter(session=>session.groups.includes(group) && !sessions.has(session.id))
-      if (!visible.length) continue
-      const {rows}=await pool.query<{native_session:string;sent_at:Date}>(`
-        SELECT native_session, max(created_at) AS sent_at FROM vacp_remote_prompts
-        WHERE user_id=$1 AND device_route=$2 AND workspace_id IS NOT DISTINCT FROM $3::uuid
-          AND status='accepted' AND native_session=ANY($4::text[])
-        GROUP BY native_session
-      `,[access.userId,id,source.workspace===defaultScope?null:source.workspace,visible.map(session=>session.id)])
-      const sent=new Map(rows.map(row=>[row.native_session,row.sent_at.getTime()]))
-      for (const session of visible) {
-        sessions.set(session.id,{...sessionView(source,access,session),scope:source.workspace,lastSentAt:sent.get(session.id)})
-      }
-    }
-    return { available:sources.length>0,syncedAt:sources.length ? Math.max(...sources.map(source=>source.catalogueAt??0)) : undefined,unavailableReason:sources.length ? undefined : online.length ? 'unauthorized' : 'offline',createScope:sources.find(source=>canCreateIn(source,group,access.userId))?.workspace,
-      sessions:[...sessions.values()].sort((left,right)=>right.updatedAt-left.updatedAt) }
+    const access=await chatAccess(req,workspace)
+    const online=await onlineDevices(access,workspace,id)
+    const [data]=await readCatalogues(access,id,online,[{id:group}])
+    const {id:_,tag:__,...catalogue}=data
+    return {...catalogue,sessions:data.sessions??[]}
+  }
+
+  @Post('devices/:device/catalogue')
+  @HttpCode(200)
+  @Header('Cache-Control','no-store')
+  async catalogueBatch(@Req() req:WorkspaceRequest,@Param('workspace') workspace:string|undefined,
+    @Param('device') id:string,@Body() body:unknown) {
+    const groups=object(body).groups
+    if (!Array.isArray(groups) || !groups.length || groups.length>1000) throw new BadRequestException('无效的 DSH 工作区列表')
+    const seen=new Set<string>()
+    const requested=groups.map(item=>{
+      const {id:key,known}=object(item)
+      if (!sessionId(key) || seen.has(key) || (known!==undefined && (typeof known!=='string' || !/^[a-f0-9]{24}$/.test(known))))
+        throw new BadRequestException('无效的 DSH 工作区或目录版本')
+      seen.add(key)
+      return {id:key,known}
+    })
+    const access=await chatAccess(req,workspace)
+    const online=await onlineDevices(access,workspace,id)
+    const result=await readCatalogues(access,id,online,requested)
+    return {groups:result}
   }
 
   @Get('file-relay-settings')

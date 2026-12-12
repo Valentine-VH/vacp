@@ -11,7 +11,7 @@ import { CertificateLoginNotice } from '../SystemCertificates'
 import { AgentTeams } from '../AgentTeams'
 import { AgentDevices } from './MobileDevices'
 import { TeamHostSettings } from '../TeamHostSettings'
-import { TeamCompletionNotifications, type TeamCompletion } from './TeamCompletionNotifications'
+import { useTeamCompletionNotifications, type TeamCompletion } from './TeamCompletionNotifications'
 import { teamFeed } from './team-refresh'
 import { openChatDrafts, forgetChatDrafts } from './chat-drafts'
 import { ServerLinkContext, type ServerLink, WorkbenchContext, type Api, type User, type WorkbenchTransport } from './transport'
@@ -143,6 +143,7 @@ export function MobileWorkbench({ transport, service, manage, updateSettings, se
   useNativeBack('detail',!user && loginMode==='code',()=>setLoginMode('password'))
   const night=mode==='night'
   return <ServerLinkContext.Provider value={serverLink}><XProvider locale={workbenchLocale} theme={{algorithm:night?theme.darkAlgorithm:theme.defaultAlgorithm,
+    components:night?{Button:{primaryColor:'#102920'}}:undefined,
     token:{colorPrimary:night?'#77edbf':'#254ad6',borderRadius:12,controlHeight:40,
       colorText:night?'#edf7f5':'#182437',colorTextSecondary:night?'#a4bbba':'#526176',
       ...(night&&{colorBgBase:'#0c151a',colorBgContainer:'#132329',colorBgElevated:'#1a2a30'})}}}>
@@ -198,8 +199,8 @@ function Dashboard({user,transport,api,service,manage,logout,updateSettings,noti
     (path,receive,lost,requestPath)=>watch(transport,path,receive,lost,{backgroundGraceMs:mobileBackgroundGraceMs,requestPath}),notifyChatCompletion
   ),[transport,spaceId,notifyChatCompletion])
   useEffect(()=>()=>chatStream?.close(),[chatStream])
-  const backgroundTeam=Boolean(notifyTeamCompletion)
-  const roomFeed=useMemo(()=>teamFeed(transport,api,backgroundTeam,mobileBackgroundGraceMs),[transport,api,backgroundTeam,spaceId])
+  const roomFeed=useMemo(()=>teamFeed(transport,api,serviceOrigin,user.id,mobileBackgroundGraceMs),[transport,api,spaceId,serviceOrigin,user.id])
+  const retryTeamNotifications=useTeamCompletionNotifications({workspaceId:space?.id,transport,notify:notifyTeamCompletion})
   const ctx=useMemo(()=>({...baseContext,chatStream}),[baseContext,chatStream])
   const tabApi:Api=useMemo(()=>{
     let devices:Promise<unknown>|undefined
@@ -252,7 +253,6 @@ function Dashboard({user,transport,api,service,manage,logout,updateSettings,noti
     }
   }
   return <WorkbenchContext.Provider value={ctx}>
-    {space && notifyTeamCompletion && <TeamCompletionNotifications workspaceId={space.id} api={api} feed={roomFeed} notify={notifyTeamCompletion}/>}
     <header className="mw-bar"><span className="mw-brand"><span className="vacp-whale" aria-hidden="true"/>VACP</span>
       <label className="mw-space"><FolderOutlined/><select aria-label="VACP 工作空间" value={spaceId} onChange={event=>{
         setInitialDevice(undefined);setSpaceId(event.target.value)
@@ -294,6 +294,7 @@ function Dashboard({user,transport,api,service,manage,logout,updateSettings,noti
           <h2 id="mw-display-settings">体验</h2>
           <div className="mw-block"><AppearanceSettings/></div>
           {notificationSettings}
+          {retryTeamNotifications}
         </section>
         {updateSettings && <section className="mw-settings-group" aria-labelledby="mw-about-settings">
           <h2 id="mw-about-settings">版本</h2>{updateSettings}

@@ -36,8 +36,9 @@ export function AgentDevices({api,workspaceId,userId,open,webAuthorization,canMa
   useEffect(()=>{setEditing(undefined);setDetail(undefined);setOpenActions(undefined);setManagingTags(false)},[workspaceId])
   useNativeBack('popup',managingTags,()=>setManagingTags(false))
   useNativeBack('popup',Boolean(openActions),()=>setOpenActions(undefined))
-  usePolling(async () => {
+  usePolling(async signal => {
     const [grants,devices]=await Promise.allSettled([api<PluginLogin[]>(base+'?inventory=members'),api<Device[]>('dsh-conversations/devices')])
+    if(signal.aborted)return
     if(grants.status==='fulfilled'){setSessions(grants.value);setLoaded(true)}
     if(devices.status==='fulfilled')setOnline(devices.value)
     setError(grants.status==='rejected'?'无法刷新登录设备':devices.status==='rejected'?'无法刷新 Chat 连接':'')

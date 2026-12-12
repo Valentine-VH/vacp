@@ -34,6 +34,8 @@
 .mobile-workbench[data-mode="night"] .dsh-connection[data-connected="true"]::before { background: #77d6a7; }
 .dsh-group-name { border-inline-start: 1px solid var(--line); padding-inline-start: 8px; }
 .mw-page .vacp-chat-heading .ant-btn { min-height: 44px; color: var(--muted); }
+.mw-page .agent-teams .vacp-chat-heading .ant-btn { min-width: 44px; }
+.mw-page .agent-teams .vacp-chat-heading .ant-btn-icon-only { font-size: 20px; }
 
 .mw-page .chat-workbench .mobile-thread-open {
   & .vacp-chat-transcript {

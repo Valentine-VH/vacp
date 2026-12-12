@@ -119,6 +119,54 @@ test('Read-only sharing allows listing but blocks writes even for a workspace ad
   assert.equal((await catalogue()).sessions[0].writable,true)
 })
 
+test('Chat batch reads receipts once and rechecks grants even with a matching tag',async t=>{
+  const workspace='a1111111-1111-1111-1111-111111111111'
+  const account='a2222222-2222-2222-2222-222222222222'
+  let lookups=0, revoke=false
+  const groups=Array.from({length:10},(_,i)=>({id:'g'+i,memberAccess:'operate',canCreate:true}))
+  const sessions=new Map(groups.map(({id})=>[id,{id,groups:[id],title:id,updatedAt:100}]))
+  const device={workspace,id:account,routeId:account,userId:'owner',ready:true,groups,sessions,catalogueAt:1,ws:{readyState:1}}
+  const key=deviceKey(workspace,account)
+  devices.set(key,device)
+  t.after(()=>devices.delete(key))
+  t.mock.method(pool,'query',async sql=>{
+    if(sql.includes('FROM vacp_sessions s'))return {rows:[{id:'operator',platformRole:'user'}]}
+    if(sql.includes('vacp_effective_members'))return {rows:[{id:workspace,name:'Space',role:'admin'}]}
+    if(sql.includes('FROM vacp_plugin_accounts a'))return {rows:[{id:account,userId:'owner'}]}
+    if(sql.includes('FROM vacp_remote_prompts')){
+      lookups++
+      if (revoke) groups[2].memberAccess='off'
+      return {rows:[{scope:workspace,native_session:'g0',sent_at:new Date(1234)}]}
+    }
+    assert.fail('Unexpected query')
+  })
+  const api=new DshConversationsController()
+  const load=async groups=>(await api.catalogueBatch({headers:{cookie:'vacp_session='+'a'.repeat(43)}},
+    workspace,account,{groups})).groups
+  const first=await load(groups.map(({id})=>({id})))
+  assert.equal(first.length,10)
+  assert.equal(lookups,1)
+  assert.equal(first[0].sessions[0].lastSentAt,1234)
+  assert.equal(first[1].sessions[0].writable,true)
+  const known=first.map(({id,tag})=>({id,known:tag}))
+  device.catalogueAt=2
+  const same=await load(known)
+  assert.ok(same.every(item=>item.syncedAt===2 && !('sessions' in item)))
+  sessions.get('g0').title='Updated'
+  groups[1].memberAccess='read'
+  revoke=true
+  const next=await load(known)
+  assert.equal(lookups,3)
+  assert.equal(next[0].sessions[0].title,'Updated')
+  assert.equal(next[1].sessions[0].writable,false)
+  assert.equal(next[1].createScope,undefined)
+  assert.deepEqual(next[2],{id:'g2',available:false,unavailableReason:'unauthorized',sessions:[]})
+  assert.ok(next.slice(3).every(item=>!('sessions' in item)))
+  for (const invalid of [[],[known[0],known[0]],[{id:'g0',known:'bad'}]]) {
+    await assert.rejects(load(invalid),{status:400})
+  }
+})
+
 test('DSH archive requires confirmation and a device owner acknowledgement',async t=>{
   const workspace='a1111111-1111-1111-1111-111111111111'
   const account='a2222222-2222-2222-2222-222222222222'

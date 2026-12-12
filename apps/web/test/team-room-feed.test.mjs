@@ -22,7 +22,7 @@ function fixture(t, read) {
   return { feed, observers, requests, tick }
 }
 
-test('an open room and its completion notification share one stream, baseline and reconciliation', async t => {
+test('two views of one room share a stream, baseline and reconciliation', async t => {
   const { feed, observers, requests, tick } = fixture(t, async () => [])
   let snapshots = 0
   const view = feed.listen('room', { messages() { snapshots++ } })
@@ -102,4 +102,18 @@ test('a closed stream rechecks access, forgets the snapshot after denial and sup
   await tick(0)
   assert.deepEqual(saved,[[]])
   leave();stop()
+})
+
+test('manual Team reconnect clears the retry button before any new frame arrives', () => {
+  let disconnect
+  const feed = createTeamRoomFeed(async () => [], (_path, _receive, lost) => {
+    disconnect = lost
+    return () => {}
+  }, () => false)
+  const attempts = []
+  const stop = feed.listen('room', { messages() {}, connection: value => attempts.push(value) })
+  disconnect(4)
+  feed.reconnect('room')
+  assert.deepEqual(attempts, [0, 4, 0])
+  stop()
 })

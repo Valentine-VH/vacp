@@ -2,7 +2,8 @@ import { Body, Controller, Get, Param, Post, Req, UnauthorizedException, Forbidd
 import { randomBytes, randomUUID } from 'node:crypto'
 import { actor, field, uuid } from './identity.js'
 import { digest } from './crypto.js'
-import { pool } from './database.js'
+import { inTransaction, pool } from './database.js'
+import { recordTeamCompletion, teamChanged } from './team-updates.js'
 import type { PoolClient } from 'pg'
 
 type Request = { headers: { cookie?: string; authorization?: string } }
@@ -181,11 +182,19 @@ export class MockTaskController {
     const lease = field(body,'lease',36,36)
     const result = field(body,'result',1,4000)
     if (!uuid.test(id) || !uuid.test(lease)) throw new BadRequestException('Invalid task or lease')
-    const update = await pool.query(`
-      UPDATE vacp_mock_tasks t SET status='succeeded',result=$4
-      WHERE id=$1 AND node_id=$2 AND lease=$3 AND status='running' AND lease_until >= now() AND ${teamAccess}
-    `, [id,nodeId,lease,result])
-    if (!update.rowCount) throw new ConflictException('任务租约已失效')
+    const completed=await inTransaction(async db=>{
+      const {rows:[task]} = await db.query<{room:string|null}>(`
+        UPDATE vacp_mock_tasks t SET status='succeeded',result=$4
+        WHERE id=$1 AND node_id=$2 AND lease=$3 AND status='running' AND lease_until >= now() AND ${teamAccess}
+        RETURNING t.team_context->>'roomId' AS room
+      `, [id,nodeId,lease,result])
+      if (!task) throw new ConflictException('任务租约已失效')
+      if (task.room) return {room:task.room,notify:await recordTeamCompletion(db,id)}
+    })
+    if (completed) {
+      completed.notify()
+      teamChanged(completed.room)
+    }
     return { status:'succeeded' }
   }
 }

@@ -31,6 +31,16 @@ test('only a live successful turn sends one Chat notification', () => {
   assert.equal(subscriptions.size, 0)
 })
 
+test('an exhausted subscription is released on leaving even if the last turn was running', () => {
+  const { open, send, subscriptions, count } = fixture()
+  const leave = open('chat')
+  send('chat', { type: 'activity' })
+  subscriptions.get('chat').lost(4)
+  leave()
+  assert.equal(subscriptions.size, 0)
+  assert.equal(count(), 0)
+})
+
 test('navigating away keeps only unfinished streams and reconnect settles once', () => {
   const { open, send, count, subscriptions, stream } = fixture()
   const leave = open('first')

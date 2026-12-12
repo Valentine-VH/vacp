@@ -32,6 +32,7 @@ export function createChatCompletionStream(observe: Observe, notify: () => void)
       if (attached) receive(text)
       else if (!entry.running) release()
     }, attempt => {
+      if (attempt > 3) entry.running = false
       if (attached) lost(attempt)
       else if (attempt > 3) release()
     },requestPath)

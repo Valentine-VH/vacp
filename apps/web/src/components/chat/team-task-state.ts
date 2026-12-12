@@ -1,4 +1,4 @@
-import type { TeamChildTask } from '../../mobile/team-room-feed'
+import type { TeamChildTask, TeamMessage } from '../../mobile/team-room-feed'
 
 const labels: Record<string,string> = {
   running:'执行中', queued:'等待派发', offline:'等待设备上线', waiting:'等待分工结果',
@@ -19,4 +19,15 @@ export function teamTaskProgress(children:readonly TeamChildTask[]) {
     count:children.length ? `分工完成 ${succeeded}/${children.length}` : '',
     blocker:blocker ? `${blocker.agentName} · ${teamTaskState(blocker.status,blocker.waitReason)}` : '',
   }
+}
+
+/** 只用任务变化触发列表刷新，状态以服务端为准。流式草稿、普通聊天或加载更早的已结束任务不触发刷新。 */
+export function teamActivityRevision(messages: readonly TeamMessage[]) {
+  let latest: TeamMessage | undefined
+  let running = false
+  for (const message of messages) {
+    if (message.agentStatus != null || message.childTasks.length) latest = message
+    if (message.agentStatus === 'running' || message.childTasks.some(child => child.status === 'running')) running = true
+  }
+  return JSON.stringify([running, latest?.id, latest?.agentStatus, latest?.childTasks.map(child => child.status)])
 }
