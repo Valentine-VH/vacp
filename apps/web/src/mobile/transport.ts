@@ -1,5 +1,7 @@
 import { backendFetch } from '../backendConnection'
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react'
+import type { ChatReceipt } from './chat-drafts'
+export { saveDraft } from './chat-drafts'
 
 export function chatRequestId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16))
@@ -48,17 +50,9 @@ export const webTransport: WorkbenchTransport = {
   },
 }
 
-export type Draft = { text?: string; files?: import('antd').UploadFile[]; attempt?: { key: string; id: string; mode?:'steer'|'queue' }; target?: string;
+export type Draft = { version?:number; receipts?:ChatReceipt[]; text?: string; files?: import('antd').UploadFile[]; attempt?: { key: string; id: string; mode?:'steer'|'queue' }; target?: string;
   quote?: {id:string;sender:string;body:string} }
 export type Drafts = Map<string,Draft>
-export function saveDraft(drafts: Drafts | undefined, key: string, change: Partial<Draft>) {
-  if (!drafts || !key) return
-  const updated = { ...drafts.get(key), ...change }
-  drafts.delete(key)
-  if (updated.text || updated.files?.length || updated.attempt || updated.target || updated.quote) drafts.set(key,updated)
-  if (drafts.size>16) drafts.delete(drafts.keys().next().value!)
-}
-
 export type ServerLink = {name:string;origin:string;security:string;state:string;verifiedAt?:number}
 export const ServerLinkContext=createContext<ServerLink|undefined>(undefined)
 export const WorkbenchContext = createContext<{transport: WorkbenchTransport; compact: boolean; drafts?: Drafts; navigation?: Map<string,string>;
@@ -99,46 +93,4 @@ export function useThreadBack(open:boolean, key:string, back:()=>void, layer:'de
   const close=()=>{if(compact && history.state?.vacpThread===key) history.back();else onBack.current()}
   useNativeBack(layer,compact && open,close)
   return close
-}
-
-// Each subscription starts with an authoritative snapshot. Resuming a stream never sends a prompt.
-export function watch(transport: WorkbenchTransport, path: string, data: (text: string) => void, lost: (attempt:number)=>void = () => {}, keepInBackground = false) {
-  let stopped = false
-  let epoch = 0
-  let failures = 0
-  let timer: ReturnType<typeof setTimeout>
-  let close = () => {}
-  function connect() {
-    clearTimeout(timer)
-    const current = ++epoch
-    close()
-    if (stopped || (!keepInBackground && document.visibilityState === 'hidden') || navigator.onLine===false) return
-    close = transport.subscribe(path, text => {
-      if (stopped || current!==epoch) return
-      failures=0
-      data(text)
-    }, () => {
-      if (stopped || current!==epoch) return
-      clearTimeout(timer)
-      lost(++failures)
-      const backoff = Math.min(1000 * 2 ** (failures-1), 30000)
-      timer = setTimeout(connect, backoff)
-    })
-  }
-  const resume = () => { failures=0; lost(0); connect() }
-  const restart = () => { failures=0;resume() }
-  connect()
-  if (!keepInBackground) document.addEventListener('visibilitychange', resume)
-  window.addEventListener('vacp-reconnected',restart)
-  window.addEventListener('online', resume)
-  window.addEventListener('offline', resume)
-  return () => {
-    stopped = true
-    clearTimeout(timer)
-    close()
-    document.removeEventListener('visibilitychange',resume)
-    window.removeEventListener('vacp-reconnected',restart)
-    window.removeEventListener('online',resume)
-    window.removeEventListener('offline',resume)
-  }
 }

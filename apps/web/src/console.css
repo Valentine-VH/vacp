@@ -111,6 +111,21 @@ body { margin: 0; background: #f4f6fb; }
 }
 .console-shell--workspace .console-content { grid-area: 2 / 2; }
 .console-page-stack { width: 100%; }
+
+@media (min-width: 761px) {
+  .console-shell:is([data-section="chat"], .console-shell--workspace[data-section="agent-teams"]) {
+    height: 100dvh;
+    grid-template: auto minmax(0, 1fr) / clamp(144px, 11vw, 168px) minmax(0, 1fr);
+
+    .console-header { min-height: 48px; padding: 6px 14px; }
+    .console-navigation { padding-inline: 8px; }
+    .console-navigation > .console-brand { height: 48px; margin-bottom: 4px; }
+    .console-content { min-height: 0; max-width: none; padding: 0; overflow: auto; }
+    .console-page-stack { display: flex; height: 100%; gap: 8px; }
+    .console-page-stack > .ant-space-item { display: contents; }
+  }
+}
+
 .console-workspace-select { width: 230px; }
 .console-shell .console-mobile-brand,
 .console-mobile-nav,

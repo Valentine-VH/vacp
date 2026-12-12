@@ -4,8 +4,7 @@ export type RoundMessage = {seq:number;role:'user'|'assistant';text:string;turn?
   reasoning?:string;toolCalls?:{name:string;detail?:string}[];usage?:TokenUsage}
 type RoundEvent = {seq:number;type:string;turn?:number}
 type ProgressEvent = RoundEvent & {callId?:string;name?:string;detail?:string;duration?:number;result?:string}
-type ProgressItem = {kind:'note';seq:number;text:string} |
-  {kind:'tool';seq:number;name:string;detail?:string;duration?:number;status?:'loading'|'error'|'success'} |
+type ProgressItem = {kind:'tool';seq:number;name:string;detail?:string;duration?:number;status?:'loading'|'error'|'success'} |
   {kind:'agent';seq:number;name:string;detail?:string;duration?:number;status?:'loading'|'error'|'success'} |
   {kind:'command';seq:number;name:string;detail?:string;status?:'loading'|'error'|'success'} |
   {kind:'compaction';seq:number;duration?:number;failed:boolean}
@@ -13,13 +12,13 @@ type ProgressItem = {kind:'note';seq:number;text:string} |
 /** 子代理类工具：DSH 的 subagent / subagent_fork / workflow，展示上与普通工具区分。 */
 const agentTools=new Set(['subagent','subagent_fork','workflow'])
 
-export function dshProgress(notes:readonly RoundMessage[],rows:readonly ProgressEvent[],active:boolean) {
+export function dshProgress(replies:readonly RoundMessage[],rows:readonly ProgressEvent[],active:boolean) {
   const calls=new Map(rows.filter(row=>row.type==='tool/call' && row.callId).map(row=>[row.callId,row]))
   const completed=new Set(rows.filter(row=>row.type==='tool/result' && row.callId).map(row=>row.callId))
   // 工具参数摘要：trace entry.detail 优先，缺失时按名称从消息 toolCalls 回填。
   const details=new Map<string,string>()
-  for (const note of notes) for (const call of note.toolCalls??[]) if (call.detail && !details.has(call.name)) details.set(call.name,call.detail)
-  const items:ProgressItem[]=notes.map(({seq,text})=>({kind:'note',seq,text}))
+  for (const reply of replies) for (const call of reply.toolCalls??[]) if (call.detail && !details.has(call.name)) details.set(call.name,call.detail)
+  const items:ProgressItem[]=[]
   const commandRuns:{item:Extract<ProgressItem,{kind:'command'}>;name:string}[]=[]
   for (const row of rows) {
     if (row.type==='compaction/end') {
@@ -97,7 +96,8 @@ export function groupDshRounds<T extends RoundMessage>(messages:readonly T[], tr
     const candidate=replies.filter(message=>message.text.trim()).at(-1)
     const outputLimited=replies.some(message=>message.outputLimited)
     const answer=candidate && (!candidate.tools || outputLimited) ? candidate : undefined
-    return {...group,replies,answer,outputLimited,progress:replies.filter(message=>message!==answer && message.text.trim())}
+    const text=replies.map(message=>message.text).filter(text=>text.trim()).join('\n\n')
+    return {...group,replies,answer,outputLimited,text}
   })
 }
 

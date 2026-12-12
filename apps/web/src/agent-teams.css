@@ -37,3 +37,32 @@ button.agent-teams-member:focus-visible { outline:2px solid #5955c9; outline-off
 
 .chat-channel-switch { margin-block-end: 12px; }
 .mw-page:has(.mobile-thread-open) .chat-channel-switch { display: none; }
+
+.team-task-card {
+  min-width:0; max-width:100%; overflow-wrap:anywhere;
+  border:1px solid var(--ant-color-border-secondary,#dce2ea); border-radius:8px;
+  background:var(--ant-color-fill-quaternary,#f8f9fb);
+}
+.team-task-toggle {
+  display:flex; width:100%; min-height:36px; align-items:center; gap:12px; justify-content:space-between;
+  padding:6px 10px; border:0; border-radius:8px; background:transparent;
+  text-align:start; color:inherit; font:inherit; cursor:pointer;
+}
+.team-task-toggle:focus-visible { outline:2px solid var(--ant-color-primary,#315bd6); outline-offset:-2px; }
+.team-task-toggle[aria-expanded="true"] > .anticon { transform:rotate(180deg); }
+.team-task-toggle > .anticon { flex:none; font-size:11px; }
+.team-task-summary,.team-task-assignee { display:flex; min-width:0; flex-wrap:wrap; align-items:baseline; gap:2px 9px; }
+.team-task-summary small { width:100%; }
+.team-task-summary small,.team-task-input,.team-task-id { color:var(--ant-color-text-secondary,#53617a); }
+.team-task-card [data-state="running"] { color:var(--ant-color-primary-text,#315bd6); }
+.team-task-card [data-state="failed"],.team-task-card [data-state="expired"] { color:var(--ant-color-error-text,#b63b38); }
+.team-task-details { padding:8px 10px; border-top:1px solid var(--ant-color-border-secondary,#dce2ea); }
+.team-task-details summary { cursor:pointer; }
+.team-task-assignments { list-style:none; margin:0; padding:0; }
+.team-task-assignments li { min-width:0; }
+.team-task-assignments > li + li { border-top:1px solid var(--ant-color-border-secondary,#dce2ea); margin-top:8px; padding-top:8px; }
+.team-task-assignee { font-size:13px; }
+.team-task-input { margin:3px 0; white-space:pre-wrap; }
+.team-task-id { display:block; font-size:12px; }
+.team-task-actions { display:flex; align-items:center; gap:4px; }
+@media (pointer:coarse) { .team-task-toggle { min-height:44px; } }

@@ -10,7 +10,11 @@ import type { PoolClient } from 'pg'
 
 type Context = {dshTeamwork?:boolean;workspaceId:string;roomId:string;messageId:string;targetAgentId:string;requestedByUserId:string;binding?:'fixed'|'task';canDelegate?:boolean;delegated?:boolean}
 type TeamTask = {id:string;input:string;context:Context;parentId:string|null;workspace:string;lease:string}
-type Assignment = {targetAgentId:string;input:string}
+type Role = {id:string;name:string}
+type Peer = {id:string;node_id:string;host:string|null;roleCapable:boolean;name:string;binding:'fixed'|'task';duty:'worker'|'reviewer';
+  instructions:string;config_version:number;roles:Role[];online:boolean;busy:boolean}
+type Roster = {leaderName:string;roles:Role[];peers:Peer[]}
+type Delegation = {input:string;peer:Peer;role?:Role}
 
 // Recheck room membership and device sharing both when offering a repair and when
 // accepting it. Existing file metadata (including expired files) is never revived.
@@ -60,29 +64,89 @@ export async function restoreTeamImages(node:string,task:string,files:unknown[])
 
 // Look up logical members, including several sessions hosted by the same device.
 // The human who started this task must still be allowed to use both ends.
-async function collaborators(db:PoolClient, context:Context) {
-  const {rows}=await db.query(`
-    SELECT a.member_id AS id,a.node_id,a.display_name AS name,a.binding,a.duty,a.instructions,a.config_version,
+async function collaborators(db:PoolClient, context:Context):Promise<Roster|undefined> {
+  const {rows:[leader]}=await db.query<{name:string;roles:Role[]}>(`
+    SELECT leader.display_name AS name,
       (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',role.id,'name',role.name) ORDER BY role.name),'[]'::jsonb)
-        FROM vacp_team_roles role WHERE role.room_id=r.id AND role.id=ANY(a.role_ids)) AS roles,
-      leader.display_name AS leader_name,n.last_seen>now()-interval '20 seconds' AS online
+       FROM vacp_team_roles role WHERE role.room_id=r.id) AS roles
     FROM vacp_chat_rooms r JOIN vacp_chat_people p ON p.room_id=r.id AND p.user_id=$3
     JOIN vacp_effective_members m ON m.workspace_id=r.workspace_id AND m.user_id=p.user_id AND m.role<>'viewer'
     JOIN vacp_team_roster_v2 leader ON leader.room_id=r.id AND leader.member_id=$2
     JOIN vacp_available_team_nodes ln ON ln.id=leader.node_id AND ln.workspace_id=r.workspace_id
-    JOIN vacp_team_roster_v2 a ON a.room_id=r.id AND a.member_id<>leader.member_id
-    JOIN vacp_available_team_nodes n ON n.id=a.node_id AND n.workspace_id=r.workspace_id
     WHERE r.id=$1 AND r.kind='group' AND COALESCE(r.leader_member_id,r.leader_node_id)=leader.member_id
-      AND (ln.owner_id=p.user_id OR ln.dsh_team_shared) AND (n.owner_id=p.user_id OR n.dsh_team_shared)
-      AND (a.config_version=0 OR n.dsh_team_members) ORDER BY a.display_name,a.member_id
+      AND (ln.owner_id=p.user_id OR ln.dsh_team_shared)
   `,[context.roomId,context.targetAgentId,context.requestedByUserId])
-  return rows
+  if (!leader) return
+  const {rows:peers}=await db.query<Peer>(`
+    SELECT a.member_id AS id,a.node_id,n.dsh_instance_id AS host,(n.dsh_account_id IS NOT NULL AND n.dsh_team_members) AS "roleCapable",
+      a.display_name AS name,a.binding,a.duty,a.instructions,a.config_version,
+      (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',role.id,'name',role.name) ORDER BY role.name),'[]'::jsonb)
+        FROM vacp_team_roles role WHERE role.room_id=a.room_id AND role.id=ANY(a.role_ids)) AS roles,
+      n.last_seen>now()-interval '20 seconds' AS online, EXISTS (
+        SELECT 1 FROM vacp_mock_tasks active JOIN vacp_mock_nodes host ON host.id=active.node_id
+        WHERE host.dsh_instance_id=n.dsh_instance_id AND active.status='running' AND active.lease_until>=now()
+      ) AS busy
+    FROM vacp_team_roster_v2 a JOIN vacp_available_team_nodes n ON n.id=a.node_id AND n.workspace_id=$4
+    WHERE a.room_id=$1 AND a.member_id<>$2
+      AND (n.owner_id=$3 OR n.dsh_team_shared) AND (a.config_version=0 OR n.dsh_team_members)
+    ORDER BY a.joined_at,a.member_id
+  `,[context.roomId,context.targetAgentId,context.requestedByUserId,context.workspaceId])
+  return {leaderName:leader.name,roles:leader.roles,peers}
+}
+
+function resolveDelegations(actions:unknown,roster:Roster|undefined):Delegation[]|string {
+  const invalid='无法委派，请检查当前房间成员、Leader 和设备执行授权。'
+  if (!roster || !Array.isArray(actions) || actions.length<1 || actions.length>4) return invalid
+  const requests:{input:string;role?:Role;choices:Peer[]}[]=[]
+  for (const action of actions) {
+    if (!action || typeof action.input!=='string' || !action.input.trim() || action.input.length>2000) return invalid
+    const byRole=action.roleId!==undefined
+    if (byRole===(action.targetAgentId!==undefined)) return invalid
+    const key=byRole?action.roleId:action.targetAgentId
+    if (typeof key!=='string' || !uuid.test(key)) return invalid
+    if (action.duty!==undefined && (!byRole || !['worker','reviewer'].includes(action.duty))) return invalid
+    const id=key.toLowerCase()
+    const role=byRole ? roster.roles.find(r=>r.id===id) : undefined
+    if (byRole && !role) return '无法委派，业务角色不在当前房间。'
+    const choices=roster.peers.filter(p=>role
+      ? p.roleCapable && p.roles.some(r=>r.id===id) && (!action.duty || p.duty===action.duty)
+      : p.id===id)
+    const duty=action.duty==='reviewer'?'复核':action.duty==='worker'?'执行':''
+    if (!choices.length) return role ? `缺少可派发的「${role.name}」${duty}成员，请配置成员角色、职责或设备授权后重新发起。` : invalid
+    requests.push({input:action.input.trim(),role,choices})
+  }
+
+  // Resolve the entire (at most four-action) batch before writing any children.
+  // Pin named targets first. Backtrack when a multi-role member is the only fit for another action.
+  const order=requests.map((_,i)=>i).sort((a,b)=>Number(!!requests[a].role)-Number(!!requests[b].role) ||
+    requests[a].choices.length-requests[b].choices.length)
+  const plan:Delegation[]=[]
+  function match(index:number):boolean {
+    if (index===order.length) return true
+    const slot=order[index],{input,role,choices}=requests[slot]
+    const rank=(p:Peer)=>!p.online ? 2 : Number(p.busy || plan.some(entry=>entry.peer.host===p.host))
+    const available=choices.filter(p=>!plan.some(entry=>entry.peer.id===p.id)).sort((a,b)=>rank(a)-rank(b))
+    for (const peer of available) {
+      plan[slot]={input,role,peer}
+      if (match(index+1)) return true
+      delete plan[slot]
+    }
+    return false
+  }
+  if (match(0)) return plan
+  const roles=[...new Set(requests.flatMap(r=>r.role?[r.role.name]:[]))]
+  return roles.length ? `「${roles.join('、')}」可分派成员不足，每人每轮只能接一项，请调整分工或补充成员。` : invalid
 }
 
 export async function delegateTeamDshTask(node:string,id:string,lease:string,actions:unknown) {
   const db=await pool.connect()
   try {
     await db.query('BEGIN')
+    // Roster edits lock the room before touching pending tasks. Take the same order so
+    // configuration changes either precede the match or invalidate the newly queued child.
+    await db.query(`SELECT r.id FROM vacp_chat_rooms r JOIN vacp_chat_messages m ON m.room_id=r.id
+      JOIN vacp_mock_tasks t ON t.id=m.task_id WHERE t.id=$1 AND t.node_id=$2 AND t.lease=$3
+      FOR SHARE OF r`,[id,node,lease])
     const {rows:[parent]}=await db.query<TeamTask>(`
       SELECT id,team_context AS context FROM vacp_mock_tasks
       WHERE id=$1 AND node_id=$2 AND status='running' AND lease=$3 AND lease_until>=now()
@@ -90,33 +154,25 @@ export async function delegateTeamDshTask(node:string,id:string,lease:string,act
         AND NOT team_context ? 'delegated' FOR UPDATE
     `,[id,node,lease])
     if (!parent) {await db.query('COMMIT');return}
-    const peers=await collaborators(db,parent.context)
-    const selected=new Set<string>()
-    const assignments=Array.isArray(actions)?actions as Assignment[]:[]
-    const valid=assignments.length>0 && assignments.length<=4 && assignments.every(item=>{
-      if (!item || typeof item.targetAgentId!=='string' || !uuid.test(item.targetAgentId) ||
-        !peers.some(p=>p.id===item.targetAgentId) || selected.has(item.targetAgentId) ||
-        typeof item.input!=='string' || !item.input.trim() || item.input.length>2000) return false
-      selected.add(item.targetAgentId)
-      return true
-    })
-    if (valid) {
-      for (const assignment of assignments) {
-        const peer=peers.find(p=>p.id===assignment.targetAgentId)!
+    const roster=await collaborators(db,parent.context)
+    const assignments=resolveDelegations(actions,roster)
+    if (typeof assignments!=='string' && roster) {
+      for (const {input,role,peer} of assignments) {
         const child={workspaceId:parent.context.workspaceId,dshTeamwork:parent.context.dshTeamwork,
           roomId:parent.context.roomId,messageId:parent.context.messageId,requestedByUserId:parent.context.requestedByUserId,
           parentTaskId:id,delegatedByAgentId:parent.context.targetAgentId,targetAgentId:peer.id,
-          sender:{kind:'agent',id:parent.context.targetAgentId,displayName:peer.leader_name},
+          sender:{kind:'agent',id:parent.context.targetAgentId,displayName:roster.leaderName},
+          ...(role && {requestedRoleId:role.id,requestedRoleName:role.name}),
           canDelegate:false,dshDelegation:true,memberName:peer.name,memberVersion:peer.config_version,binding:peer.binding,
           duty:peer.duty,roles:peer.roles,instructions:peer.instructions}
         await db.query(`INSERT INTO vacp_mock_tasks (id,node_id,input,is_chat,team_context,dispatch_until,parent_task_id,delegation_key)
           VALUES($1,$2,$3,true,$4,now()+interval '10 minutes',$5,$6)`,
-          [randomUUID(),peer.node_id,assignment.input.trim(),child,id,peer.id])
+          [randomUUID(),peer.node_id,input,child,id,peer.id])
       }
       await db.query(`UPDATE vacp_mock_tasks SET status='queued',lease=NULL,lease_until=NULL,live_text=NULL,live_revision=0,
         team_context=team_context || '{"delegated":true}'::jsonb,dispatch_until=now()+interval '25 minutes' WHERE id=$1`,[id])
     } else {
-      await db.query(`UPDATE vacp_mock_tasks SET status='succeeded',live_text=NULL,runtime_error='无法委派，请检查当前房间成员、Leader 和设备执行授权。' WHERE id=$1`,[id])
+      await db.query(`UPDATE vacp_mock_tasks SET status='succeeded',live_text=NULL,runtime_error=$2 WHERE id=$1`,[id,assignments])
     }
     await db.query('COMMIT')
     teamChanged(parent.context.roomId)
@@ -212,7 +268,7 @@ export async function claimTeamDshTask(node:string) {
         return
       }
     }
-    const peers=task.context.canDelegate && !task.context.delegated ? await collaborators(db,task.context) : []
+    const roster=task.context.canDelegate && !task.context.delegated ? await collaborators(db,task.context) : undefined
     const {rows:childResults}=task.context.delegated ? await db.query(`
       SELECT team_context->>'targetAgentId' AS "memberId",team_context->>'memberName' AS name,input,
         CASE WHEN runtime_error IS NOT NULL THEN 'failed' WHEN status='succeeded' THEN 'completed'
@@ -237,7 +293,8 @@ export async function claimTeamDshTask(node:string) {
     teamChanged(task.context.roomId)
     return {releaseFiles,packet:{id:task.id,lease:task.lease,input:task.input,model,
       outputLimits:{enabled:settings.enabled,maxFiles:settings.maxFiles,maxTotalKiB:settings.maxTotalKiB},context:{...task.context,history,
-      collaborators:peers.map(({id,name,duty,roles,online})=>({id,name,duty,roles,online})),childResults},files:files.map(file=>({
+      ...(roster && {roleDelegation:true,delegationRoles:roster.roles}),
+      collaborators:roster?.peers.map(({id,name,duty,roles,online})=>({id,name,duty,roles,online}))??[],childResults},files:files.map(file=>({
       name:file.name,data:file.content.toString('base64'),
     }))}}
   } catch (error) {

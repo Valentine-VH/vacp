@@ -6,7 +6,7 @@ import { basename, isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createVacpClient } from './account-client.js'
 import { isDshOwner } from './owner.js'
-import { imageBytes, readPresented, syncTeamWorkspaces, isTeamDirectory, sessionTeamwork, recoverTeamImages, runTeamPrompt, teamPresets, teamSessionPrefix, teamStepPolicy } from './team-run.js'
+import { imageBytes, readPresentedPart, syncTeamWorkspaces, isTeamDirectory, sessionTeamwork, recoverTeamImages, runTeamPrompt, teamPresets, teamSessionPrefix, teamStepPolicy } from './team-run.js'
 import { sessionStats, traceEvent, argSummary } from './session-telemetry.js'
 
 const route = '/api/vacp-plugin/conversations'
@@ -21,6 +21,12 @@ const historyWireBudget = 400 * 1024
 // 会话快照默认携带的最近对话轮数；上拉翻页每页的轮数由服务端的 rounds 字段指定。
 const snapshotRounds = 5
 const fileLimit = 256 * 1024
+
+function taggedMessage(entry,scope) {
+  if (typeof scope!=='string' || !/^[a-f0-9]{64}$/.test(scope)) return entry
+  const cacheTag=createHash('sha256').update(JSON.stringify([scope,entry])).digest('hex').slice(0,24)
+  return {...entry,cacheTag}
+}
 
 function streamText(records) {
   return (records ?? []).map(record => record.type === 'text-chunks' ? record.texts.join('')
@@ -59,17 +65,21 @@ function firstText(event) {
 const imageName = /\.(?:png|jpe?g|gif|webp)$/i
 const imageType = /^image\/(?:png|jpeg|gif|webp)$/
 
-function imageParts(event) {
+function attachmentParts(event) {
   if (event?.type === 'deliverables/presented') {
     return (event.data?.files ?? []).slice(0,12).flatMap((file,index)=>
-      typeof file?.path === 'string' && imageName.test(file.path) ? [{index,name:basename(file.path),bytes:0,path:file.path}] : [])
+      typeof file?.path === 'string' && file.path ? [{index,name:basename(file.path),bytes:0,path:file.path,
+        image:imageName.test(file.path),download:true}] : [])
   }
   if (!event || !['user/message','assistant/message'].includes(event.type) ||
       (event.type==='user/message' && event.data?.source?.kind!=='user')) return []
   const source=event.data?.message ?? event.data
   return (source?.content ?? []).slice(0,12).flatMap((part,index)=>{
-    const ref=part.type==='image' ? part.attachment : undefined
-    return imageType.test(ref?.mediaType) ? [{index,name:ref.name??'图片',bytes:ref.bytes,ref}] : []
+    const ref=part.attachment
+    if (!ref) return []
+    const image=part.type==='image' && imageType.test(ref.mediaType)
+    if (!image && part.type!=='file') return []
+    return [{index,name:ref.name??(image?'图片':'附件'),bytes:ref.bytes,ref,image,download:event.type==='assistant/message'}]
   })
 }
 
@@ -93,9 +103,9 @@ function message(record) {
   if (event.type === 'user/message' && event.data?.source?.kind !== 'user') return
   const text = firstText(event).slice(0, textLimit)
   const source = event.data?.message ?? event.data
-  const files = (source?.content ?? []).filter(part => part.type === 'file' && part.attachment)
-    .slice(0, 12).map(({ attachment }) => ({ name: attachment.name, bytes: attachment.bytes }))
-  files.push(...imageParts(event).map(({index,name,bytes})=>({name,bytes,image:index})))
+  const files = attachmentParts(event).map(({index,name,bytes,image,download})=>({
+    name,bytes,...(image ? {image:index} : {}),...(download ? {file:index} : {}),
+  }))
   const tools = source?.content?.some(part=>part.type==='tool-call') === true
   const thinking = source?.content?.some(part=>part.type==='reasoning') === true
   if (!text && !files.length && !tools && !thinking) return
@@ -195,7 +205,7 @@ async function sessionFiles(fileUploads,sessionId,files,signal,valid) {
   return content
 }
 
-export function connectDshChannel(controller, fileUploads, account, id, shares, isAvailable, instance, teamDirectory, canCreate, createSession, listGroups, prepareSessionModel, getPermissions, allowLocalResources, questions, teamControl, chatControl, renameSession, archiveSession, commandsService) {
+export function connectDshChannel(controller, fileUploads, account, id, shares, isAvailable, instance, teamDirectory, canCreate, createSession, listGroups, prepareSessionModel, getPermissions, allowLocalResources, questions, teamControl, chatControl, renameSession, archiveSession, commandsService, imageCapability, requestOutcome) {
   const url = new URL('/api/v1/dsh-connector/ws', account.address)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   let socket
@@ -265,7 +275,8 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     }
   }
 
-  async function follow({ id, session, owner }, connection) {
+  async function follow({ id, session, owner, cacheScope, known }, connection) {
+    const cached=new Set(Array.isArray(known) ? known.slice(0,32) : [])
     const abort = new AbortController()
     watches.set(id, { abort, session, owner:owner===true })
     const emit = frame => {
@@ -343,9 +354,15 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           // Leave room for one complete history entry even when JSON heavily escapes the draft.
           while (Buffer.byteLength(JSON.stringify(draft))>96*1024) draft=draft.slice(0,Math.floor(draft.length/2))
           // 快照只带最近 5 轮对话；更早的内容由 Web/App 上拉时按轮向宿主补取。
-          const {messages}=trimToRounds(transcriptPage(frame.records,96,
+          const tail=trimToRounds(transcriptPage(frame.records,24,
             historyWireBudget-Buffer.byteLength(JSON.stringify(draft))).messages,snapshotRounds)
-          emit({ type: 'snapshot', messages,draft,
+          const retained=[]
+          const messages=tail.messages.map(entry=>taggedMessage(entry,cacheScope)).filter(entry=>{
+            if (!entry.cacheTag || !cached.has(entry.cacheTag)) return true
+            retained.push({seq:entry.seq,cacheTag:entry.cacheTag})
+            return false
+          })
+          emit({ type: 'snapshot', messages,draft,...(retained.length?{retained}:{}),
             thinking,
             running: Boolean(attempt) || latestTurn?.event.type === 'turn/start',
             ...(latestTurn?.event.type==='turn/end' ? turnOutcome(latestTurn.event) : {}) })
@@ -364,7 +381,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
             refreshStats()
           }
           const entry = message(frame)
-          if (entry) emit({ type: 'message', message: entry })
+          if (entry) emit({ type: 'message', message: taggedMessage(entry,cacheScope) })
           // 队列只在收件箱增删与回合边界后重读；投递中的引导不需要新帧。
           if (['agent/inbox/spliced','user/message','turn/start','turn/end'].includes(frame.event?.type)) refreshQueue()
           if (frame.event?.type === 'turn/start') emit({ type: 'activity' })
@@ -415,7 +432,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
   // upper seq bound (the oldest seq the viewer already holds); the reply carries the
   // next page cursor so the server can keep paging without exposing host internals.
   // `rounds`（v3）：按「轮」取数——一轮从用户消息开始；旧服务端不带该字段时仍按消息条数计页。
-  async function historyPage({id,session,before,limit,rounds},connection) {
+  async function historyPage({id,session,before,after,limit,rounds,cacheScope},connection) {
     const signal=AbortSignal.timeout(9000)
     const valid=()=>!signal.aborted && !disposed && socket===connection && online && allowed(session)
     if (!valid()) return
@@ -430,15 +447,16 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     }
     if (socket!==connection || !online || disposed || !page || !Array.isArray(page.records)) return
     const base=transcriptPage(page.records,96)
-    const {messages,before:next,trimmed}=Number.isSafeInteger(rounds) && rounds>=1 && rounds<=12
+    const portion=Number.isSafeInteger(rounds) && rounds>=1 && rounds<=12
       ? trimToRounds(base.messages,rounds) : base
+    const next=portion.trimmed ? portion.before : base.before
     send({type:'history-response',id,session,
-      messages,
-      hasMore:trimmed || page.hasMore===true && page.records.length>0,
+      messages:portion.messages.filter(entry=>!Number.isSafeInteger(after) || entry.seq>after).map(entry=>taggedMessage(entry,cacheScope)),
+      hasMore:portion.trimmed || base.trimmed || page.hasMore===true && page.records.length>0,
       ...(Number.isSafeInteger(next) ? {before:next} : {})})
   }
 
-  async function modelRequest({id,session,selection,permission,teamwork,image,rename,archive,owner},connection) {
+  async function modelRequest({id,session,selection,permission,teamwork,image,file,rename,archive,owner},connection) {
     const signal=AbortSignal.timeout(9000)
     const valid=()=>!signal.aborted && !disposed && socket===connection && online && allowed(session)
     if (!valid()) return
@@ -457,23 +475,33 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           result=await renameSession(session,rename.trim(),valid)
           await publish()
         }
-      } else if (image) {
-        const {seq,index,maxBytes}=image
+      } else if (image || file) {
+        const {seq,index,maxBytes}=file ?? image
         if (!Number.isSafeInteger(seq) || seq<0 || !Number.isInteger(index) || index<0 || index>=12 ||
             !Number.isSafeInteger(maxBytes) || maxBytes<1 || maxBytes>fileLimit) return
         const {records}=await controller.page({address:{kind:'session',sessionId:session},throughSeq:seq,maxMessages:1},signal)
         const event=records.find(record=>record.event?.seq===seq)?.event
-        const part=imageParts(event).find(item=>item.index===index)
-        if (part?.ref && part.bytes<=maxBytes && valid()) {
+        const part=attachmentParts(event).find(item=>item.index===index && (file ? item.download : item.image))
+        let data, totalBytes
+        if (file?.info && part?.ref && valid()) result={name:part.name,bytes:part.bytes}
+        else if (part?.ref && part.bytes<=maxBytes && valid()) {
           const stored=await controller.attachment({sessionId:session,attachment:part.ref},signal)
-          result=stored.data
-        } else if (part?.path && valid()) {
+          data=stored.data
+        } else if (part?.path && Number.isSafeInteger(event.time) && valid()) {
           const {items}=await controller.list({},signal)
           const cwd=items.find(item=>item.sessionId===session)?.cwd
-          if (cwd && isAbsolute(cwd) && valid())
-            result=(await readPresented(cwd,part.path,maxBytes,event.time+1)).toString('base64')
+          if (cwd && isAbsolute(cwd) && valid()) {
+            const prefix=file?.preview===true && /\.(?:txt|md|json|csv|tsv|log|ya?ml)$/i.test(part.name)
+            const chunk=file?.offset!==undefined
+            const read=await readPresentedPart(cwd,part.path,file?.info?0:prefix?Math.min(65536,maxBytes):maxBytes,event.time+1,prefix || file?.info===true || chunk,file?.offset??0)
+            if(file?.info)result={name:part.name,bytes:read.bytes,version:read.version}
+            else if(chunk)result=file.version===read.version ? {name:part.name,data:read.buffer.toString('base64')} : null
+            else data=read.buffer.toString('base64')
+            if(prefix)totalBytes=read.bytes
+          }
         }
-        if (typeof result!=='string' || result.length>Math.ceil(maxBytes/3)*4 || !imageBytes({data:result})) result=null
+        if (typeof data==='string' && data.length<=Math.ceil(maxBytes/3)*4)
+          result=file ? {name:part.name,data,...(totalBytes===undefined?{}:{bytes:totalBytes})} : imageBytes({data}) ? data : null
       } else if (typeof teamwork==='boolean') {
         result={teamwork:await sessionTeamwork(controller,session,teamwork,signal,valid)}
       } else if (permission!==undefined) {
@@ -522,6 +550,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           result={teamwork,current:current??null,fallback:catalogue.default??null,
             groups:catalogue.groups.map(group=>({id:group.id,name:group.name,models:group.models.map(model=>({
               id:model.id,name:model.name,reasoning:model.reasoning,
+              supportsImage:imageCapability?.(group.id,model.id) ?? (Array.isArray(model.input)?model.input.includes('image'):undefined),
             }))})),
             ...(currentPermission?{permissions:{current:currentPermission,
               options:options.map(({value,name})=>({id:value,name}))}}:{})}
@@ -693,6 +722,8 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       else if (result.assignments) assignments=result.assignments
       else {text=result.text;files=result.files}
     } catch (error) {
+      if (error?.code==='VACP_MODEL_AUTH') reason='model-auth'
+      if (error?.code==='VACP_TURN_FAILED') reason='turn-failed'
       if (error?.code==='VACP_MODEL') reason='model'
       if (error?.code==='VACP_TEAMWORK') reason='teamwork'
       if (error?.code==='VACP_TEAM_PERMISSION') reason=job.context?.duty==='reviewer'?'read-only':'team-permission'
@@ -727,9 +758,9 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     }
     renewHeartbeat()
     connection.onopen = () => send({ type: 'hello', v: 1, workspace: id, token: account.token, files: true, instance,
-      steer:true,chatImages:typeof controller.page==='function' && typeof controller.attachment==='function',
+      steer:true,chatFileInfo:true,chatFiles:typeof controller.page==='function',chatImages:typeof controller.page==='function' && typeof controller.attachment==='function',
       history:typeof controller.page==='function',
-      historyRounds:typeof controller.page==='function',
+      statusAck:Boolean(requestOutcome && controller.page),historyRounds:typeof controller.page==='function',
       renameChat:typeof controller.rename==='function' && Boolean(renameSession),
       archiveChat:Boolean(archiveSession),
       team:!teamControl && Boolean(teamDirectory),teamFiles:Boolean(teamDirectory),teamMembers:Boolean(teamDirectory),
@@ -783,6 +814,13 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           send({type:'model-response',id:msg.id,result:accepted})
         }
         if (msg.type === 'model-request') void modelRequest(msg,connection)
+        if (msg.type==='status-request') {
+          const reply=checked=>{
+            if (!disposed && socket===connection) send({type:'status-response',id:msg.id,checked:checked===true})
+          }
+          if (!allowed(msg.session) || !requestOutcome) reply(false)
+          else void Promise.resolve(requestOutcome(msg.session)).then(reply,()=>reply(false))
+        }
         if (msg.type === 'history-request') void historyPage(msg,connection)
         if (msg.type === 'create') void create(msg, connection)
         if (msg.type === 'team-prompt') void executeTeam(msg,connection)
@@ -958,6 +996,7 @@ export function mountQuestionBridge(ctx,connected) {
 
 export function mountRemoteConversations(ctx, readAccount, run, instance, prepareSessionModel, allowLocalResources=()=>true) {
   const key = 'vacp-remote/' + ctx.profileContext.name
+  const outcomesKey = 'vacp-outcomes/' + ctx.profileContext.name
   const connected = new Map()
   const questions=mountQuestionBridge(ctx,connected)
   // 运行时探测宿主命令服务：避免 inject 硬依赖，服务缺席时斜杠命令能力位为 false。
@@ -972,6 +1011,18 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
   let webConfigAllowed = true
   let memberPermissionGroups = new Set()
   let shareUngrouped = false
+  let imageLimits=new Map()
+  const outcomes = new Map()
+  let outcomeWrites=Promise.resolve()
+  function persistOutcomes() {
+    if (!identity) return
+    const owner=identity
+    const entries=Array.from(outcomes,([id,item])=>[id,item.value,item.stamp])
+      .filter(([,value,stamp])=>value && Number.isFinite(stamp)).sort((a,b)=>b[2]-a[2]).slice(0,2000)
+    outcomeWrites=outcomeWrites.then(()=>ctx.credentials.modifyRecord(outcomesKey,async()=>({
+      kind:'grant',payload:{owner,entries}
+    }))).catch(()=>ctx.logger?.warn?.('无法保存会话状态'))
+  }
   let nativeEntries = new Map()
   let exposed = new Map()
   let workspaceCatalogues = new Map()
@@ -1070,14 +1121,70 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
     refreshSoon()
   }, { global: true })
   // 执行中（蓝点）：宿主推送每个 Agent 的运行态翻转，更新目录条目后立即重推。
-  ctx.on('api-session/status', (session, running) => {
+  ctx.on('api-session/status', async (session, running) => {
     if (typeof session!=='string' || typeof running!=='boolean') return
+    if (running && outcomes.delete(session)) persistOutcomes()
     const entry = nativeEntries.get(session)
     if (entry && entry.running!==running) {
       nativeEntries.set(session,{...entry,running})
       refreshSoon()
     } else if (!entry && running) refreshSoon()
+    if (!entry || running) return
+    outcomes.delete(session)
+    await readLastOutcome(session)
   }, { global: true })
+
+  async function readLastOutcome(session) {
+    const entry=nativeEntries.get(session)
+    if (!entry || entry.running || !ctx.sessionController?.page) return false
+    const known=outcomes.get(session)
+    if (known && known.stamp===entry.updatedAt) {
+      if (known.reading) return known.reading
+      if (known.checked) return true
+    }
+    const pending={stamp:entry.updatedAt,checked:false}
+    outcomes.set(session,pending)
+    pending.reading=(async()=>{
+      try {
+        const page=await ctx.sessionController.page({address:{kind:'session',sessionId:session},maxMessages:8},AbortSignal.timeout(8000))
+        if (outcomes.get(session)!==pending || nativeEntries.get(session)?.updatedAt!==pending.stamp) return false
+        const last=page.records.findLast(record=>['turn/start','turn/end'].includes(record.event?.type))
+        if (last?.event.type==='turn/end') {
+          const {result}=turnOutcome(last.event)
+          pending.value=['forked','unknown'].includes(result) ? undefined : result==='completed' ? 'completed' : 'error'
+        }
+        pending.checked=true
+        if (pending.value) {
+          persistOutcomes()
+          syncConnections()
+        }
+        return true
+      } catch { return false }
+    })()
+    try { return await pending.reading }
+    finally { delete pending.reading }
+  }
+
+  let checkingHistory=false
+  async function fillRecentOutcomes() {
+    if (checkingHistory || !ctx.sessionController?.page) return
+    checkingHistory=true
+    try {
+      const owner=identity
+      const recent=new Map()
+      for (const catalogue of exposed.values()) {
+        for (const entry of catalogue.values()) recent.set(entry.id,entry)
+      }
+      for (const entry of [...recent.values()].sort((a,b)=>b.updatedAt-a.updatedAt).slice(0,50)) {
+        if (disposed || identity!==owner) break
+        if (![...exposed.values()].some(rows=>rows.has(entry.id))) continue
+        // A failed background read is retried only when that row is requested.
+        const current=nativeEntries.get(entry.id)
+        if (current && !current.running && outcomes.get(entry.id)?.stamp!==current.updatedAt) await readLastOutcome(entry.id)
+      }
+    } finally { checkingHistory=false }
+  }
+
   // 命令目录变化：各链接自行去抖后重推活跃会话的 commands 帧。
   ctx.on('commands/change', () => { for (const link of connected.values()) link.commandsChanged?.() }, { global: true })
 
@@ -1170,7 +1277,9 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
         membersCanChangePermissions:workspaceShared && memberPermissionGroups.has(group.id)})
     }
     exposed = new Map([...workspaces].map(scope=>[scope,new Map()]))
-    for (const [id, entry] of nativeEntries) {
+    for (const [id, nativeEntry] of nativeEntries) {
+      const known=outcomes.get(id)
+      const entry={...nativeEntry,outcome:known?.stamp===nativeEntry.updatedAt ? known?.value : undefined}
       if (!isAvailable(id)) continue
       const groups = memberships.get(id)
       if (groups) {
@@ -1199,6 +1308,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
         catalogue.push({id:ungrouped,name:'未分组',canCreate:creationScopes.has(scope)})
       }
     }
+    void fillRecentOutcomes()
     workspaceCatalogues = catalogues
     const needsConnection=id=>workspaces.has(id) && (catalogues.get(id)?.length || teamSettings.get(id)?.enabled ||
       (webConfigAllowed && id!==defaultScope) || exposed.get(id)?.size)
@@ -1260,7 +1370,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
             await ctx.workspaceRegistry.archiveSession(session)
             return true
           } finally {archiving=false}
-        }) : undefined, commandsService))
+        }) : undefined, commandsService,(provider,model)=>imageLimits.get(provider)?.[model]?.supportsImage,readLastOutcome))
       }
     }
   }
@@ -1307,9 +1417,21 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
       roomSnapshot=undefined
       roomDirectories=new Map()
       if (fingerprint) await refreshNative().catch(()=>{})
+      outcomes.clear()
+      if (fingerprint) {
+        await outcomeWrites
+        const cache=await ctx.credentials.readRecord(outcomesKey).catch(()=>undefined)
+        if (cache?.payload?.owner===fingerprint) {
+          for (const [id,value,stamp] of cache.payload.entries??[]) {
+            const entry=nativeEntries.get(id)
+            if (entry && !entry.running && entry.updatedAt===stamp && ['completed','error'].includes(value)) outcomes.set(id,{value,stamp,checked:true})
+          }
+        }
+      }
       identity = fingerprint
       if (fingerprint) await discardGroupedGrants()
     }
+    imageLimits=new Map(spaces.map(space=>['vacp-'+space.id,space.modelLimits]))
     account = current
     if (current) await reconcileRooms(spaces).catch(error=>ctx.logger?.warn?.('VACP Team 工作区同步失败：'+error.message))
     workspaces = new Set(current ? [defaultScope,...spaces.filter(space=>space.role!=='viewer').map(space=>space.id)] : [])

@@ -13,11 +13,14 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@vacp/mobile-ui": "workspace:*",
     "@ant-design/icons": "6.3.4",
     "@ant-design/x": "2.10.0",
     "@ant-design/x-markdown": "2.10.0",
+    "@vacp/mobile-ui": "workspace:*",
     "antd": "^6",
+    "fflate": "^0.8.4",
+    "js-sha256": "0.11.1",
+    "pdfjs-dist": "^6.5.438",
     "react": "^19",
     "react-dom": "^19"
   },

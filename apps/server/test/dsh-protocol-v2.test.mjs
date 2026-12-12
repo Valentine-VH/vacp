@@ -6,6 +6,7 @@ import test from 'node:test'
 import { WebSocket } from 'ws'
 import { DshConversationsController, installDshConnector } from '../dist/dsh-conversations.js'
 import { pool } from '../dist/database.js'
+import {devices,deviceKey} from '../dist/agent-presence.js'
 import { digest } from '../dist/crypto.js'
 
 // 协议 v2 中继测试：fake 设备 WebSocket 直连 connector（不依赖插件实现），
@@ -31,7 +32,7 @@ test('v2 relay: capability bits, frame validation, queue edit/remove, command an
   })
   const api=new DshConversationsController()
   const server=createServer((request,response)=>{
-    api.stream(request,{raw:response,hijack(){}},undefined,'device','session').catch(()=>{
+    api.stream(request,{raw:response,hijack(){}},undefined,'device','session',new URL(request.url,'http://localhost').searchParams.get('known')??undefined).catch(()=>{
       response.writeHead(404);response.end()
     })
   }).listen(0,'127.0.0.1')
@@ -67,7 +68,7 @@ test('v2 relay: capability bits, frame validation, queue edit/remove, command an
     state.sockets=sockets
     return state
   }
-  const full={steer:true,queueDock:true,queueEdit:true,slashCommands:true,forkChat:true,stopChat:true}
+  const full={statusAck:true,steer:true,queueDock:true,queueEdit:true,slashCommands:true,forkChat:true,stopChat:true}
   const v2=connect(tokenA,'session',full)
   const legacy=connect(tokenB,'legacy',{steer:true,queueDock:true})
   const quiet=connect(tokenC,'quiet',{steer:true,queueDock:true,queueEdit:true,forkChat:true,slashCommands:true})
@@ -101,6 +102,20 @@ test('v2 relay: capability bits, frame validation, queue edit/remove, command an
     {status:409})
   await assert.rejects(api.steerQueued(req(ownerCookie),undefined,'legacy','legacy',{itemId:'q1',action:'remove'}),{status:409})
 
+  await t.test('status refresh distinguishes checked, busy and unacknowledged legacy requests',async()=>{
+    v2.respond=msg=>({type:'status-response',id:msg.id,checked:true})
+    assert.deepEqual(await api.refreshStatus(req(ownerCookie),undefined,'device','session'),{requested:true,checked:true})
+    assert.match(v2.requests.at(-1).id,/^[a-f0-9-]{36}$/)
+    v2.respond=msg=>({type:'status-response',id:msg.id,checked:false})
+    assert.deepEqual(await api.refreshStatus(req(ownerCookie),undefined,'device','session'),{requested:true,checked:false})
+    assert.deepEqual(await api.refreshStatus(req(ownerCookie),undefined,'legacy','legacy'),{requested:true,checked:false})
+    const device=devices.get(deviceKey('default','device'))
+    Object.defineProperty(device.ws,'bufferedAmount',{value:Number.MAX_SAFE_INTEGER,configurable:true})
+    try {
+      assert.deepEqual(await api.refreshStatus(req(ownerCookie),undefined,'device','session'),{requested:false,checked:false})
+      assert.equal(device.statusQueries.size,0)
+    } finally { delete device.ws.bufferedAmount }
+  })
   // ---- PUT queue：steer 向后兼容（不带 action 字段）----
   v2.respond=msg=>({type:'receipt',id:msg.id,status:'accepted'})
   assert.deepEqual(await api.steerQueued(req(ownerCookie),undefined,'device','session',{itemId:'q1'}),{status:'accepted'})
@@ -177,7 +192,10 @@ test('v2 relay: capability bits, frame validation, queue edit/remove, command an
   // ---- SSE：commands / draft reasoning / message / trace 帧校验与转发 ----
   const abort=new AbortController()
   t.after(()=>abort.abort())
-  const response=await fetch('http://127.0.0.1:'+port,{headers:req(ownerCookie).headers,signal:abort.signal})
+  const cachedMessage={seq:11,role:'user',text:'cached'}
+  const scope=digest(JSON.stringify(['owner','default','device','session']))
+  const tag=digest(JSON.stringify([scope,cachedMessage])).slice(0,24)
+  const response=await fetch('http://127.0.0.1:'+port+'/?known='+tag,{headers:req(ownerCookie).headers,signal:abort.signal})
   assert.equal(response.status,200)
   const reader=response.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer=''
@@ -195,6 +213,16 @@ test('v2 relay: capability bits, frame validation, queue edit/remove, command an
   assert.ok(v2.watch,'device did not receive watch')
   const send=frame=>v2.ws.send(JSON.stringify({type:'frame',id:v2.watch,frame}))
   assert.equal((await next()).type,'snapshot')
+  send({type:'snapshot',messages:[cachedMessage,{seq:12,role:'assistant',text:'new'}],draft:''})
+  const delta=await next()
+  assert.deepEqual(delta.retained,[11])
+  assert.deepEqual(delta.messages.map(row=>row.seq),[12])
+  send({type:'snapshot',messages:[{...cachedMessage,text:'edited'}],draft:''})
+  const revision=await next()
+  assert.equal(revision.messages[0].text,'edited')
+  assert.notEqual(revision.messages[0].cacheTag,tag)
+  send({type:'snapshot',messages:[],retained:[{seq:11,cacheTag:tag}],draft:''})
+  assert.deepEqual((await next()).retained,[11])
   // commands 帧：非法项（name 不匹配 / 缺 description）逐项丢弃，超长 hint 仅丢弃该字段。
   send({type:'commands',items:[
     {name:'compact',description:'压缩上下文',hint:'/compact'},
@@ -216,14 +244,20 @@ test('v2 relay: capability bits, frame validation, queue edit/remove, command an
     reasoning:'推理正文',
     toolCalls:[{name:'bash',detail:'ls -la'},{name:''},{detail:'only-detail'},{name:'y'.repeat(101)},{name:'ok',detail:'d'.repeat(201)},'junk'],
     usage:{inputTokens:11,outputTokens:22,reasoningTokens:5,cacheReadTokens:-1,cacheWriteTokens:1.5,totalTokens:999}}})
-  assert.deepEqual(await next(),{type:'message',message:{seq:1,role:'assistant',text:'回答',reasoning:'推理正文',
+  async function nextTaggedMessage() {
+    const frame=await next()
+    const {cacheTag,...message}=frame.message
+    assert.equal(cacheTag,digest(JSON.stringify([scope,message])).slice(0,24))
+    return {...frame,message}
+  }
+  assert.deepEqual(await nextTaggedMessage(),{type:'message',message:{seq:1,role:'assistant',text:'回答',reasoning:'推理正文',
     toolCalls:[{name:'bash',detail:'ls -la'},{name:'ok'}],
     usage:{inputTokens:11,outputTokens:22,reasoningTokens:5}}})
   // reasoning 超长（>16000）与 user 消息携带扩展 → 字段丢弃。
   send({type:'message',message:{seq:2,role:'assistant',text:'a',reasoning:'r'.repeat(16001)}})
-  assert.deepEqual(await next(),{type:'message',message:{seq:2,role:'assistant',text:'a'}})
+  assert.deepEqual(await nextTaggedMessage(),{type:'message',message:{seq:2,role:'assistant',text:'a'}})
   send({type:'message',message:{seq:3,role:'user',text:'q',reasoning:'r',toolCalls:[{name:'bash'}],usage:{inputTokens:1}}})
-  assert.deepEqual(await next(),{type:'message',message:{seq:3,role:'user',text:'q'}})
+  assert.deepEqual(await nextTaggedMessage(),{type:'message',message:{seq:3,role:'user',text:'q'}})
   // trace：command/run（name 必填，detail ≤200）与 command/done（result 必填 completed|error）。
   send({type:'trace',entry:{seq:10,time:1,type:'command/run',name:'compact',detail:'--force'}})
   assert.deepEqual(await next(),{type:'trace',entry:{seq:10,time:1,type:'command/run',name:'compact',detail:'--force'}})

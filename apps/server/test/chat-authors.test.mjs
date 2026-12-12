@@ -81,6 +81,12 @@ test('a shared DSH history names the authenticated sender for both viewers', {
     await auth.assign(owner.req,space,{email:sender.user.email,role:'member'})
     const send=(who,text)=>chat.prompt(who.req,space,device,'one',{id:randomUUID(),text})
     assert.equal((await send(sender,'same text')).status,'accepted')
+    const stamp=async who=>(await chat.catalogue(who.req,space,device,'shared')).sessions.find(session=>session.id==='one').lastSentAt
+    const accepted=await stamp(sender)
+    assert.ok(accepted>0)
+    assert.equal(await stamp(owner),undefined)
+    await assert.rejects(chat.prompt(sender.req,space,device,'one',{id:randomUUID(),text:''}),{status:400})
+    assert.equal(await stamp(sender),accepted)
     assert.equal((await send(owner,'same text')).status,'accepted')
     async function read(who,session) {
       const response=await fetch(origin+'/'+session,{headers:who.req.headers,signal:AbortSignal.timeout(5000)})

@@ -89,6 +89,7 @@ test('Read-only sharing allows listing but blocks writes even for a workspace ad
     if (sql.includes('FROM vacp_sessions s')) return {rows:[{id:viewer,platformRole:'user'}]}
     if (sql.includes('vacp_effective_members')) return {rows:[{id:workspace,name:'Space',role:'admin'}]}
     if (sql.includes('FROM vacp_plugin_accounts a')) return {rows:[{id:account,userId:'owner'}]}
+    if (sql.includes('FROM vacp_remote_prompts')) return {rows:[]}
     assert.fail('Unexpected query')
   })
   const group={id:'main',name:'Main',memberAccess:'read',canCreate:true}

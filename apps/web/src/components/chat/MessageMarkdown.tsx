@@ -25,6 +25,9 @@ function MarkdownCode({ children, lang, block, streamStatus }: ComponentProps) {
 }
 
 const components = {
+  table: ({ children }: ComponentProps) => <div className="vacp-markdown-table" role="region" aria-label="消息表格" tabIndex={0}>
+    <table>{children}</table>
+  </div>,
   pre: ({ children }: ComponentProps) => <div className="vacp-chat-pre">{children}</div>,
   code: MarkdownCode,
   img: ({ src, alt, streamStatus }: ComponentProps) => {
@@ -36,6 +39,7 @@ const components = {
   },
 }
 const teamComponents={...components,a:TeamFileLink}
+const attachmentComponents={...components,img:({alt}:ComponentProps)=><span>{typeof alt==='string' && alt || '嵌入图片'}</span>}
 
 type SourceList = NonNullable<SourcesProps['items']>
 
@@ -47,8 +51,8 @@ export function MessageSources({ title, items }: { title: string; items: SourceL
     }))} />
 }
 
-export const MessageMarkdown = memo(function MessageMarkdown({ text, live, collectLinks, teamFiles }: {
-  text: string; live: boolean; collectLinks: boolean;teamFiles?:boolean
+export const MessageMarkdown = memo(function MessageMarkdown({ text, live, collectLinks, teamFiles, attachment }: {
+  text: string; live: boolean; collectLinks: boolean;teamFiles?:boolean;attachment?:boolean
 }) {
   const body = useRef<HTMLDivElement>(null)
   const [links, setLinks] = useState<SourceList>([])
@@ -63,7 +67,7 @@ export const MessageMarkdown = memo(function MessageMarkdown({ text, live, colle
     }
     setLinks(previous => found.size || previous.length ? Array.from(found.values()) : previous)
   }, [text, live, collectLinks])
-  const props: XMarkdownProps = { content: text, className: 'x-markdown-light', components:teamFiles?teamComponents:components,
+  const props: XMarkdownProps = { content: text, className: 'x-markdown-light', components:attachment?attachmentComponents:teamFiles?teamComponents:components,
     escapeRawHtml: true, openLinksInNewTab: true, streaming: live ? streaming : false }
   const markdown = <XMarkdown {...props} />
   return <>

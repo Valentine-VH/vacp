@@ -178,17 +178,26 @@ test('new grants are personal, and remote pause preserves granted workspaces and
   globalThis.fetch=async()=>Response.json(workspaces)
   t.after(()=>Object.assign(globalThis,original))
   let handler,record
+  const credentials=new Map(), credentialReads=[]
+  const listeners=new Map()
   const ctx={
-    profileContext:{dir:process.cwd()},
+    profileContext:{dir:process.cwd(),name:'desktop'},
     workspaceRegistry:{archivedSessionIds:[],list:()=>[{id:'main',title:'Main',path:process.cwd(),sessionIds:['shared']}]},
     sessionController:{
       list:async()=>({items:[{sessionId:'shared',updatedAt:1}]}),
       rename:async({sessionId,title})=>{assert.equal(sessionId,'shared');return {title,seq:2}},
     },
-    credentials:{readRecord:async()=>record,modifyRecord:async(_,save)=>{record=await save()}},
+    credentials:{
+      readRecord:async key=>{credentialReads.push(key);return credentials.get(key)},
+      modifyRecord:async(key,save)=>{
+        const value=await save(credentials.get(key))
+        credentials.set(key,value)
+        if (key==='vacp-remote/desktop') record=value
+      },
+    },
     webServer:{register:route=>{handler=route.handler}},
     effect:callback=>callback(),
-    on:()=>{},
+    on:(name,listener)=>listeners.set(name,listener),
     get:()=>undefined,
   }
   const service=mountRemoteConversations(ctx,async()=>account,callback=>callback(),{})
@@ -218,6 +227,28 @@ test('new grants are personal, and remote pause preserves granted workspaces and
   socket.receive({type:'welcome',v:1})
   await setImmediate()
   const catalog=()=>packets.findLast(packet=>packet.type==='catalog')
+  await t.test('a failed status lookup is retryable and a checked unknown is cached',async()=>{
+    let reads=0
+    ctx.sessionController.page=async({address,maxMessages})=>{
+      assert.deepEqual(address,{kind:'session',sessionId:'shared'})
+      assert.equal(maxMessages,8)
+      if (++reads===1) throw Error('temporary host timeout')
+      return {records:[]}
+    }
+    for (const [id,session,checked] of [['failed','shared',false],['retry','shared',true],['cached','shared',true],['private','private',false]]) {
+      socket.receive({type:'status-request',id,session})
+      await setImmediate()
+      assert.deepEqual(packets.find(p=>p.type==='status-response' && p.id===id),{type:'status-response',id,checked})
+    }
+    assert.equal(reads,2)
+  })
+  await t.test('persist a completed turn under a DSH-compatible key, separate from the grants',async()=>{
+    ctx.sessionController.page=async()=>({records:[{event:{type:'turn/end',data:{reason:{kind:'completed'}}}}]})
+    await listeners.get('api-session/status')('shared',false)
+    await setImmediate()
+    assert.deepEqual(credentials.get('vacp-outcomes/desktop')?.payload.entries,[['shared','completed',1]])
+    for (const key of credentials.keys()) assert.match(key,/^[^/]+\/[^/]+$/)
+  })
   await change('webConfigAllowed=0','default')
   assert.equal(record.payload.webConfigAllowed,false)
   const disabled=await change('',other,'GET')
@@ -243,7 +274,9 @@ test('new grants are personal, and remote pause preserves granted workspaces and
   service.close()
   const restored=mountRemoteConversations(ctx,async()=>account,callback=>callback(),{})
   t.after(()=>restored.close())
+  credentialReads.length=0
   await restored.sync(account,workspaces)
+  assert.ok(credentialReads.includes('vacp-outcomes/desktop'))
   const reopened=sockets.at(-2)
   reopened.receive({type:'welcome',v:1})
   await setImmediate()

@@ -1,9 +1,10 @@
-import { watch, type Api, type WorkbenchTransport } from './transport'
+import type { Api, WorkbenchTransport } from './transport'
+import { watch } from './watch'
 import { createTeamRoomFeed, type TeamMessage } from './team-room-feed'
 
-export function teamFeed(transport: WorkbenchTransport, api: Api, background: boolean) {
+export function teamFeed(transport: WorkbenchTransport, api: Api, background: boolean, backgroundGraceMs = 0) {
   return createTeamRoomFeed(path => api<TeamMessage[]>(path),
-    (path, changed, lost) => watch(transport, path, changed, lost, background),
+    (path, changed, lost) => watch(transport, path, changed, lost, {backgroundGraceMs, onForeground: background ? undefined : changed}),
     () => navigator.onLine !== false && (background || !document.hidden))
 }
 

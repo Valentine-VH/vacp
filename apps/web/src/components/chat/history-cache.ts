@@ -1,64 +1,111 @@
-// 会话历史本地缓存：打开会话时先渲染缓存，再由 SSE 快照刷新尾部，
-// 避免每次进入会话都等待网络。按用户隔离，限制会话数与消息数，
-// localStorage 写入失败（隐私模式/配额满）时静默降级为无缓存。
+import { sha256 } from 'js-sha256'
 
-type SequencedMessage = { seq: number }
-type CacheEntry = { savedAt: number; messages: unknown[]; hasMore: boolean; before?: number; cursorVersion?: 1 }
-type UserCache = Record<string, CacheEntry>
+type SequencedMessage = {seq:number}
+export type HistoryPage = {id:string;first:number;last:number;count:number}
+export type HistoryGap = {after:number;before:number}
+type CacheEntry = {messages:SequencedMessage[];pages?:HistoryPage[];gaps?:HistoryGap[];hasMore:boolean;before?:number;cursorVersion?:1}
+export const historyPageSize=24
+const maxMessages=300
+const maxChannels=12
+const prefix='vacp:chat-history:'
+const channelKey=(user:string,channel:string)=>prefix+'v2:'+JSON.stringify([user,channel])
+const indexKey=(user:string)=>prefix+'index:'+user
 
-const prefix = 'vacp:chat-history:'
-const maxChannels = 12
-const maxMessages = 300
-
-function readUserCache(userId: string): UserCache {
-  try {
-    const raw = localStorage.getItem(prefix + userId)
-    const parsed = raw ? JSON.parse(raw) : undefined
-    return parsed && typeof parsed === 'object' ? parsed as UserCache : {}
-  } catch {
-    return {}
-  }
+function read<T>(key:string):T|undefined {
+  const raw=localStorage.getItem(key)
+  return raw?JSON.parse(raw):undefined
 }
 
-export function readHistoryCache(userId: string, channel: string): CacheEntry | undefined {
-  const entry = readUserCache(userId)[channel]
-  if (!entry || !Array.isArray(entry.messages)) return undefined
-  if (entry.cursorVersion !== 1 && entry.messages.length >= maxMessages) {
-    // Older capped entries retained a cursor pointing into discarded history.
-    const messages = entry.messages.filter((message): message is SequencedMessage =>
-      typeof message === 'object' && message !== null && 'seq' in message &&
-      typeof message.seq === 'number' && Number.isSafeInteger(message.seq) && message.seq >= 0)
-    messages.sort((left, right) => left.seq - right.seq)
-    const retained = messages.slice(-maxMessages)
-    return { ...entry, messages: retained, hasMore: true, before: retained[0]?.seq, cursorVersion: 1 }
-  }
-  return entry
+export function readHistoryPage(user:string,channel:string,page:HistoryPage):SequencedMessage[]|undefined {
+  try {
+    const items=read<SequencedMessage[]>(channelKey(user,channel)+':'+page.id)
+    if (Array.isArray(items) && items.length===page.count && items[0]?.seq===page.first && items.at(-1)?.seq===page.last) return items
+  } catch { /* An evicted page can be requested from the host. */ }
 }
 
-export function writeHistoryCache(userId: string, channel: string, messages: readonly SequencedMessage[], hasMore: boolean, before?: number) {
+function removeEntry(user:string,channel:string) {
+  const key=channelKey(user,channel)
+  const entry=read<CacheEntry>(key)
+  localStorage.removeItem(key)
+  for (const page of entry?.pages??[]) localStorage.removeItem(key+':'+page.id)
+}
+
+export function writeHistoryCache(user:string,channel:string,messages:readonly SequencedMessage[],
+  hasMore:boolean,before?:number,olderPages:readonly HistoryPage[]=[],gaps:readonly HistoryGap[]=[]) {
+  const key=channelKey(user,channel)
+  const added:string[]=[]
   try {
-    const cache = readUserCache(userId)
-    const trimmed = messages.length > maxMessages
-    const retained = trimmed ? [...messages].sort((left, right) => left.seq - right.seq).slice(-maxMessages) : messages
-    cache[channel] = { savedAt: Date.now(), messages: [...retained], hasMore: trimmed || hasMore,
-      before: trimmed ? retained[0]?.seq : before, cursorVersion: 1 }
-    const channels = Object.keys(cache)
-    if (channels.length > maxChannels) {
-      for (const key of channels.sort((a, b) => cache[a].savedAt - cache[b].savedAt).slice(0, channels.length - maxChannels)) {
-        delete cache[key]
-      }
+    const previous=read<CacheEntry>(key)
+    const pages=[...olderPages]
+    const sorted=[...messages].sort((a,b)=>a.seq-b.seq)
+    const retained=sorted.slice(-maxMessages)
+    let count=retained.length+pages.reduce((sum,page)=>sum+page.count,0)
+    let trimmed=sorted.length>retained.length
+    while (count>maxMessages && pages.length) {
+      count-=pages.shift()!.count
+      trimmed=true
     }
-    localStorage.setItem(prefix + userId, JSON.stringify(cache))
+    const firstVisible=Math.max(0,retained.length-historyPageSize)
+    for (let offset=0;offset<firstVisible;) {
+      const length=offset===0 ? firstVisible%historyPageSize || historyPageSize : historyPageSize
+      const items=retained.slice(offset,offset+length)
+      const body=JSON.stringify(items)
+      const id=sha256(body).slice(0,24)
+      if (!previous?.pages?.some(page=>page.id===id)) {
+        localStorage.setItem(key+':'+id,body)
+        added.push(id)
+      }
+      pages.push({id,first:items[0].seq,last:items[items.length-1].seq,count:items.length})
+      offset+=length
+    }
+    const oldest=pages[0]?.first??retained[0]?.seq
+    const entry:CacheEntry={messages:retained.slice(firstVisible),pages,hasMore:trimmed || hasMore,
+      gaps:gaps.filter(gap=>oldest!==undefined && gap.after>=oldest),
+      before:trimmed ? oldest : before,cursorVersion:1}
+    localStorage.setItem(key,JSON.stringify(entry))
+    added.length=0
+    for (const page of previous?.pages??[]) {
+      if (!pages.some(current=>current.id===page.id)) localStorage.removeItem(key+':'+page.id)
+    }
+    const channels=(read<string[]>(indexKey(user))??[]).filter(name=>name!==channel)
+    channels.push(channel)
+    while (channels.length>maxChannels) removeEntry(user,channels.shift()!)
+    localStorage.setItem(indexKey(user),JSON.stringify(channels))
+    return entry
   } catch {
-    // Quota or serialization failure only costs the cache, never the chat.
+    try {for (const id of added) localStorage.removeItem(key+':'+id)} catch { /* Storage disabled. */ }
   }
 }
 
-export function dropHistoryCache(userId: string, channel: string) {
+export function readHistoryCache(user:string,channel:string,legacyChannel:string|null=channel):CacheEntry|undefined {
   try {
-    const cache = readUserCache(userId)
-    if (cache[channel] === undefined) return
-    delete cache[channel]
-    localStorage.setItem(prefix + userId, JSON.stringify(cache))
-  } catch { /* nothing to drop */ }
+    const current=read<CacheEntry>(channelKey(user,channel))
+    if (current && Array.isArray(current.pages) && Array.isArray(current.messages)) return current
+    const legacy=legacyChannel===null?undefined:read<Record<string,CacheEntry>>(prefix+user)
+    const entry=current??(legacyChannel===null?undefined:legacy?.[legacyChannel])
+    if (!Array.isArray(entry?.messages)) return
+    const messages=entry.messages.filter(m=>Number.isSafeInteger(m?.seq) && m.seq>=0).sort((a,b)=>a.seq-b.seq)
+    const capped=entry.cursorVersion!==1 && messages.length>=maxMessages
+    const retained=messages.slice(-maxMessages)
+    const hasMore=entry.hasMore || capped || messages.length>retained.length
+    const before=capped || messages.length>retained.length ? retained[0]?.seq : entry.before
+    const saved=writeHistoryCache(user,channel,retained,hasMore,before)
+    if (saved && legacyChannel!==null && legacy?.[legacyChannel]) {
+      delete legacy[legacyChannel]
+      localStorage.setItem(prefix+user,JSON.stringify(legacy))
+    }
+    return saved??{messages:retained,hasMore,before}
+  } catch { return undefined }
+}
+
+export function dropHistoryCache(user:string,channel:string,legacyChannel:string|null=channel) {
+  try {
+    removeEntry(user,channel)
+    if (legacyChannel===null) return
+    const legacy=read<Record<string,CacheEntry>>(prefix+user)
+    if (legacy?.[legacyChannel]) {
+      delete legacy[legacyChannel]
+      localStorage.setItem(prefix+user,JSON.stringify(legacy))
+    }
+  } catch { /* No persistent storage. */ }
 }

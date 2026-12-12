@@ -10,7 +10,6 @@ import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.*;
-import javax.net.ssl.SSLException;
 import org.json.*;
 
 @CapacitorPlugin(name="VacpWorkbench")
@@ -27,6 +26,14 @@ public final class VacpWorkbenchPlugin extends Plugin {
     private long lastVerifiedAt;
     private int attempt;
     private long generation;
+    private boolean verifyingLoss;
+    private static boolean certificateFailure(Throwable error) {
+        for (Throwable cause=error; cause!=null; cause=cause.getCause()) {
+            if (cause instanceof java.security.cert.CertificateException ||
+                cause instanceof javax.net.ssl.SSLPeerUnverifiedException) return true;
+        }
+        return false;
+    }
     private JSObject status() {
         JSObject value=new JSObject();
         value.put("contextId",active==null ? "" : active.contextId);
@@ -61,17 +68,24 @@ public final class VacpWorkbenchPlugin extends Plugin {
             synchronized(this) {
                 if(active!=session || generation!=epoch)return;
                 if (!(error instanceof MobileEndpoint.Failure && ((MobileEndpoint.Failure)error).status==401)) {
-                    if(error instanceof SSLException){publishState("certificate");return;}
+                    if(certificateFailure(error)){publishState("certificate");return;}
+                    if (state.equals("online") && !verifyingLoss) {
+                        verifyingLoss=true;
+                        publishState("reconnecting");
+                        schedule(2000);
+                        return;
+                    }
                     if(attempt>=3){publishState("stopped");return;}
                     attempt++;
                     publishState("reconnecting");
-                    schedule(1000L << (attempt-1));
+                    schedule(3000L << (attempt-1));
                     return;
                 }
             }
         }
         synchronized(this) {
             if(active!=session || generation!=epoch)return;
+            verifyingLoss=false;
             attempt=0;
             lastVerifiedAt=System.currentTimeMillis();
             publishState("online");
@@ -81,11 +95,11 @@ public final class VacpWorkbenchPlugin extends Plugin {
     private synchronized void connectionLost(MobileSession session,Exception error) {
         if(active!=session || !state.equals("online") || !(error instanceof IOException))return;
         if(error instanceof MobileEndpoint.Failure && ((MobileEndpoint.Failure)error).status<500)return;
-        cancelCheck();
-        if(error instanceof SSLException){publishState("certificate");return;}
-        attempt=1;
+        if(certificateFailure(error)){cancelCheck();publishState("certificate");return;}
+        if (verifyingLoss) return;
+        verifyingLoss=true;
         publishState("reconnecting");
-        schedule(1000);
+        schedule(2000);
     }
     private synchronized void sleepIfDue() {
         if(active==null || backgroundAt<0 || android.os.SystemClock.elapsedRealtime()-backgroundAt<BACKGROUND_LIMIT || state.equals("sleeping"))return;
@@ -140,8 +154,8 @@ public final class VacpWorkbenchPlugin extends Plugin {
     }
     private void fail(PluginCall call,Exception error) {
         String code=error instanceof MobileEndpoint.Failure ? "HTTP_"+((MobileEndpoint.Failure)error).status :
-            error instanceof SSLException ? "CERTIFICATE_REJECTED" : "CONNECTION_FAILED";
-        call.reject(error instanceof SSLException ? "服务证书校验失败，请核对指纹和有效期" :
+            certificateFailure(error) ? "CERTIFICATE_REJECTED" : "CONNECTION_FAILED";
+        call.reject(certificateFailure(error) ? "服务证书校验失败，请核对指纹和有效期" :
             error instanceof IOException && error.getMessage()!=null ? error.getMessage() : "请求失败，请核对服务配置",code);
     }
     private void run(PluginCall call,Task work) {
@@ -159,7 +173,7 @@ public final class VacpWorkbenchPlugin extends Plugin {
             MobileEndpoint endpoint=new MobileEndpoint(call.getString("origin"),call.getString("fingerprint",""));
             clearActive();
             active=new MobileSession(endpoint,new MobileVault(getContext()));
-            attempt=0; lastVerifiedAt=0; state="online"; schedule(0); sleepIfDue();
+            verifyingLoss=false; attempt=0; lastVerifiedAt=0; state="online"; schedule(0); sleepIfDue();
             JSObject response=new JSObject();
             response.put("contextId",active.contextId);
             android.content.pm.PackageInfo info=getContext().getPackageManager().getPackageInfo(getContext().getPackageName(),0);
@@ -239,7 +253,7 @@ public final class VacpWorkbenchPlugin extends Plugin {
         try {
             MobileSession current=session(call);
             String path=MobileSession.path(call.getString("path"));
-            if (!id.matches("[a-zA-Z0-9-]{1,80}") || !(path.endsWith("/stream") || path.endsWith("/updates"))) throw new IOException("订阅无效");
+            if (!id.matches("[a-zA-Z0-9-]{1,80}") || !(path.endsWith("/stream") || path.matches(".*/stream[?]known=[a-f0-9]{24}(-[a-f0-9]{24}){0,31}") || path.endsWith("/updates"))) throw new IOException("订阅无效");
             Watch watch=new Watch();
             if (watches.putIfAbsent(id,watch)!=null) throw new IOException("重复订阅");
             call.resolve();
@@ -294,7 +308,9 @@ public final class VacpWorkbenchPlugin extends Plugin {
             String owner = session(call).accountId();
             if (owner == null) throw new IOException("请重新登录");
             call.getData().put("downloadAccount", owner);
-            if (!call.getString("path","").matches("workspaces/[0-9a-f-]{36}/agent-teams/rooms/[0-9a-f-]{36}/files/[0-9a-f-]{36}"))
+            String path=call.getString("path","");
+            if (!path.matches("workspaces/[0-9a-f-]{36}/agent-teams/rooms/[0-9a-f-]{36}/files/[0-9a-f-]{36}") &&
+                !path.matches("(?:workspaces/[0-9a-fA-F-]{36}/)?dsh-conversations/[a-zA-Z0-9_~-]+/[a-zA-Z0-9_-]+/files/[0-9]{1,16}/(?:[0-9]|1[01])"))
                 throw new IOException("无效附件");
             String name=call.getString("name","attachment").replace('/','_').replace('\\','_');
             Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
@@ -314,15 +330,32 @@ public final class VacpWorkbenchPlugin extends Plugin {
         run(call,s->{
             String owner = call.getString("downloadAccount");
             if (owner == null || !owner.equals(s.accountId())) throw new IOException("账号已切换");
-            byte[] file=s.authorized(token->{
+            java.io.File staged=java.io.File.createTempFile("vacp-download-", ".part", getContext().getCacheDir());
+            try {
+            s.authorized(token->{
                 HttpURLConnection c=s.open(MobileSession.path(call.getString("path")),"GET",token,false);
-                try {MobileEndpoint.check(c);return MobileEndpoint.bytes(c.getInputStream());} finally {s.release(c);}
+                try {
+                    MobileEndpoint.check(c);
+                    long expected=c.getContentLengthLong(), count=0;
+                    if(expected<0 || expected>256L*1024*1024)throw new IOException("文件大小无效");
+                    try(var input=c.getInputStream();var output=new java.io.FileOutputStream(staged)){
+                        byte[] buffer=new byte[65536];
+                        for(int n;(n=input.read(buffer))!=-1;){
+                            count+=n;
+                            if(count>expected || s!=active)throw new IOException("下载已中断");
+                            output.write(buffer,0,n);
+                        }
+                    }
+                    if(count!=expected)throw new IOException("下载不完整");
+                    return JSONObject.NULL;
+                } finally {s.release(c);}
             });
             if (s!=active || !owner.equals(s.accountId())) throw new IOException("连接或账号已切换");
             try (OutputStream out=getContext().getContentResolver().openOutputStream(destination,"wt")) {
                 if (out==null) throw new IOException("无法写入文件");
-                out.write(file);
+                java.nio.file.Files.copy(staged.toPath(),out);
             }
+            } finally {staged.delete();}
             return JSONObject.NULL;
         });
     }

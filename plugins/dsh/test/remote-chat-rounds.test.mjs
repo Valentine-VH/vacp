@@ -80,6 +80,22 @@ test('snapshot carries the last 5 rounds and history pages 3 rounds at a time', 
   const page2=packets.find(packet=>packet.id==='page2')
   assert.deepEqual(page2.messages.map(message=>message.seq),[1,2,3,4])
   assert.equal(page2.hasMore,false)
+  const cacheScope='a'.repeat(64)
+  socket.receive({type:'watch',id:'initial',session:'shared',cacheScope})
+  await setImmediate()
+  const tagged=packets.find(p=>p.id==='initial' && p.frame?.type==='snapshot').frame.messages
+  const known=tagged.map(entry=>entry.cacheTag)
+  records.at(-1).event.data.message.content[0].text='修订后的回答'
+  socket.receive({type:'watch',id:'reconnect',session:'shared',cacheScope,known})
+  await setImmediate()
+  const delta=packets.find(p=>p.id==='reconnect' && p.frame?.type==='snapshot').frame
+  assert.deepEqual(delta.messages.map(m=>m.text),['修订后的回答'])
+  assert.deepEqual(delta.retained.map(m=>m.seq),tagged.slice(0,-1).map(m=>m.seq))
+  socket.receive({type:'history-request',id:'gap',session:'shared',before:11,after:8,rounds:3,cacheScope})
+  await setImmediate()
+  const gap=packets.find(p=>p.id==='gap')
+  assert.deepEqual(gap.messages.map(m=>m.seq),[9,10])
+  assert.equal(gap.before,5)
 })
 
 test('history falls back to message-count paging when the server omits rounds', async t=>{

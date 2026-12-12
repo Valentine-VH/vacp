@@ -151,6 +151,22 @@ export class SystemController {
     return rows
   }
 
+  @Get('settings/dsh-download')
+  @Header('Cache-Control','no-store')
+  async downloadPolicy(@Req() req:WorkspaceRequest) {
+    await admin(req)
+    return (await pool.query('SELECT download_kib AS "maxKiB" FROM vacp_file_relay_settings WHERE singleton')).rows[0]
+  }
+
+  @Put('settings/dsh-download')
+  async saveDownloadPolicy(@Req() req:WorkspaceRequest,@Body() body:{maxKiB?:number}) {
+    await admin(req)
+    const n=body?.maxKiB
+    if(typeof n!=='number'||!Number.isInteger(n)||n<1||n>262144)throw new BadRequestException('下载上限应为 1–262144 KiB')
+    await pool.query('UPDATE vacp_file_relay_settings SET download_kib=$1 WHERE singleton',[n])
+    return {maxKiB:n}
+  }
+
   @Put('settings/file-cache/:id')
   async setCachePolicy(@Req() req:WorkspaceRequest,@Param('id') id:string,@Body() body:{quotaMiB?:number;ttlHours?:number}) {
     await admin(req)

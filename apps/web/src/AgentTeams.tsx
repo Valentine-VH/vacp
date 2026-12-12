@@ -3,18 +3,20 @@ import { Alert, Button, Card, Drawer, Dropdown, Form, Input, List, Modal, Popcon
 import { DownOutlined, PlusOutlined, TeamOutlined, UserOutlined } from '@ant-design/icons'
 import { agentOption, IdentityOptionRow, IdentitySelect, type IdentityOption } from './components/IdentitySelect'
 import { ServerLinkContext, chatRequestId, useWorkbench, useWorkbenchSelection, saveDraft, useThreadBack, type Api } from './mobile/transport'
+import { settleTeamDraft } from './mobile/chat-drafts'
 import { refreshWhenVisible, teamFeed } from './mobile/team-refresh'
 import type { TeamRoomFeed, TeamMessage as Message, TeamProcess } from './mobile/team-room-feed'
 import { MessageMarkdown } from './components/chat/MessageMarkdown'
-import { playPetCompletion, useNativeBack, type PetState } from '@vacp/mobile-ui'
+import { playPetCompletion, useNativeBack, useServiceRecovering, type PetState } from '@vacp/mobile-ui'
 import { ChatHeading, ChatPanel, RecentConversations, useConversationList, useChatAttachments, type ChatFileLimits, type ChatMessage, type ChatSenderRef } from './components/chat'
 import { ConversationActionDialog,type ConversationAction } from './components/chat/ConversationList'
 import { AgentDeviceViewSwitch,type AgentDeviceView } from './AgentPluginLogins'
-import { ChatReconnect } from './components/chat/ChatPanel'
+import { ChatReconnect, DesktopChatWorkbench } from './components/chat/ChatPanel'
 import { ThoughtChain } from '@ant-design/x'
 import { deviceLabel } from './components/device-label'
 import { useConversationSearch } from './components/chat/ConversationSearch'
 import { ChatStarters } from './components/chat/ChatStarters'
+import { TeamTaskCard } from './components/chat/TeamTaskCard'
 import {deletionPrefix,visibleMessages} from './components/chat/local-message-deletion'
 import './agent-teams.css'
 
@@ -120,6 +122,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
   const [inviteForm]=Form.useForm<Pick<Group,'userIds'|'agentIds'>>()
   const [busy,setBusy] = useState(false)
   const [error,setError] = useState('')
+  const recovering=useServiceRecovering()
   const [streamAttempt,setStreamAttempt]=useState(0)
   const [refreshError,setRefreshError] = useState('')
   const [messageError,setMessageError] = useState('')
@@ -337,28 +340,32 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
 
   function send(value:string) {
     if (!current || busy || sendingMessage.current || (!value.trim() && !attachments.hasFiles)) return
+    const submitted=drafts?.get(draftKey)
     sendingMessage.current=true
     return run(async ()=>{
       const files=await attachments.encode()
       const payload={content:value.trim(),agentId:targetAgent?.id,replyToMessageId:reply?.id,files}
       const key=JSON.stringify([current.id,payload])
-      const previous=drafts?.get(draftKey)?.attempt ?? (activeRoom.current===current.id ? pendingMessage.current : undefined)
+      const latest=drafts?.get(draftKey)
+      const previous=latest?.attempt ?? (activeRoom.current===current.id ? pendingMessage.current : undefined)
       const attempt=previous?.key===key ? previous : {key,id:chatRequestId()}
-      if (activeRoom.current===current.id) pendingMessage.current=attempt
-      saveDraft(drafts,draftKey,{attempt})
+      const version=latest===submitted ? submitted?.version??0 : undefined
+      if (latest?.attempt?.id===submitted?.attempt?.id || latest?.attempt?.id===attempt.id) {
+        if (activeRoom.current===current.id) pendingMessage.current=attempt
+        saveDraft(drafts,draftKey,{attempt})
+      }
       const clientMessageId=attempt.id
       await api(base+'/rooms/'+current.id+'/messages','POST',{...payload,clientMessageId})
       roomFeed.refresh(draftKey)
-      if (activeRoom.current!==current.id) {
-        saveDraft(drafts,draftKey,{attempt:undefined,target:undefined,quote:undefined,text:'',files:[]})
-        return
+      const unchanged=drafts ? settleTeamDraft(drafts,draftKey,clientMessageId,version) : pendingMessage.current?.id===clientMessageId
+      if (activeRoom.current!==current.id) return
+      if (pendingMessage.current?.id===clientMessageId) pendingMessage.current=null
+      if (unchanged) {
+        setText('')
+        clearAttachments()
+        setTarget(undefined)
+        setReply(undefined)
       }
-      edit('')
-      saveDraft(drafts,draftKey,{attempt:undefined,target:undefined,quote:undefined})
-      clearAttachments()
-      setTarget(undefined)
-      setReply(undefined)
-      pendingMessage.current=null
     }).finally(()=>{sendingMessage.current=false})
   }
 
@@ -521,11 +528,22 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
       }}] : []),...(current?.memberChat ? [{key:'delete-local',label:'从本机删除',onItemClick:()=>setPendingDelete({prefix,id:msg.id})}] : [])],
     }]
     const delivery=(task?:string)=>({path:base+'/rooms/'+selected+'/files',files:msg.files?.filter(file=>file.taskId && file.taskId===task)??[]})
-    for (const child of msg.childTasks??[]) items.push({...agentBubble(child.id,child.agentName+' · 子任务',child.status,child.result,child.draft,child.process),delivery:delivery(child.id)})
-    if (msg.agentName) {
-      const response=agentBubble(msg.id+'-reply',msg.agentName,msg.agentStatus,msg.agentReply,msg.agentDraft,msg.agentProcess)
+    const showTask=current?.kind==='group' && Boolean(msg.taskId)
+    const assignments=(msg.childTasks??[]).map(task=>{
+      const reply=agentBubble(task.id,task.agentName+' · 子任务',task.status,task.result,task.draft,task.process)
+      reply.delivery=delivery(task.id)
+      if (showTask) reply.text=task.result??task.draft??''
+      else items.push(reply)
+      return {task,reply}
+    })
+    if (msg.agentName || showTask) {
+      const response=agentBubble(msg.id+'-reply',msg.agentName??'Agent',msg.agentStatus,msg.agentReply,msg.agentDraft,msg.agentProcess)
       response.delivery=delivery(msg.taskId)
-      if (msg.childTasks?.length) {
+      if (showTask) {
+        response.text=msg.agentReply??msg.agentDraft??''
+        response.progress=<TeamTaskCard message={msg} items={assignments} process={response.summary}/>
+        response.summary=undefined
+      } else if (msg.childTasks?.length) {
         response.summary=<>{response.summary}<ThoughtChain items={msg.childTasks.map(task=>({
           key:task.id, title:task.agentName, description:taskStatus[task.status]??task.status,
           status:task.status==='succeeded'?'success':task.status==='failed'||task.status==='expired'?'error':
@@ -555,7 +573,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
   </Space>
   const welcome=archived ? {title:visibleRooms.length?'选择已归档会话':'暂无已归档会话'} : memberChatsOnly ? {title:rooms.length?'选择成员私聊':'暂无成员私聊',description:writable?'点击「发起私聊」选择工作空间成员。':undefined} : visibleRooms.length ? {title:'选择会话',description:'选择群聊或私聊查看消息。'}
     : {title:'暂无团队会话',description:writable?'可以新建群聊或发起私聊。':undefined}
-  const listNotice=(refreshError || error) && <Alert type={error?'error':'warning'} title={error||refreshError} showIcon/>
+  const listNotice=!recovering && (refreshError || error) && <Alert type={error?'error':'warning'} title={error||refreshError} showIcon/>
   const members=current?.kind==='group' && <div className="agent-teams-members">
     <div className="agent-teams-members-heading">
       <h3>群成员 <span>{current.participants.length}</span></h3>
@@ -602,7 +620,8 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
     ? <span>{modeLabel}{leader && ' · Leader '+leader.name+(leader.online?'':'（离线）')+(leader.canInvoke===false?'（未授权）':'')}
         {offlineAgents.length>0 && <Tag title={offlineSummary}>{offlineAgents.length} 位 Agent 离线</Tag>}</span>
     : <span>{current.participants.map(part=>participantLabel(part)+(part.id===userId?'（自己）':part.kind==='agent' && !part.online?'（离线）':'')).join('、')}</span>}
-    actions={<>{current.kind==='group' && <>
+    actions={<><ChatReconnect attempt={streamAttempt} onRetry={()=>roomFeed.reconnect(draftKey)}/>
+      {current.kind==='group' && <>
       <Button size="small" type="text" icon={<TeamOutlined/>} className="agent-teams-members-toggle"
         aria-label={'群成员 · '+current.participants.length} onClick={()=>setMobileMembersOpen(true)}>{current.participants.length}</Button>
       {canEditRoom && <Button size="small" disabled={busy} onClick={()=>{setError('');setSettings(current)}}>房间设置</Button>}
@@ -614,6 +633,44 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
       ]}}><Button type="text" size="small" aria-label="会话操作" aria-haspopup="menu" disabled={busy}>⋯</Button></Dropdown>
     </>}/>
   const threadOpen=Boolean(current && mobileThreadOpen)
+  const filters=<Space wrap>
+    {!memberChatsOnly && <AgentDeviceViewSwitch value={view} onChange={setRoomView} mineLabel="我的" size="small" ariaLabel="Team 会话范围"/>}
+    <Button size="small" aria-pressed={archived} onClick={()=>{
+      setArchived(!archived);setSelected('');setMobileThreadOpen(false);setRooms([])
+    }}>{archived?'返回会话':'已归档'}</Button>
+  </Space>
+  const panel=<ChatPanel messages={messagesRoom.current===draftKey?transcript:[]} conversations={{
+      groupable:true,
+      items:search.matches.map(room=>({key:room.id,label:title(room),group:roomKind(room),disabled:busy,
+        icon:room.kind==='group'?<TeamOutlined title="群聊"/>:<UserOutlined title="私聊"/>})),
+      activeKey:selected||undefined,onActiveChange:id=>{if(!busy)openRoom(id)},
+    }} conversationActions={!archived && actions} conversationFilter={!compact && <>{listNotice}{search.filter}</>} conversationFooter={!search.searching && conversationFooter}
+      header={header} backLabel={memberChatsOnly?'返回私聊列表':'返回 Team 会话列表'} onMobileBack={current?closeRoom:undefined}
+      mobileThreadOpen={threadOpen} welcome={!current?welcome:undefined} sidePanel={!compact && members}
+      empty={current && loadedRoom===draftKey && !messageError && writable
+        ? <ChatStarters title={current.kind==='group'?'发起群聊的第一个话题':'开始这段私聊'} onChoose={!current.memberChat && !text && !busy ? value=>{
+          edit(value)
+          composer.current?.focus({cursor:'end'})
+        } : undefined}/>
+        : <Typography.Text type="secondary">{current && !messageError && loadedRoom!==draftKey?'正在读取消息…':'暂无消息'}</Typography.Text>}
+      petState={petState} assistantAvatarSize={compact ? 26 : undefined}
+      status={!recovering && !streamAttempt && messageError && <Alert type="warning" title={messageError} showIcon/>}
+        composer={current && writable ? { value:text, onChange:edit, onSubmit:value=>void send(value),
+        senderRef:composer, submitting:busy, disabled:busy, maxLength:2000, compact,
+        tools:current.kind==='group' && <TeamMentions key={current.id} room={current} leader={leader}
+          busy={busy} compact={compact} onMention={mention}/>,
+        attachments:attachments.props, context:(reply || targetAgent || fileLimits?.enabled===false) ? <>
+          {reply && <Space className="agent-teams-quote">
+            <Typography.Text>引用 {reply.sender} · {reply.body.slice(0,60)||'附件'}</Typography.Text>
+            <Button size="small" onClick={()=>{setReply(undefined);saveDraft(drafts,draftKey,{quote:undefined})}}>移除引用</Button>
+          </Space>}
+          {targetAgent && <Space wrap>
+            <Tag color="blue">@{targetAgent.name}</Tag>
+            <Button type="text" size="small" disabled={busy} onClick={()=>{setTarget(undefined);saveDraft(drafts,draftKey,{target:undefined})}}>取消点名</Button>
+          </Space>}
+          {fileLimits?.enabled===false && <Tag>附件中转已停用</Tag>}
+        </> : undefined} : undefined} />
+  const desktop=<><div className="desktop-chat-context">{filters}</div>{panel}</>
   return <>
     {roomAction && <ConversationActionDialog key={roomAction.room.id+'/'+roomAction.action.kind}
       item={{id:roomAction.room.id,title:title(roomAction.room)}} action={roomAction.action} onClose={()=>setRoomAction(undefined)}/>}
@@ -628,56 +685,15 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
         if(confirmDelete && pendingDelete) deleteLocal(pendingDelete.id)
         setPendingDelete(undefined)
       }}>对方和你在其他设备上的聊天记录会保留。</Modal>
-    <Card title={compact?<h1>{memberChatsOnly?'成员私聊':'团队会话'}</h1>:<h1 className="chat-page-title"><TeamOutlined />{memberChatsOnly?'成员私聊':'团队会话'}</h1>} className="chat-workbench agent-teams">
-      {(!compact || !threadOpen) && <Space wrap style={{marginBottom:12}}>
-        {!memberChatsOnly && <AgentDeviceViewSwitch value={view} onChange={setRoomView} mineLabel="我的" size="small" ariaLabel="Team 会话范围"/>}
-        <Button size="small" aria-pressed={archived} onClick={()=>{
-          setArchived(!archived);setSelected('');setMobileThreadOpen(false);setRooms([])
-        }}>{archived?'返回会话':'已归档'}</Button>
-      </Space>}
-      {compact && !threadOpen
-        ? <RecentConversations key={roomList} title={archived?'已归档会话':memberChatsOnly?'成员私聊':'群聊与私聊'} listKey={roomList} visible={visible} items={visibleRooms.map(room=>({id:room.id,title:title(room),
+    {compact ? <Card title={<h1>{memberChatsOnly?'成员私聊':'团队会话'}</h1>} className="chat-workbench agent-teams">
+      {!threadOpen && <div style={{marginBottom:12}}>{filters}</div>}
+      {!threadOpen ? <RecentConversations key={roomList} title={archived?'已归档会话':memberChatsOnly?'成员私聊':'群聊与私聊'} listKey={roomList} visible={visible} items={visibleRooms.map(room=>({id:room.id,title:title(room),
             updatedAt:room.updatedAt,detail:[roomKind(room),room.participants.length+' 位成员',
               room.participants.some(p=>p.kind==='agent' && !p.online)?'有 Agent 离线':null].filter(Boolean).join(' · '),
             icon:room.kind==='group'?<TeamOutlined/>:<UserOutlined/>}))}
             actions={!archived && actions} notice={listNotice} empty={welcome} disabled={busy} footer={conversationFooter} onSelect={openRoom}
-            rowActions={id=>{const room=visibleRooms.find(item=>item.id===id);return room?actionsFor(room):[]}}/>
-        : <>
-          {listNotice}
-          <ChatPanel messages={messagesRoom.current===draftKey?transcript:[]} conversations={{
-            groupable:true,
-            items:search.matches.map(room=>({key:room.id,label:title(room),group:roomKind(room),disabled:busy,
-              icon:room.kind==='group'?<TeamOutlined title="群聊"/>:<UserOutlined title="私聊"/>})),
-            activeKey:selected||undefined,onActiveChange:id=>{if(!busy)openRoom(id)},
-          }} conversationActions={!archived && actions} conversationFilter={!compact && search.filter} conversationFooter={!search.searching && conversationFooter}
-            header={header} backLabel={memberChatsOnly?'返回私聊列表':'返回 Team 会话列表'} onMobileBack={current?closeRoom:undefined}
-            mobileThreadOpen={threadOpen} welcome={!current?welcome:undefined} sidePanel={!compact && members}
-            empty={current && loadedRoom===draftKey && !messageError && writable
-              ? <ChatStarters title={current.kind==='group'?'发起群聊的第一个话题':'开始这段私聊'} onChoose={!current.memberChat && !text && !busy ? value=>{
-                edit(value)
-                composer.current?.focus({cursor:'end'})
-              } : undefined}/>
-              : <Typography.Text type="secondary">{current && !messageError && loadedRoom!==draftKey?'正在读取消息…':'暂无消息'}</Typography.Text>}
-            petState={petState} assistantAvatarSize={compact ? 26 : undefined}
-            status={streamAttempt>0 ? <ChatReconnect attempt={streamAttempt} onRetry={()=>roomFeed.reconnect(draftKey)}/>
-              : messageError && <Alert type="warning" title={messageError} showIcon/>}
-              composer={current && writable ? { value:text, onChange:edit, onSubmit:value=>void send(value),
-              senderRef:composer, submitting:busy, disabled:busy, maxLength:2000, compact,
-              tools:current.kind==='group' && <TeamMentions key={current.id} room={current} leader={leader}
-                busy={busy} compact={compact} onMention={mention}/>,
-              attachments:attachments.props, context:(reply || targetAgent || fileLimits?.enabled===false) ? <>
-                {reply && <Space className="agent-teams-quote">
-                  <Typography.Text>引用 {reply.sender} · {reply.body.slice(0,60)||'附件'}</Typography.Text>
-                  <Button size="small" onClick={()=>{setReply(undefined);saveDraft(drafts,draftKey,{quote:undefined})}}>移除引用</Button>
-                </Space>}
-                {targetAgent && <Space wrap>
-                  <Tag color="blue">@{targetAgent.name}</Tag>
-                  <Button type="text" size="small" disabled={busy} onClick={()=>{setTarget(undefined);saveDraft(drafts,draftKey,{target:undefined})}}>取消点名</Button>
-                </Space>}
-                {fileLimits?.enabled===false && <Tag>附件中转已停用</Tag>}
-              </> : undefined} : undefined} />
-        </>}
-    </Card>
+            rowActions={id=>{const room=visibleRooms.find(item=>item.id===id);return room?actionsFor(room):[]}}/> : <>{listNotice}{panel}</>}
+    </Card> : memberChatsOnly ? desktop : <DesktopChatWorkbench title="团队会话">{desktop}</DesktopChatWorkbench>}
     <Drawer title="群成员" open={mobileMembersOpen && Boolean(members)} onClose={()=>setMobileMembersOpen(false)}
       size="min(360px, 100%)" destroyOnHidden>
       {members}

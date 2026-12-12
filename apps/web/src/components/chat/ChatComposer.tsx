@@ -1,6 +1,6 @@
 import { useNativeBack } from '@vacp/mobile-ui'
-import { useId, useImperativeHandle, useRef, useState, type ComponentPropsWithRef, type ComponentRef, type DragEvent, type ReactNode, type Ref } from 'react'
-import { Badge, Button, Flex, Input } from 'antd'
+import { useEffect, useId, useImperativeHandle, useRef, useState, type ComponentPropsWithRef, type ComponentRef, type DragEvent, type ReactNode, type Ref } from 'react'
+import { Badge, Button, Flex, Image, Input } from 'antd'
 import { BulbOutlined, FileTextOutlined, OrderedListOutlined, PaperClipOutlined, PartitionOutlined } from '@ant-design/icons'
 import { Attachments, Prompts, Sender, Suggestion, type AttachmentsProps, type PromptsProps,
   type SenderProps, type SuggestionProps } from '@ant-design/x'
@@ -67,6 +67,8 @@ export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入�
   useImperativeHandle(senderRef, () => inputRef.current!, [])
   const attachmentsRef = useRef<ComponentRef<typeof Attachments>>(null)
   const [attachmentOpen, setAttachmentOpen] = useState(false)
+  const [imageOpen,setImageOpen]=useState(false)
+  useNativeBack('popup',compact && imageOpen,()=>setImageOpen(false))
   const [suggestionOpen, setSuggestionOpen] = useState(false)
   useNativeBack('overlay', compact && attachmentOpen, () => setAttachmentOpen(false))
   useNativeBack('popup', compact && suggestionOpen, () => setSuggestionOpen(false))
@@ -77,11 +79,13 @@ export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入�
   const cannotSend = Boolean(disabled || submitting)
   const canAttach = Boolean(attachments && !cannotSend && !attachments.disabled)
   const count = attachments?.items?.length ?? 0
-  const readyAttachments = attachments?.items?.some(file => file.status === 'done')
+  useEffect(()=>{ setAttachmentOpen(count>0) },[count])
+  const pendingAttachments = attachments?.items?.some(file => file.status !== 'done')
+  const readyAttachments = count > 0 && !pendingAttachments
   const updateText = (text: string) => onChange(text.slice(0, maxLength))
   const showSuggestions = typeof suggestions.items === 'function' || suggestions.items.length > 0
   const nearLimit = maxLength !== undefined && value.length >= maxLength * 0.9
-  const sendDisabled = cannotSend || (!value.trim() && !readyAttachments)
+  const sendDisabled = cannotSend || pendingAttachments || (!value.trim() && !readyAttachments)
   // 空文本时展示终止；输入文本后换回发送，以便排队或引导当前回合。
   const showStop = Boolean(stopping && onStop) && !value.trim() && !readyAttachments
 
@@ -133,12 +137,11 @@ export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入�
         addFiles(Array.from(event.dataTransfer.files))
       }}>
     <Sender ref={inputRef} components={composerComponents} value={value} onChange={updateText} onKeyDown={onKeyDown} onSubmit={text => {
-      if (!cannotSend && (text.trim() || readyAttachments)) {
-        setAttachmentOpen(false)
+      if (!sendDisabled && (text.trim() || readyAttachments)) {
         onSubmit(text)
       }
     }} disabled={disabled || undefined} loading={submitting}
-      placeholder={placeholder} autoSize={{ minRows: compact ? 1 : 2, maxRows: compact ? 4 : 6 }}
+      placeholder={placeholder} autoSize={{ minRows: 1, maxRows: compact ? 4 : 6 }}
       allowSpeech={speech} suffix={speech || nearLimit ? (_, { components: { SpeechButton } }) =>
         <Flex align="center" gap={4}>
           {nearLimit && <span className="vacp-compose-count" aria-label={`已输入 ${value.length} 字，上限 ${maxLength} 字`}>
@@ -152,8 +155,10 @@ export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入�
         {attachments && <Sender.Header title={count ? `附件 · ${count}` : '附件'}
           open={attachmentOpen} onOpenChange={setAttachmentOpen} forceRender>
           <div id={detailsId} aria-label="附件详情">
+            <Image.PreviewGroup preview={{open:imageOpen,onOpenChange:setImageOpen}}>
             <Attachments beforeUpload={attachments.customRequest || attachments.action ? undefined : () => false}
               {...attachments} getDropContainer={noDropOverlay} ref={attachmentsRef} disabled={!canAttach} />
+            </Image.PreviewGroup>
           </div>
         </Sender.Header>}
       </>}

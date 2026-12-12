@@ -157,3 +157,5 @@
 .mw-notification-switch:checked::before {justify-self:end;background:#fff;}
 .mw-notification-switch:disabled {opacity:.6;cursor:default;}
 .mw-notification-switch:focus-visible {outline:2px solid var(--accent);outline-offset:2px;}
+.mw-conversation-icon { position:relative; }
+.mw-conversation-icon > .vacp-session-dot { position:absolute; right:0; bottom:0; width:10px; height:10px; box-shadow:0 0 0 2px var(--ant-color-bg-container,#fff); }

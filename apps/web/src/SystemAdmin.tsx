@@ -33,6 +33,7 @@ export function SystemAdmin({ section, api, userId, onSelfChanged }: {
   section: Section; api:Api; userId:string; onSelfChanged:() => Promise<void>
 }) {
   const [cacheRows,setCacheRows]=useState<CacheRow[]>([])
+  const [downloadForm]=Form.useForm<{maxKiB:number}>()
   const [editing,setEditing]=useState<CacheRow>()
   const [cacheError,setCacheError]=useState('')
   const [cacheForm]=Form.useForm<Pick<CacheRow,'quotaMiB'|'ttlHours'>>()
@@ -79,7 +80,11 @@ export function SystemAdmin({ section, api, userId, onSelfChanged }: {
           }
           break
         }
-        case 'system-file-cache': { const rows=await api<CacheRow[]>('system/settings/file-cache'); if(active)setCacheRows(rows); break }
+        case 'system-file-cache': {
+          const [rows,policy]=await Promise.all([api<CacheRow[]>('system/settings/file-cache'),api<{maxKiB:number}>('system/settings/dsh-download')])
+          if(active){setCacheRows(rows);downloadForm.setFieldsValue(policy)}
+          break
+        }
         case 'system-users': { const rows = await api<User[]>('system/users'); if (active) setUsers(rows); break }
         case 'system-workspaces': { const rows = await api<Workspace[]>('system/workspaces'); if (active) setSpaces(rows); break }
         case 'system-roles': { const rows = await api<Role[]>('system/roles'); if (active) setRoles(rows); break }
@@ -221,6 +226,17 @@ export function SystemAdmin({ section, api, userId, onSelfChanged }: {
       {nicknameError && <Alert type="error" title={nicknameError} showIcon/>}
     </Modal>}
     {section==='system-file-cache' && <>
+      <Form form={downloadForm} layout="inline" onFinish={async values=>{
+        setSaving(true);setSaved(false);setError('')
+        try{await api('system/settings/dsh-download','PUT',values);setSaved(true)}
+        catch(e){setError(e instanceof Error?e.message:'保存失败')}finally{setSaving(false)}
+      }}>
+        <Form.Item label="DSH 单文件下载上限（KiB）" name="maxKiB" rules={[{required:true,type:'integer',min:1,max:262144}]}>
+          <InputNumber min={1} max={262144} precision={0}/>
+        </Form.Item>
+        <Button htmlType="submit" loading={saving} disabled={busy}>保存下载上限</Button>
+        {saved && <span role="status">已保存</span>}
+      </Form>
       <Table<CacheRow> rowKey="id" size="small" loading={busy} dataSource={cacheRows} scroll={{x:650}} columns={[
         {title:'工作空间',dataIndex:'name'},
         {title:'已用 / 额度',render:(_,row)=><span>{row.usedBytes<1048576?Math.ceil(row.usedBytes/1024)+' KiB':(row.usedBytes/1048576).toFixed(1)+' MiB'} / {row.quotaMiB} MiB</span>},

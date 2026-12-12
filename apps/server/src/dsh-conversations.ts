@@ -1,13 +1,16 @@
 import { BadRequestException, ConflictException, Controller, Body, ForbiddenException, Get, Header, HttpCode,
   HttpException, HttpStatus, NotFoundException, Param, Post, Put, Query, Req, Res } from '@nestjs/common'
 import { randomUUID } from 'node:crypto'
+import { StreamableFile } from '@nestjs/common'
+import { Readable } from 'node:stream'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer } from 'ws'
 import { accountHash, readInstance, rememberInstance } from './agent-plugin-sessions.js'
 import {devices,deviceKey} from './agent-presence.js'
 import { pool } from './database.js'
-import { digest, sniffImageType } from './crypto.js'
+import { digest } from './crypto.js'
+import { previewAttachment, downloadAttachment } from './file-preview.js'
 import { actor, uuid } from './identity.js'
 import type { WorkspaceRequest } from './workspace-access.js'
 import { readFileRelaySettings, promptFiles, reserveFileRelay, validFilename } from './file-relay-settings.js'
@@ -87,11 +90,11 @@ function readModelCatalogue(value:unknown):ModelCatalogue|undefined {
       const {id,name,models}=object(value)
       if (!modelField(id) || !modelField(name) || !Array.isArray(models)) return []
       return [{id,name,models:models.flatMap(value=>{
-        const {id,name,reasoning}=object(value)
+        const {id,name,reasoning,supportsImage}=object(value)
         if (!modelField(id) || !modelField(name)) return []
         const {efforts:raw,defaultEffort}=object(reasoning)
         const efforts=readChoices(raw)
-        return [{id,name,...(efforts.length?{reasoning:{efforts,
+        return [{id,name,...(typeof supportsImage==='boolean'?{supportsImage}:{}),...(efforts.length?{reasoning:{efforts,
           ...(efforts.some(effort=>effort.id===defaultEffort)?{defaultEffort:defaultEffort as string}:{})}}:{})}]
       })}]
     }) }
@@ -111,13 +114,14 @@ function readUsage(value:unknown):TokenUsage|undefined {
 
 function readMessage(value: unknown): Message | undefined {
   const {seq, role, text, files: rawFiles, wireId, turn, tools, thinking, outputLimited,
-    reasoning, toolCalls: rawToolCalls, usage: rawUsage} = object(value)
+    reasoning, toolCalls: rawToolCalls, usage: rawUsage, cacheTag} = object(value)
   if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0 ||
     (role !== 'user' && role !== 'assistant') || typeof text !== 'string' || text.length > 48000) return
   const files = Array.isArray(rawFiles) ? rawFiles.slice(0, 12).flatMap(item => {
-    const { name, bytes, image } = object(item)
+    const { name, bytes, image, file } = object(item)
     return validFilename(name) && typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes >= 0
-      ? [{ name, bytes, ...(typeof image==='number' && Number.isInteger(image) && image>=0 && image<12 ? {image} : {}) }] : []
+      ? [{ name, bytes, ...(typeof image==='number' && Number.isInteger(image) && image>=0 && image<12 ? {image} : {}),
+        ...(role==='assistant' && typeof file==='number' && Number.isInteger(file) && file>=0 && file<12 ? {file} : {}) }] : []
   }) : []
   // v2 扩展仅对 assistant 消息生效；非法子项静默丢弃，不丢整帧。
   const toolCalls = role==='assistant' && Array.isArray(rawToolCalls) ? rawToolCalls.slice(0,16).flatMap(item => {
@@ -133,7 +137,7 @@ function readMessage(value: unknown): Message | undefined {
     ...(role==='user' && typeof wireId==='string' && uuid.test(wireId) ? {wireId} : {}),
     ...(role==='assistant' && typeof reasoning==='string' && reasoning.length<=16000 ? {reasoning} : {}),
     ...(toolCalls.length ? {toolCalls} : {}),
-    ...(usage ? {usage} : {})}
+    ...(usage ? {usage} : {}), ...(typeof cacheTag==='string' && /^[a-f0-9]{24}$/.test(cacheTag) ? {cacheTag} : {})}
 }
 
 
@@ -142,7 +146,12 @@ function readFrame(value: unknown): Frame | undefined {
   if (frame.type==='owner-action' || frame.type==='desktop-action') return {type:frame.type}
   if (frame.type === 'snapshot' && Array.isArray(frame.messages) && frame.messages.length <= 32 &&
     typeof frame.draft === 'string' && frame.draft.length <= 48000) {
+    const retained=Array.isArray(frame.retained)?frame.retained.slice(0,32-frame.messages.length).flatMap(value=>{
+      const {seq,cacheTag}=object(value)
+      return typeof seq==='number' && Number.isSafeInteger(seq) && seq>=0 && typeof cacheTag==='string' && /^[a-f0-9]{24}$/.test(cacheTag)?[{seq,cacheTag}]:[]
+    }):[]
     return { type: 'snapshot', messages: frame.messages.map(readMessage).filter(message => message !== undefined),
+      ...(retained.length?{retained}:{}),
       draft: frame.draft, ...(frame.running === true ? { running: true } : {}),
       ...(frame.thinking===true ? {thinking:true} : {}),
       ...(typeof frame.result==='string' && frame.result.length<=40 ? {result:frame.result} : {}) }
@@ -319,6 +328,7 @@ function receive(device: Device, msg: Record<string, unknown>) {
       if (sessionId(item?.id) && !item.id.toLowerCase().startsWith('session-vacp-team-') && typeof item.title === 'string') {
         sessions.set(item.id, { id: item.id, title: item.title.slice(0, 160),
           updatedAt: Number.isSafeInteger(item.updatedAt) ? item.updatedAt : 0,
+          ...(item.outcome==='completed' || item.outcome==='error' ? {outcome:item.outcome} : {}),
           ...(item.running===true ? {running:true} : {}),
           ...(item.question===true ? {question:true} : {}),
           groups:Array.isArray(item.groups) ? item.groups.slice(0,1000).filter(sessionId) : [] })
@@ -367,6 +377,10 @@ function receive(device: Device, msg: Record<string, unknown>) {
     } else change.finish()
     return
   }
+  if (msg.type==='status-response') {
+    device.statusQueries.get(msg.id)?.(msg.checked===true)
+    return
+  }
   if (msg.type==='model-response') {
     const pending=device.modelQueries.get(msg.id)
     if (pending && (pending.archive || device.sessions.has(pending.session))) pending.finish(msg.result)
@@ -413,6 +427,8 @@ function receive(device: Device, msg: Record<string, unknown>) {
     const text=typeof msg.text==='string' ? msg.text.slice(0,8000) : ''
     const error=msg.status==='completed' && text ? null : msg.reason==='model'
       ? 'DSH 无法使用已配置的网关模型，请检查模型同步、可用状态和会话。'
+      : msg.reason==='model-auth' ? '模型鉴权失败，请检查 Team 会话所用提供方的凭据。'
+      : msg.reason==='turn-failed' ? 'DSH 本轮执行失败，请在专用会话查看错误详情。'
       : msg.reason==='read-only' ? 'DSH 无法启用只读权限，本次复核未执行。'
       : msg.reason==='teamwork' ? '此设备未加载 DSH 智能体团队协作服务。'
       : msg.reason==='team-permission' ? 'DSH 无法应用 Team 命令审批设置，请在该设备的 VACP 插件检查权限预设。'
@@ -526,6 +542,7 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
       if (devices.get(key) === device) devices.delete(key)
       for (const watch of device.watches.values()) watch.end()
       for (const query of device.modelQueries.values()) query.finish()
+      for (const finish of device.statusQueries.values()) finish(false)
       for (const query of device.historyQueries.values()) query.finish()
       for (const query of device.commandQueries.values()) query.finish()
       for (const query of device.forkQueries.values()) query.finish()
@@ -567,8 +584,8 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
           lastSeen: Date.now(), teamNode, workspace: msg.workspace, ws, ready: false, files: msg.files === true,
           sessions: new Map(), watches: new Map(), prompts: new Map(), teamFiles:new Map(), canCreate: false,
           modelRouting: msg.modelRouting===true,modelPicker:msg.modelPicker===true,modelQueries:new Map(),
-          historyQueries:new Map(),history:msg.history===true,historyRounds:msg.historyRounds===true,
-          steer:msg.steer===true,chatImages:msg.chatImages===true,renameChat:msg.renameChat===true,archiveChat:msg.archiveChat===true,
+          statusAck:msg.statusAck===true,statusQueries:new Map(),historyQueries:new Map(),history:msg.history===true,historyRounds:msg.historyRounds===true,
+          steer:msg.steer===true,chatImages:msg.chatImages===true,chatFiles:msg.chatFiles===true,chatFileInfo:msg.chatFileInfo===true,renameChat:msg.renameChat===true,archiveChat:msg.archiveChat===true,
           queueDock:msg.queueDock===true,slashCommands:msg.slashCommands===true,queueEdit:msg.queueEdit===true,
           stopChat:msg.stopChat===true,
           forkChat:msg.forkChat===true,commandQueries:new Map(),forkQueries:new Map() }
@@ -751,12 +768,19 @@ export class DshConversationsController {
     const sources = online
       .filter(device=>visibleGroups(device,access.userId).some(item=>item.id===group))
       .sort((a,b)=>Number(b.workspace===defaultScope)-Number(a.workspace===defaultScope) || a.workspace.localeCompare(b.workspace))
-    const sessions = new Map<string,ReturnType<typeof sessionView> & {scope:string}>()
+    const sessions = new Map<string,ReturnType<typeof sessionView> & {scope:string;lastSentAt?:number}>()
     for (const source of sources) {
-      for (const session of source.sessions.values()) {
-        if (session.groups.includes(group) && !sessions.has(session.id)) {
-          sessions.set(session.id,{...sessionView(source,access,session),scope:source.workspace})
-        }
+      const visible=[...source.sessions.values()].filter(session=>session.groups.includes(group) && !sessions.has(session.id))
+      if (!visible.length) continue
+      const {rows}=await pool.query<{native_session:string;sent_at:Date}>(`
+        SELECT native_session, max(created_at) AS sent_at FROM vacp_remote_prompts
+        WHERE user_id=$1 AND device_route=$2 AND workspace_id IS NOT DISTINCT FROM $3::uuid
+          AND status='accepted' AND native_session=ANY($4::text[])
+        GROUP BY native_session
+      `,[access.userId,id,source.workspace===defaultScope?null:source.workspace,visible.map(session=>session.id)])
+      const sent=new Map(rows.map(row=>[row.native_session,row.sent_at.getTime()]))
+      for (const session of visible) {
+        sessions.set(session.id,{...sessionView(source,access,session),scope:source.workspace,lastSentAt:sent.get(session.id)})
       }
     }
     return { available:sources.length>0,syncedAt:sources.length ? Math.max(...sources.map(source=>source.catalogueAt??0)) : undefined,unavailableReason:sources.length ? undefined : online.length ? 'unauthorized' : 'offline',createScope:sources.find(source=>canCreateIn(source,group,access.userId))?.workspace,
@@ -810,21 +834,22 @@ export class DshConversationsController {
   }
 
   private async modelRequest(req:WorkspaceRequest,workspace:string,id:string,session:string,
-    update?:{question:{id:string;answers:unknown[]}}|{image:{seq:number;index:number;maxBytes:number}}|{rename:string}|{archive:true}|
+    update?:{question:{id:string;answers:unknown[]}}|{image:{seq:number;index:number;maxBytes:number}}|{file:{seq:number;index:number;maxBytes:number;preview?:boolean;info?:boolean;offset?:number;version?:string}}|{rename:string}|{archive:true}|
       {teamwork:boolean}|{selection:ModelSelection}|{permission:{preset:string;confirmed:boolean}}) {
     const {device,userId,access}=await getDevice(req,workspace,id,session)
     const configurable=canConfigureChat(device,access)
-    const readingImage=update && 'image' in update
+    const readingAttachment=update && ('image' in update || 'file' in update)
     const renaming=update && 'rename' in update
     const archiving=update && 'archive' in update
-    if (update && !readingImage && !canOperateSession(device,userId,device.sessions.get(session)))
+    if (update && !readingAttachment && !canOperateSession(device,userId,device.sessions.get(session)))
       throw new ForbiddenException('此 DSH 工作区只读')
     if (renaming && !device.renameChat) throw new ConflictException('请更新 DSH 插件后重命名会话')
     if (renaming && !canRenameChat(device,access)) throw new ForbiddenException('重命名工作空间会话需要管理员或维护权限')
     if (archiving && userId!==device.userId) throw new ForbiddenException('仅设备所有者可以归档 DSH 会话')
     if (archiving && !device.archiveChat) throw new ConflictException('请更新 DSH 插件后归档')
-    if (readingImage && !device.chatImages) throw new ConflictException('请更新 DSH 插件后预览图片')
-    if (update && !readingImage && !('question' in update) && !configurable)
+    if (update && 'file' in update && !device.chatFiles) throw new ConflictException('请更新 DSH 插件后读取文件')
+    if (update && 'image' in update && !device.chatImages) throw new ConflictException('请更新 DSH 插件后预览图片')
+    if (update && !readingAttachment && !('question' in update) && !configurable)
       throw new ForbiddenException('配置共享 Chat 需要工作空间维护权限')
     const permissionUpdate = update && 'permission' in update ? update.permission : undefined
     if (update && 'question' in update && userId!==device.userId &&
@@ -838,7 +863,7 @@ export class DshConversationsController {
     const change = permissionUpdate
       ? {permission:{...permissionUpdate,member:device.userId!==userId}}
       : update
-    if (!readingImage && !renaming && !archiving && !(update && 'question' in update) && !device.modelPicker) throw new ConflictException('请更新 DSH 的 VACP 插件，以在 Chat 中选择模型')
+    if (!readingAttachment && !renaming && !archiving && !(update && 'question' in update) && !device.modelPicker) throw new ConflictException('请更新 DSH 的 VACP 插件，以在 Chat 中选择模型')
     if (device.modelQueries.size>=8) throw new HttpException('客户端正忙，请稍后重试',HttpStatus.TOO_MANY_REQUESTS)
     const requestId=randomUUID()
     const result=await new Promise<unknown>(resolve=>{
@@ -858,11 +883,11 @@ export class DshConversationsController {
     }
     const current=await getDevice(req,workspace,id,session)
     if (current.device!==device) throw new ConflictException('客户端已重新连接，请重试')
-    if (update && !readingImage && !canOperateSession(device,current.userId,device.sessions.get(session)))
+    if (update && !readingAttachment && !canOperateSession(device,current.userId,device.sessions.get(session)))
       throw new ForbiddenException('此 DSH 工作区只读')
     if (renaming && !canRenameChat(device,current.access)) throw new ForbiddenException('重命名权限已变更')
     if (result===undefined) throw new HttpException(renaming?'DSH 未确认新标题，请刷新会话列表':
-      readingImage?'DSH 未返回图片，请稍后重试':
+      readingAttachment?'DSH 未返回附件，请稍后重试':
       update && 'question' in update?'DSH 未确认回答，请重连后查看问题状态':'DSH 未确认模型请求，请刷新后重试',HttpStatus.GATEWAY_TIMEOUT)
     return {result,canChange:configurable && canChangePermissions(device,userId,device.sessions.get(session))}
   }
@@ -893,9 +918,78 @@ export class DshConversationsController {
   @Header('Cache-Control','no-store')
   async previewImage(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
     @Param('device') id:string,@Param('session') session:string,@Param('seq') seqText:string,@Param('index') indexText:string) {
+    return previewAttachment(await this.readAttachment(req,workspace,id,session,seqText,indexText,'image'))
+  }
+
+  @Get(':device/:session/files/:seq/:index')
+  @Header('Cache-Control','no-store')
+  @Header('X-Content-Type-Options','nosniff')
+  async downloadFile(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
+    @Param('device') id:string,@Param('session') session:string,@Param('seq') seq:string,@Param('index') index:string) {
+    const {device}=await getDevice(req,workspace,id,session)
+    const policy=async()=>Number((await pool.query('SELECT download_kib FROM vacp_file_relay_settings WHERE singleton')).rows[0].download_kib)*1024
+    const limit=await policy()
+    if(!device.chatFileInfo){
+      const file=await this.readAttachment(req,workspace,id,session,seq,index,'file')
+      if(file.bytes>limit)throw new HttpException('文件超过系统下载上限',413)
+      return downloadAttachment(file)
+    }
+    const meta=await this.attachmentInfo(req,workspace,id,session,seq,index)
+    if(meta.bytes>limit)throw new HttpException('文件超过系统下载上限',413)
+    if(!meta.version)return downloadAttachment(await this.readAttachment(req,workspace,id,session,seq,index,'file'))
+    const settings=await readFileRelaySettings()
+    if(!settings.enabled)throw new ForbiddenException('附件中转已停用')
+    const release=reserveFileRelay(settings.maxConcurrent)
+    if(!release)throw new HttpException('附件中转繁忙',429)
+    const read=async(offset:number)=>{
+      const maxBytes=Math.min(256*1024,meta.bytes-offset)
+      const {result}=await this.modelRequest(req,workspace,id,session,{file:{seq:Number(seq),index:Number(index),offset,maxBytes,version:meta.version}})
+      const {name,data}=object(result)
+      if(name!==meta.name || typeof data!=='string' || data.length!==4*Math.ceil(maxBytes/3))throw new ConflictException('文件已变更或不可用')
+      const buf=Buffer.from(data,'base64')
+      if(buf.length!==maxBytes || buf.toString('base64')!==data)throw new ConflictException('文件分块不完整')
+      return buf
+    }
+    try{
+      const first=await read(0)
+      const stream=Readable.from((async function*(){
+        yield first
+        for(let offset=first.length;offset<meta.bytes;offset+=256*1024)yield await read(offset)
+      })())
+      stream.once('close',release)
+      return new StreamableFile(stream,{type:'application/octet-stream',length:meta.bytes,
+        disposition:"attachment; filename*=UTF-8''"+encodeURIComponent(meta.name).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16))})
+    }catch(error){release();throw error}
+  }
+
+  @Get(':device/:session/files/:seq/:index/info')
+  @Header('Cache-Control','no-store')
+  async attachmentInfo(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
+    @Param('device') id:string,@Param('session') session:string,@Param('seq') seq:string,@Param('index') index:string) {
+    if (!/^\d{1,16}$/.test(seq) || !Number.isSafeInteger(Number(seq)) || !/^(?:[0-9]|1[01])$/.test(index))
+      throw new BadRequestException('附件编号无效')
+    const {device}=await getDevice(req,workspace,id,session)
+    if (!device.chatFileInfo) throw new ConflictException('请更新 DSH 插件后查看文件大小')
+    const settings=await readFileRelaySettings()
+    if (!settings.enabled) throw new ForbiddenException('附件中转已停用')
+    const {result}=await this.modelRequest(req,workspace,id,session,{file:{seq:Number(seq),index:Number(index),maxBytes:1,info:true}})
+    const {name,bytes}=object(result)
+    if(!validFilename(name) || typeof bytes!=='number' || !Number.isSafeInteger(bytes) || bytes<0) throw new NotFoundException('原附件不可用')
+    const version=object(result).version
+    return {name,bytes,version:typeof version==='string' && /^[0-9a-f]{64}$/.test(version)?version:undefined}
+  }
+
+  @Get(':device/:session/files/:seq/:index/preview')
+  @Header('Cache-Control','no-store')
+  async previewFile(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
+    @Param('device') id:string,@Param('session') session:string,@Param('seq') seq:string,@Param('index') index:string) {
+    return previewAttachment(await this.readAttachment(req,workspace,id,session,seq,index,'file',true))
+  }
+
+  private async readAttachment(req:WorkspaceRequest,workspace:string,id:string,session:string,seqText:string,indexText:string,kind:'image'|'file',preview=false) {
     const seq=Number(seqText),index=Number(indexText)
     if (!/^\d+$/.test(seqText) || !/^\d+$/.test(indexText) || !Number.isSafeInteger(seq) || index>=12)
-      throw new BadRequestException('图片编号无效')
+      throw new BadRequestException('附件编号无效')
     await getDevice(req,workspace,id,session)
     const settings=await readFileRelaySettings()
     if (!settings.enabled || settings.maxTotalKiB<1) throw new ForbiddenException('附件中转已停用')
@@ -903,13 +997,15 @@ export class DshConversationsController {
     if (!release) throw new HttpException('附件中转繁忙，请稍后重试',HttpStatus.TOO_MANY_REQUESTS)
     try {
       const maxBytes=Math.min(256,settings.maxTotalKiB)*1024
-      const {result}=await this.modelRequest(req,workspace,id,session,{image:{seq,index,maxBytes}})
-      if (typeof result!=='string' || result.length>Math.ceil(maxBytes/3)*4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(result))
-        throw new NotFoundException('图片未同步或已超出中转上限')
-      const content=Buffer.from(result,'base64')
-      const type=sniffImageType(content)
-      if (!type || content.length>maxBytes) throw new NotFoundException('无法预览该图片')
-      return {type,data:result}
+      const locator={seq,index,maxBytes,...(preview?{preview:true}:{})}
+      const {result}=await this.modelRequest(req,workspace,id,session,kind==='image' ? {image:locator} : {file:locator})
+      const {name,data}=kind==='image' ? {name:'图片',data:result} : object(result)
+      if (!validFilename(name) || typeof data!=='string' || !data.length || data.length>Math.ceil(maxBytes/3)*4)
+        throw new NotFoundException('原附件不可用、已变更或超过中转大小限制')
+      const content=Buffer.from(data,'base64')
+      if (content.length>maxBytes || content.toString('base64')!==data) throw new NotFoundException('附件内容无效')
+      const total=preview ? object(result).bytes : undefined
+      return {name,content,bytes:typeof total==='number' && Number.isSafeInteger(total) && total>=content.length ? total : content.length}
     } finally { release() }
   }
 
@@ -968,31 +1064,58 @@ export class DshConversationsController {
     return {current}
   }
 
+  @Post(':device/:session/status-refresh')
+  async refreshStatus(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
+    @Param('device') id:string,@Param('session') session:string) {
+    const {device}=await getDevice(req,workspace,id,session)
+    const requestId=randomUUID()
+    const packet={type:'status-request',session,id:requestId}
+    if (!device.statusAck) return {requested:tell(device,packet),checked:false}
+    if (device.statusQueries.size>=8) return {requested:false,checked:false}
+    let requested=false
+    const checked=await new Promise<boolean>(resolve=>{
+      const timer=setTimeout(()=>finish(false),10000)
+      function finish(value:boolean) {
+        clearTimeout(timer)
+        device.statusQueries.delete(requestId)
+        resolve(value)
+      }
+      device.statusQueries.set(requestId,finish)
+      requested=tell(device,packet)
+      if (!requested) finish(false)
+    })
+    return {requested,checked}
+  }
+
   @Get(':device/:session/history')
   @Header('Cache-Control','no-store')
   async history(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
     @Param('device') id:string,@Param('session') session:string,
-    @Query('before') before?:string,@Query('limit') limit?:string,@Query('rounds') rounds?:string) {
+    @Query('before') before?:string,@Query('limit') limit?:string,@Query('rounds') rounds?:string,@Query('after') after?:string) {
     // 历史分页：DSH 快照只带最近几轮消息，向上翻页时按 seq 向宿主按需取更早的一页。
     // 插件 v3 起按「轮」取数（默认每页 3 轮）；旧插件仍按消息条数（默认 24 条）。
-    const {device}=await getDevice(req,workspace,id,session)
+    const {device,userId}=await getDevice(req,workspace,id,session)
+    const cacheScope=digest(JSON.stringify([userId,workspace,id,session]))
     if (!device.history) throw new ConflictException('请更新 DSH 插件后加载更早的消息')
     const cut=before===undefined ? undefined : Number(before)
     if (cut!==undefined && (!Number.isSafeInteger(cut) || cut<0)) throw new BadRequestException('历史消息位置无效')
+    const lower=after===undefined?undefined:Number(after)
+    if(lower!==undefined && (!Number.isSafeInteger(lower) || lower<0 || cut===undefined || lower>=cut))
+      throw new BadRequestException('历史区间无效')
     if (device.historyRounds) {
       const count=rounds===undefined ? 3 : Number(rounds)
       if (!Number.isSafeInteger(count) || count<1 || count>12) throw new BadRequestException('每页对话轮数无效')
       const size=limit===undefined ? 48 : Number(limit)
       if (!Number.isSafeInteger(size) || size<1 || size>48) throw new BadRequestException('每页消息数量无效')
-      return this.historyPage(device,session,cut,{rounds:count,limit:size})
+      return this.historyPage(device,session,cut,{rounds:count,limit:size},cacheScope,lower)
     }
     const size=limit===undefined ? 24 : Number(limit)
     if (!Number.isSafeInteger(size) || size<1 || size>48) throw new BadRequestException('每页消息数量无效')
-    return this.historyPage(device,session,cut,{limit:size})
+    return this.historyPage(device,session,cut,{limit:size},cacheScope,lower)
   }
 
   private async historyPage(device:Awaited<ReturnType<typeof getDevice>>['device'],session:string,
-    cut:number|undefined,{limit,rounds}:{limit:number;rounds?:number}) {
+    cut:number|undefined,{limit,rounds}:{limit:number;rounds?:number},cacheScope:string,after?:number) {
     if (device.historyQueries.size>=4) throw new HttpException('客户端正忙，请稍后重试',HttpStatus.TOO_MANY_REQUESTS)
     const requestId=randomUUID()
     const result=await new Promise<unknown>(resolve=>{
@@ -1003,7 +1126,8 @@ export class DshConversationsController {
         resolve(value)
       }
       device.historyQueries.set(requestId,{session,finish})
-      if (!tell(device,{type:'history-request',id:requestId,session,...(cut!==undefined?{before:cut}:{}),limit,...(rounds!==undefined?{rounds}:{})})) finish()
+      if (!tell(device,{type:'history-request',id:requestId,session,cacheScope,...(cut!==undefined?{before:cut}:{}),
+        ...(after!==undefined?{after}:{}),limit,...(rounds!==undefined?{rounds}:{})})) finish()
     })
     const page=object(result)
     if (result===undefined || !Array.isArray(page.messages))
@@ -1014,13 +1138,18 @@ export class DshConversationsController {
       : messages[0]?.seq
     if (next===undefined && hasMore)
       throw new HttpException('DSH 未返回历史位置，请稍后重试',HttpStatus.GATEWAY_TIMEOUT)
-    return {messages,hasMore,...(next!==undefined?{before:next}:{})}
+    const visible=messages.filter(m=>after===undefined || m.seq>after)
+    return {messages:visible.map(m=>m.cacheTag?m:{...m,cacheTag:digest(JSON.stringify([cacheScope,m])).slice(0,24)}),
+      hasMore,...(next!==undefined?{before:next}:{})}
   }
 
   @Get(':device/:session/stream')
   async stream(@Req() req: WorkspaceRequest, @Res() reply: { hijack(): void; raw: ServerResponse }, @Param('workspace') workspace = defaultScope,
-    @Param('device') id: string, @Param('session') session: string) {
+    @Param('device') id: string, @Param('session') session: string, @Query('known') known?:string) {
+    const cached=new Set(typeof known==='string' && /^[a-f0-9]{24}(?:-[a-f0-9]{24}){0,31}$/.test(known)?known.split('-'):[])
     const {device,userId} = await getDevice(req, workspace, id, session)
+    const cacheScope=digest(JSON.stringify([userId,workspace,id,session]))
+    const tag=(message:Message)=>message.cacheTag??digest(JSON.stringify([cacheScope,message])).slice(0,24)
     if (device.watches.size >= 10) throw new ConflictException('此设备已打开太多对话窗口')
     const watch = randomUUID()
     reply.hijack()
@@ -1055,7 +1184,17 @@ export class DshConversationsController {
     device.watches.set(watch, { session, userId, writable:canOperateSession(device,userId,device.sessions.get(session)), end, emit(frame) {
       if (response.writableEnded) return
       if (response.writableLength>512*1024) return end()
-      response.write('data: ' + JSON.stringify(frame) + '\n\n')
+      let outgoing:unknown=frame
+      if (frame.type==='snapshot') {
+        const retained=(frame.retained??[]).filter(row=>cached.has(row.cacheTag)).map(row=>row.seq)
+        const changed=frame.messages.flatMap(message=>{
+          const cacheTag=tag(message)
+          if (cached.has(cacheTag)) {retained.push(message.seq);return []}
+          return [{...message,cacheTag}]
+        })
+        outgoing={...frame,messages:changed,retained:retained.length?retained:undefined}
+      } else if(frame.type==='message') outgoing={...frame,message:{...frame.message,cacheTag:tag(frame.message)}}
+      response.write('data: ' + JSON.stringify(outgoing) + '\n\n')
       const messages=frame.type==='snapshot' ? frame.messages : frame.type==='message' ? [frame.message] : []
       const ids=messages.flatMap(message=>message.wireId ? [message.wireId] : [])
       if (ids.length) {
@@ -1079,7 +1218,7 @@ export class DshConversationsController {
         desktopHint=hint
       }
     } })
-    if (!tell(device, { type: 'watch', id: watch, session, owner:userId===device.userId })) end()
+    if (!tell(device, { type: 'watch', id: watch, session, owner:userId===device.userId,cacheScope,...(cached.size?{known:[...cached]}:{}) })) end()
     else response.flushHeaders()
   }
 
@@ -1206,6 +1345,17 @@ export class DshConversationsController {
     if (delivery === 'rejected') throw new ConflictException('DSH 未接受终止请求，当前回合可能刚刚结束。')
     if (delivery === 'unknown') throw new HttpException('DSH 未确认终止，请观察会话状态', HttpStatus.GATEWAY_TIMEOUT)
     return { status: delivery }
+  }
+
+  @Get(':device/:session/messages/:requestId')
+  async deliveryReceipt(@Req() req: WorkspaceRequest, @Param('workspace') workspace = defaultScope,
+    @Param('device') id:string,@Param('session') session:string,@Param('requestId') requestId:string) {
+    const {userId}=await getDevice(req,workspace,id,session)
+    if (!uuid.test(requestId)) throw new BadRequestException('消息编号无效')
+    const {rows}=await pool.query(
+      "SELECT CASE WHEN status='pending' AND created_at<now()-interval '15 seconds' THEN 'unknown' ELSE status END AS status FROM vacp_remote_prompts WHERE workspace_id IS NOT DISTINCT FROM $1::uuid AND user_id=$2 AND id=$3 AND device_route=$4 AND native_session=$5",
+      [workspace===defaultScope?null:workspace,userId,requestId,id,session])
+    return {status:rows[0]?.status??'unknown'}
   }
 
   @Post(':device/:session/messages')

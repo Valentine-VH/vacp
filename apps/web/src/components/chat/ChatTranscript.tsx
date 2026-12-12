@@ -53,8 +53,6 @@ export type ChatTranscriptProps = {
   onRetry?: (message: ChatMessage) => void
 }
 
-const bubbleListStyles = { root: { height: '100%' } }
-
 function accessibleAction(action: NonNullable<ActionsProps['items']>[number]) {
   if (action.actionRender) return action
   if (action.subItems) return { ...action, icon: action.icon ?? action.label }
@@ -81,7 +79,7 @@ function TranscriptFiles({files}:{files:ChatFile[]}) {
   </>
 }
 
-const MessageContent = memo(function MessageContent({ message }: { message: ChatMessage }) {
+export const MessageContent = memo(function MessageContent({ message }: { message: ChatMessage }) {
   const assistant = message.role === 'assistant'
   const [summaryExpanded, setSummaryExpanded] = useState(false)
   const body=assistant && message.text ? <MessageMarkdown text={message.text} live={message.status==='streaming'}
@@ -103,21 +101,61 @@ const MessageContent = memo(function MessageContent({ message }: { message: Chat
   </Flex>
 })
 
+export function MessageTextActions({message,speech}:{message:ChatMessage;speech:ReturnType<typeof useMessageSpeech>}) {
+  const audioStatus=speech.playback?.id===message.id ? speech.playback.status : 'default'
+  const audioLabel=audioStatus==='running' ? '停止朗读' : audioStatus==='error' ? '重试朗读' : '朗读回复'
+  return <>
+    <Actions.Copy text={message.text} aria-label="复制消息" />
+    {message.role==='assistant' && speech.available && <>
+      <button type="button" className="vacp-message-audio" title={audioLabel} aria-label={audioLabel}
+        aria-pressed={audioStatus==='running'} onClick={()=>speech.toggle(message.id,message.text)}>
+        <Actions.Audio status={audioStatus} aria-hidden="true" />
+      </button>
+      {audioStatus==='error' && <span role="status" className="vacp-message-status">朗读失败</span>}
+    </>}
+  </>
+}
+
 export function ChatTranscript({ messages, assistantName = '助手', assistantAvatarSize = 34, empty, loadEarlier, onFeedback, onRetry }: ChatTranscriptProps) {
   const list = useRef<ComponentRef<typeof Bubble.List>>(null)
   const [awayFromLatest, setAwayFromLatest] = useState(false)
+  const followLatest = useRef(true)
+  const nearTop = useRef(false)
   const speech = useMessageSpeech(messages)
-  // 前插历史消息时保持阅读位置：记录上一次的首条消息与容器高度，
-  // 首条变化（向上插入了一页）时把 scrollTop 补上高度差。
-  const anchor = useRef<{ id: unknown; height: number } | undefined>(undefined)
+  const historyAnchor = useRef<{id:unknown; top:number; height:number} | null>(null)
+  const hasMessages = messages.length > 0
+  const scroller = () => list.current?.scrollBoxNativeElement ??
+    list.current?.nativeElement.querySelector<HTMLElement>('.vacp-transcript-scroll')
+
+  function loadHistory() {
+    const el = scroller()
+    if (!el || !loadEarlier || loadEarlier.loading || loadEarlier.available === false) return
+    historyAnchor.current = {id:messages[0]?.id, top:el.scrollTop, height:el.scrollHeight}
+    loadEarlier.onLoad()
+  }
   useLayoutEffect(() => {
-    const element = list.current?.nativeElement
-    if (!element) return
-    if (anchor.current && messages.length && anchor.current.id !== messages[0]?.id && anchor.current.height) {
-      element.scrollTop += element.scrollHeight - anchor.current.height
+    const el = scroller()
+    if (!el) return
+    const anchor = historyAnchor.current
+    if (anchor && messages.some(message=>message.id===anchor.id) && messages[0]?.id!==anchor.id) {
+      el.scrollTop = anchor.top + el.scrollHeight - anchor.height
+      followLatest.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 8
+      setAwayFromLatest(!followLatest.current)
+      historyAnchor.current = null
+    } else if (followLatest.current) {
+      el.scrollTop = el.scrollHeight
     }
-    anchor.current = { id: messages[0]?.id, height: element.scrollHeight }
   }, [messages])
+  useLayoutEffect(() => {
+    const el = scroller()
+    if (!el || !hasMessages) return
+    const observer = new ResizeObserver(() => {
+      if (followLatest.current) el.scrollTop = el.scrollHeight
+    })
+    observer.observe(el)
+    if (el.lastElementChild) observer.observe(el.lastElementChild)
+    return () => observer.disconnect()
+  }, [hasMessages])
   const items: BubbleItemType[] = messages.map(message => {
     const assistant = message.role === 'assistant'
     const author = message.author ?? (assistant ? assistantName : '你')
@@ -125,21 +163,12 @@ export function ChatTranscript({ messages, assistantName = '助手', assistantAv
     const settled = !live && message.status !== 'loading'
     const feedback = assistant && onFeedback && settled && message.status !== 'error'
     const retry = assistant && onRetry && settled
-    const audioStatus = speech.playback?.id === message.id ? speech.playback.status : 'default'
-    const audioLabel = audioStatus === 'running' ? '停止朗读' : audioStatus === 'error' ? '重试朗读' : '朗读回复'
     const actions: NonNullable<ActionsProps['items']> = [
       ...(retry ? [{ key: 'retry', label: '重新生成', icon: <ReloadOutlined />, onItemClick: () => onRetry(message) }] : []),
       ...(settled ? message.actions ?? [] : []),
     ]
     const footer = settled && (message.text || feedback || actions.length) ? <Flex align="center" gap={4} wrap className="vacp-message-actions">
-      {message.text && <Actions.Copy text={message.text} aria-label="复制消息" />}
-      {assistant && message.text && speech.available && <>
-        <button type="button" className="vacp-message-audio" title={audioLabel} aria-label={audioLabel}
-          aria-pressed={audioStatus === 'running'} onClick={() => speech.toggle(message.id, message.text)}>
-          <Actions.Audio status={audioStatus} aria-hidden="true" />
-        </button>
-        {audioStatus === 'error' && <span role="status" className="vacp-message-status">朗读失败</span>}
-      </>}
+      {message.text && <MessageTextActions message={message} speech={speech} />}
       {feedback && <Actions.Feedback value={message.feedback ?? 'default'}
         onChange={value => onFeedback(message, value)} />}
       {Boolean(actions.length) && <Actions items={actions.map(accessibleAction)} />}
@@ -152,7 +181,7 @@ export function ChatTranscript({ messages, assistantName = '助手', assistantAv
       content: <MessageContent message={message} />,
       status: message.status === 'streaming' ? 'updating' : message.status === 'aborted' ? 'abort' : message.status ?? 'success',
       streaming: live,
-      loading: waiting && !message.progress && !message.summary && !message.steps?.length && !message.files?.length && !message.sources?.length,
+      loading: waiting && !message.text && !message.progress && !message.summary && !message.steps?.length && !message.files?.length && !message.sources?.length,
       loadingRender: () => <div className="vacp-message-pending" role="status"><span>{author}</span><LoadingOutlined /> 正在处理</div>,
       placement: assistant || message.own===false ? 'start' : 'end',
       shape: assistant ? 'default' : 'corner',
@@ -173,12 +202,19 @@ export function ChatTranscript({ messages, assistantName = '助手', assistantAv
         {loadEarlier.available === false
           ? <Typography.Text type="secondary">已加载全部消息</Typography.Text>
           : <Button size="small" type="text" loading={loadEarlier.loading}
-              aria-label="加载更早的消息" onClick={() => { if (!loadEarlier.loading) loadEarlier.onLoad() }}>加载更早的消息</Button>}
+              aria-label="加载更早的消息" onClick={loadHistory}>加载更早的消息</Button>}
       </div>}
-      <Bubble.List ref={list} items={items} autoScroll styles={bubbleListStyles} tabIndex={-1}
+      <Bubble.List ref={list} items={items} autoScroll={false} classNames={{scroll:'vacp-transcript-scroll'}} tabIndex={-1}
         onScroll={event => {
-          setAwayFromLatest(-event.currentTarget.scrollTop > 96)
-          if (loadEarlier && loadEarlier.available !== false && !loadEarlier.loading && event.currentTarget.scrollTop <= 24) loadEarlier.onLoad()
+          const el = event.currentTarget
+          const extent = el.scrollHeight - el.clientHeight
+          const fromBottom = extent - el.scrollTop
+          followLatest.current = fromBottom <= 8
+          setAwayFromLatest(!followLatest.current)
+          if (historyAnchor.current?.height === el.scrollHeight) historyAnchor.current.top = el.scrollTop
+          const atTop=extent>24 && el.scrollTop<=24
+          if (atTop && !nearTop.current) loadHistory()
+          nearTop.current=atTop
         }} />
       {awayFromLatest && <Button className="vacp-message-latest" size="small" shape="round" icon={<ArrowDownOutlined />}
         onClick={() => {

@@ -13,7 +13,7 @@ const chat = '(?:' + workspace + ')?dsh-conversations/'
 const rooms = workspace + 'agent-teams/rooms'
 const routes: Record<string, RegExp> = {
   GET: new RegExp('^(?:auth/me|workspaces|' + workspace + 'dsh-conversations/team-hosts|' + chat + '(?:devices|devices/' + id + '/catalogue|file-relay-settings)|' +
-    chat + id + '/' + id + '/(?:stream|history|model|images/[0-9]{1,16}/[0-9]{1,2}/preview)|' + workspace + '(?:projects|agent-plugin-sessions|dsh-conversations/' + id + '/chat-settings|agent-teams/(?:directory|file-relay-settings))|' +
+    chat + id + '/' + id + '/(?:stream|history|model|messages/[0-9a-fA-F-]{36}|images/[0-9]{1,16}/[0-9]{1,2}/preview|files/[0-9]{1,16}/(?:[0-9]|1[01])(?:/(?:preview|info))?)|' + workspace + '(?:projects|agent-plugin-sessions|dsh-conversations/' + id + '/chat-settings|agent-teams/(?:directory|file-relay-settings))|' +
     rooms + '(?:/' + id + '/(?:messages|updates|files/' + id + '(?:/preview)?))?)$'),
   POST: new RegExp('^(?:workspaces|' + workspace + 'projects|' + chat + id + '/sessions|' + chat + id + '/' + id + '/(?:messages|command|fork|cancel)|' + rooms + '(?:/' + id + '/(?:messages|agent-members|participants))?)$'),
   PUT: new RegExp('^(?:' + chat + id + '/' + id + '/(?:permission|model|question|teamwork|title|archive|queue)|' + workspace + 'dsh-conversations/'+id+'/(?:team-execution|chat-settings)|' +
@@ -35,10 +35,11 @@ export function mobileRoute(method: string, url: string): string | undefined {
   if (query !== undefined) {
     if(method!=='GET' || relative.indexOf('?')!==relative.lastIndexOf('?')) return
     const catalogue=path.endsWith('/catalogue') && /^group=[^&?#]{1,768}$/.test(query)
-    const history=path.endsWith('/history') && /^before=[0-9]{1,16}(?:&rounds=[0-9]{1,2})?$/.test(query)
+    const history=path.endsWith('/history') && /^before=[0-9]{1,16}(?:&rounds=[0-9]{1,2})?(?:&after=[0-9]{1,16})?$/.test(query)
     const roomFilter=path.endsWith('/agent-teams/rooms') && ['kind=member','archived=1','kind=member&archived=1'].includes(query)
     const agentInventory=path.endsWith('/agent-plugin-sessions') && query==='inventory=members'
-    if(!catalogue && !history && !roomFilter && !agentInventory) return
+    const cachedStream=path.endsWith('/stream') && /^known=[a-f0-9]{24}(?:-[a-f0-9]{24}){0,31}$/.test(query)
+    if(!cachedStream && !catalogue && !history && !roomFilter && !agentInventory) return
   }
   return '/api/v1/' + relative.slice(4)
 }

@@ -81,7 +81,9 @@ export async function openService(service: Connection) {
   }
   async function request<T>(path:string,method='GET',body?:object):Promise<T> {
     const send=()=>unwrap(bridge.request<T>({...c,path,method,body}))
-    return method==='GET' ? read(send,false) : send()
+    if (method==='GET') return read(send,false)
+    if (closed || status.state!=='online') throw connectionError()
+    return send()
   }
   const transport: WorkbenchTransport = {
     api: request,

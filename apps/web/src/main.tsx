@@ -1,10 +1,10 @@
 /// <reference types="vite/client" />
 import { createRoot } from 'react-dom/client'
 import { useSyncExternalStore, useLayoutEffect, useEffect, useState, lazy, Suspense } from 'react'
-import { Alert, Button, theme } from 'antd'
+import { theme } from 'antd'
 import { XProvider } from '@ant-design/x'
 import chatZhCN from '@ant-design/x/es/locale/zh_CN'
-import { useAppearance, useMobileViewport } from '@vacp/mobile-ui'
+import { ConnectionRecoveryContext, ConnectionWait, useAppearance, useMobileViewport } from '@vacp/mobile-ui'
 import zhCN from 'antd/locale/zh_CN'
 import App from './App'
 import 'antd/dist/reset.css'
@@ -42,13 +42,11 @@ function Console() {
     },
     components: { Table: { headerBg: night ? '#172b30' : '#f6f8fd', headerColor: night ? '#dbefea' : '#34425e' } },
   }}>
-    {attempt>0 && <div className="vacp-backend-notice" role="status"><Alert type="info"
-      title={attempt>3?'自动重连已停止':`正在重连（${attempt}/3）…`}
-      action={attempt>3 && <Button onClick={()=>void reconnectBackend()}>重新连接</Button>}/></div>}
-    <div style={{display:attempt?'none':'contents'}}>
+    {attempt>0 && <ConnectionWait stopped={attempt>3} retry={()=>void reconnectBackend()}/>}
+    <ConnectionRecoveryContext.Provider value={attempt>0}>
     {hash.split('?')[0]==='authorize' ? <Suspense fallback={null}><ClientAuthorization key={hash} hash={hash}/></Suspense> :
       (mobile || (import.meta.env.DEV && new URLSearchParams(location.search).get('view')==='mobile')) && ['', 'chat','agent-teams','agent','more'].includes(hash) ? <Suspense fallback={null}><Workbench transport={webTransport}/></Suspense> : <App />}
-    </div>
+    </ConnectionRecoveryContext.Provider>
   </XProvider>
 }
 createRoot(document.getElementById('app')!).render(<Console />)

@@ -1,9 +1,10 @@
-import { Body, Controller, Delete, GoneException, ForbiddenException, Get, Header, NotFoundException, PayloadTooLargeException, Query, Param, Patch, Post, Put, Req, Res, StreamableFile, BadRequestException, ConflictException } from '@nestjs/common'
+import { previewMaxBytes, previewAttachment, downloadAttachment } from './file-preview.js'
+import { Body, Controller, Delete, GoneException, ForbiddenException, Get, Header, NotFoundException, Query, Param, Patch, Post, Put, Req, Res, BadRequestException, ConflictException } from '@nestjs/common'
 import {agentOnline} from './agent-presence.js'
 import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import type { Pool, PoolClient } from 'pg'
-import { digest as digestBytes, sniffImageType } from './crypto.js'
+import { digest as digestBytes } from './crypto.js'
 import { pool, inTransaction } from './database.js'
 import { actor, field, uuid } from './identity.js'
 import type { WorkspaceRequest } from './workspace-access.js'
@@ -16,12 +17,6 @@ type Room = { dshTeamwork:boolean; id:string; kind:'group'|'direct'; name:string
 type Participant = { id:string; name:string; kind:'human'|'agent'; online:boolean; runtime:'mock'|'dsh'|null; canInvoke?:boolean }
 const checkId = (id:string) => { if (!uuid.test(id)) throw new NotFoundException() }
 
-/**
- * 服务器预览限额：小文件由服务器直接渲染（内嵌 base64），超出按类型返回结构化
- * tooLarge 错误并只保留流式下载。图片沿用中转设置的 256 KiB；其他类型不做
- * 服务器端预览（DSH 桌面端的思路——渲染归客户端，服务器只带限额地供数据）。
- */
-const previewMaxBytes = 256 * 1024
 
 function ids(body:unknown, key:string) {
   const value = body && typeof body === 'object' ? Reflect.get(body,key) : undefined
@@ -50,6 +45,16 @@ const roomFields = `r.id,r.kind,r.name,r.dsh_teamwork AS "dshTeamwork",
 
 const memberRoles = (alias:'a'|'roster') => `COALESCE((SELECT jsonb_agg(jsonb_build_object('id',role.id,'name',role.name) ORDER BY role.name)
   FROM vacp_team_roles role WHERE role.id=ANY(${alias}.role_ids) AND role.room_id=${alias}.room_id),'[]'::jsonb)`
+
+// Match the physical instance capacity used by the DSH dispatcher across workspaces.
+function hostWaitReason(task:'t'|'child', node:'n'|'worker') {
+  return `CASE WHEN ${task}.status='queued' AND ${task}.dispatch_until>now()
+    ${task==='t' ? 'AND NOT pending.children' : ''}
+    AND ${node}.last_seen>now()-interval '20 seconds' AND EXISTS (
+      SELECT 1 FROM vacp_mock_tasks active JOIN vacp_mock_nodes host ON host.id=active.node_id
+      WHERE host.dsh_instance_id=${node}.dsh_instance_id AND active.status='running' AND active.lease_until>=now()
+    ) THEN 'host_busy' END`
+}
 
 function optionalId(body:Record<string,unknown>, key:string) {
   const value = body[key]
@@ -409,11 +414,10 @@ export class AgentTeamsController {
             WHEN t.runtime_error IS NOT NULL THEN 'failed'
             WHEN (t.status='queued' OR (t.status='running' AND t.lease_until<now()))
               AND t.dispatch_until<=now() THEN 'expired'
-            WHEN t.status='queued' AND EXISTS (SELECT 1 FROM vacp_mock_tasks child
-                WHERE child.parent_task_id=t.id AND child.status<>'succeeded' AND
-                  (child.dispatch_until>now() OR (child.status='running' AND child.lease_until>=now()))) THEN 'waiting'
+            WHEN t.status='queued' AND pending.children THEN 'waiting'
             WHEN t.status='queued' AND n.last_seen IS NOT NULL AND n.last_seen>now()-interval '20 seconds' THEN 'queued'
             WHEN t.status='queued' AND t.dispatch_until IS NOT NULL THEN 'offline' ELSE t.status END AS "agentStatus",
+          ${hostWaitReason('t','n')} AS "agentWaitReason",
           COALESCE(t.result,t.runtime_error) AS "agentReply",
           CASE WHEN t.status='running' AND t.lease_until>=now() THEN t.live_text END AS "agentDraft",
           t.team_process AS "agentProcess",
@@ -422,6 +426,8 @@ export class AgentTeamsController {
             ORDER BY f.position) FROM vacp_team_files f LEFT JOIN vacp_team_file_cache c ON c.file_id=f.id WHERE f.message_id=m.id),'[]'::jsonb) AS files,
           CASE WHEN n.dsh_account_id IS NOT NULL THEN 'dsh' WHEN n.id IS NOT NULL THEN 'mock' END AS "agentRuntime",
           COALESCE((SELECT jsonb_agg(jsonb_build_object('id',child.id,'agentName',COALESCE(child.team_context->>'memberName',worker.name),
+            'input',child.input,'requestedRoleName',child.team_context->>'requestedRoleName',
+            'waitReason',${hostWaitReason('child','worker')},
             'status',CASE WHEN child.runtime_error IS NOT NULL THEN 'failed'
               WHEN worker.dsh_account_id IS NOT NULL AND child.status='running' AND child.lease_until<now() THEN 'unknown'
               WHEN child.status<>'succeeded' AND child.dispatch_until<=now()
@@ -437,6 +443,10 @@ export class AgentTeamsController {
         JOIN vacp_effective_members access ON access.workspace_id=r.workspace_id AND access.user_id=p.user_id
         JOIN vacp_users u ON u.id=m.sender_id
         LEFT JOIN vacp_mock_tasks t ON t.id=m.task_id LEFT JOIN vacp_mock_nodes n ON n.id=t.node_id
+        CROSS JOIN LATERAL (SELECT EXISTS (
+          SELECT 1 FROM vacp_mock_tasks child WHERE child.parent_task_id=t.id
+            AND ((child.status='queued' AND child.dispatch_until>now()) OR (child.status='running' AND child.lease_until>=now()))
+        ) AS children) pending
         WHERE r.id=$1 AND r.workspace_id=$2 ORDER BY m.sequence DESC NULLS LAST,m.created_at DESC,m.id DESC LIMIT 100
       ) message ORDER BY sequence::bigint NULLS FIRST,"createdAt",id
     `,[id,workspace,user.id])
@@ -469,20 +479,14 @@ export class AgentTeamsController {
   @Header('X-Content-Type-Options','nosniff')
   async download(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('id') id:string,@Param('fileId') fileId:string) {
     const file=await this.roomFile(req,workspace,id,fileId)
-    return new StreamableFile(file.content,{type:'application/octet-stream',length:file.content.length,
-      disposition:"attachment; filename*=UTF-8''"+encodeURIComponent(file.name).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16))})
+    return downloadAttachment(file)
   }
 
   @Get('rooms/:id/files/:fileId/preview')
   @Header('Cache-Control','no-store')
   async preview(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('id') id:string,@Param('fileId') fileId:string) {
-    const {content,bytes}=await this.roomFile(req,workspace,id,fileId,previewMaxBytes)
-    // 大文件不整读：先按元数据（cached_bytes）拒绝，客户端显示“请下载后打开”。
-    if (bytes>previewMaxBytes)
-      throw new PayloadTooLargeException('文件超过 '+Math.floor(previewMaxBytes/1024)+' KiB 预览上限，请下载后打开。')
-    const type=sniffImageType(content)
-    if (!type) throw new BadRequestException('无法预览此文件，请下载后打开。')
-    return {type,data:content.toString('base64')}
+    const {name,content,bytes}=await this.roomFile(req,workspace,id,fileId,previewMaxBytes)
+    return previewAttachment({name,content,bytes})
   }
 
   private async roomFile(req:Request,workspace:string,id:string,fileId:string,headBytes?:number) {
@@ -492,7 +496,7 @@ export class AgentTeamsController {
     const user = await actor(req)
     const {rows:[file]} = await pool.query<{name:string;bytes:number;content:Buffer}>(`
       SELECT f.name,COALESCE(f.cached_bytes,octet_length(f.content)) AS bytes,
-        ${headBytes===undefined ? `CASE WHEN f.cached_bytes IS NULL THEN f.content ELSE c.payload END AS content` :
+        ${headBytes === undefined ? `CASE WHEN f.cached_bytes IS NULL THEN f.content ELSE c.payload END AS content` :
           `substring(CASE WHEN f.cached_bytes IS NULL THEN f.content ELSE c.payload END from 1 for ${headBytes + 1}) AS content`}
       FROM vacp_team_files f
       LEFT JOIN vacp_team_file_cache c ON c.file_id=f.id AND c.expires_at>now() JOIN vacp_chat_messages msg ON msg.id=f.message_id

@@ -190,6 +190,7 @@ test('a Team leader can delegate only to its roster and consumes only its own tu
       yield {type:'event',event:{type:'user/message',data:own}}
       assert.equal(visible({agent}),true)
       assert.equal(visible({agent:{session:{id:'chat'}}}),false)
+      assert.equal(tool.name,'vacp_team_delegate')
       await assert.rejects(tool.execute({targetAgentId:randomUUID(),input:'test'},{agent}))
       await tool.execute({targetAgentId:worker,input:'检查摘要'},{agent})
       yield {type:'event',event:{type:'turn/end',data:{turn:2,reason:{kind:'completed'}}}}
@@ -205,6 +206,53 @@ test('a Team leader can delegate only to its roster and consumes only its own tu
   const rows=[{sessionId},{sessionId:'fork',cwd},{sessionId:'copied',parentSessionId:'fork'},
     {sessionId:'chat',cwd:base}]
   assert.deepEqual(availableSessions(rows).map(s=>s.id),['chat'])
+})
+
+test('role and named delegations share one batch and use only advertised targets',async t=>{
+  const base=await mkdtemp(join(tmpdir(),'vacp-role-'))
+  t.after(()=>rm(base,{recursive:true,force:true}))
+  const workspace=randomUUID(),roomId=randomUUID(),member=randomUUID(),worker=randomUUID(),roleId=randomUUID()
+  const tools=new Map(), approval=approvalHost()
+  const agent={session:{id:teamSessionPrefix+roomId+'-'+member},runMaintenance:fn=>fn(),ctx:{
+    get:()=>approval,tools:{register(definition){tools.set(definition.name,definition);return ()=>tools.delete(definition.name)}},
+  }}
+  const delegationRoles=[{id:roleId,name:'测试'}]
+  let request
+  const controller={
+    list:async()=>({items:[]}),create:async input=>input,resolveAgent:async()=>({agent}),prompt:async payload=>{request=payload},
+    async *follow(){
+      yield {type:'snapshot',records:[]}
+      yield {type:'event',event:{type:'user/message',data:{source:{rpcId:request.requestId}}}}
+      const roleTool=tools.get('vacp_team_delegate_role')
+      const named=tools.get('vacp_team_delegate')
+      assert.deepEqual(JSON.parse(request.content[0].text.split('\n')[1]).delegationRoles,delegationRoles)
+      assert.deepEqual(roleTool.parameters.properties.roleId.enum,[roleId])
+      const call=args=>roleTool.execute(args,{agent})
+      await assert.rejects(call({roleId:randomUUID(),input:'越界'}))
+      await assert.rejects(call({roleId,targetAgentId:worker,input:'目标冲突'}))
+      await assert.rejects(call({roleId,duty:'leader',input:'无效身份'}))
+      await assert.rejects(roleTool.execute({roleId,input:'审阅'},{agent:{}}))
+      await call({roleId,duty:'reviewer',input:' 检查验收条件 '})
+      if (named) {
+        await named.execute({targetAgentId:worker,input:'实现接口'},{agent})
+        await assert.rejects(named.execute({targetAgentId:worker,input:'重复点名'},{agent}))
+        await call({roleId,input:'测试接口'})
+        await call({roleId,duty:'worker',input:'准备测试数据'})
+        await assert.rejects(call({roleId,input:'第五项'}),/四项/)
+      }
+      yield {type:'event',event:{type:'turn/end',data:{reason:{kind:'completed'}}}}
+    },
+  }
+  const run=collaborators=>runTeamPrompt(controller,base,workspace,{id:randomUUID(),input:'请分工',context:{
+    workspaceId:workspace,roomId,targetAgentId:member,canDelegate:true,roleDelegation:true,delegationRoles,collaborators}},
+    new AbortController().signal,()=>undefined,async()=>[],()=>{},undefined,{setPreset:({preset})=>({currentValue:preset})})
+  const review={roleId,duty:'reviewer',input:'检查验收条件'}
+  assert.deepEqual(await run([{id:worker,name:'开发'}]),{assignments:[
+    review,{targetAgentId:worker,input:'实现接口'},{roleId,input:'测试接口'},{roleId,duty:'worker',input:'准备测试数据'},
+  ]})
+  assert.equal(tools.size,0)
+  assert.deepEqual(await run([]),{assignments:[review]})
+  assert.equal(tools.size,0)
 })
 
 test('one native workspace per assigned room, legacy cleanup keeps history and personal registrations',async t=>{
@@ -260,4 +308,35 @@ test('native Agent Teams changes only the selected root session, and checks acce
   const old={resolveAgent:async()=>({agent:{ctx:{}}})}
   assert.equal(await sessionTeamwork(old,'a',false,signal),undefined)
   await assert.rejects(sessionTeamwork(old,'a',true,signal),{code:'VACP_TEAMWORK'})
+})
+
+test('Team distinguishes model authentication failures from other failed turns',async t=>{
+  const base=await mkdtemp(join(tmpdir(),'vacp-team-auth-'))
+  t.after(()=>rm(base,{recursive:true,force:true}))
+  const workspace=randomUUID(),id=randomUUID()
+  const context={workspaceId:workspace,roomId:randomUUID(),targetAgentId:randomUUID()}
+  const approval=approvalHost()
+  let prompt,reason,beforeAdmission=false
+  let agent
+  const controller={
+    list:async()=>({items:[]}),create:async input=>input,
+    resolveAgent:async sessionId=>({agent:agent={session:{id:sessionId},ctx:{get:()=>approval},runMaintenance:fn=>fn()}}),
+    prompt:async input=>{prompt=input},
+    async *follow(){
+      yield {type:'snapshot',records:[]}
+      if (beforeAdmission) {
+        teamStepPolicy({agent,messages:[{source:{kind:'user',rpcId:prompt.requestId}}],turn:7},()=>({kind:'enter'}))
+        yield {type:'event',event:{type:'turn/end',data:{turn:7,reason}}}
+        return
+      }
+      yield {type:'event',event:{type:'user/message',data:{source:{rpcId:prompt.requestId}}}}
+      yield {type:'event',event:{type:'turn/end',data:{reason}}}
+    },
+  }
+  for (const [error,code,early] of [[{status:401},'VACP_MODEL_AUTH',true],[{status:401},'VACP_MODEL_AUTH'],[{code:'invalid_api_key'},'VACP_MODEL_AUTH'],[{status:503},'VACP_TURN_FAILED']]){
+    beforeAdmission=early
+    reason={kind:'error',error}
+    await assert.rejects(runTeamPrompt(controller,base,workspace,{id,input:'test',context},new AbortController().signal,
+      ()=>undefined,async()=>[],()=>{},undefined,{setPreset:({preset})=>({currentValue:preset})}),{code})
+  }
 })

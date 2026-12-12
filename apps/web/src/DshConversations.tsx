@@ -1,11 +1,14 @@
+import { sha256 } from 'js-sha256'
+import type { ChatReceipt } from './mobile/chat-drafts'
+import { refreshVisibleStatuses } from './dsh-status-refresh'
 import { DshQuestionCard, type DshQuestion } from './DshQuestionCard'
 import {usePageVisible} from './usePageVisible'
 import {usePolling} from './usePolling'
-import { playPetCompletion, useNativeBack } from '@vacp/mobile-ui'
-import { forwardRef, memo, useDeferredValue, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { playPetCompletion, useNativeBack, useServiceRecovering } from '@vacp/mobile-ui'
+import { forwardRef, memo, useContext, useDeferredValue, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ComponentProps, ReactNode } from 'react'
 import { Alert, Button, Card, Drawer, Dropdown, Flex, Input, Menu, Modal, Select, Tag, Tooltip, Typography, type MenuProps } from 'antd'
-import { ArrowLeftOutlined, CheckOutlined, CodeOutlined, CommentOutlined, DeleteOutlined, DownOutlined, EditOutlined, InboxOutlined, MessageOutlined, NodeIndexOutlined, PaperClipOutlined, PlusOutlined, ReloadOutlined, RightOutlined, SafetyOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, CheckOutlined, CodeOutlined, DeleteOutlined, DownOutlined, EditOutlined, InboxOutlined, MessageOutlined, NodeIndexOutlined, PaperClipOutlined, PlusOutlined, ReloadOutlined, RightOutlined, SafetyOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import type { ConversationsProps } from '@ant-design/x'
 import { ChatComposer, ChatHeading, ChatPanel, RecentConversations, useConversationList, useChatAttachments, defaultPromptItems, type ChatMessage, type ChatFileLimits, type ChatSenderRef, type ChatComposerProps } from './components/chat'
 import { agentOption, IdentityOptionRow, IdentitySelect } from './components/IdentitySelect'
@@ -15,33 +18,34 @@ import { DshTurnProgress } from './DshTurnProgress'
 import { dshProgress, formatUsage, groupDshRounds, slashCommandTarget, slashMenuMatches, sumUsage, type DshCommand, type RoundMessage } from './dsh-chat-rounds'
 import { ConversationActionDialog, conversationDateGroup } from './components/chat/ConversationList'
 import { deviceLabel as formatDeviceLabel } from './components/device-label'
-import { useConversationSearch } from './components/chat/ConversationSearch'
+import { orderedDshGroups } from './dsh-group-order'
+import { Conversations } from '@ant-design/x'
 import { ChatReconnect } from './components/chat/ChatPanel'
 import {AgentDeviceViewSwitch,loginDevices,type AgentDeviceView,type PluginLogin} from './AgentPluginLogins'
 import {ChatStarters} from './components/chat/ChatStarters'
-import { useWorkbench, useWorkbenchSelection, watch, saveDraft, chatRequestId, useThreadBack, type Api, type Drafts } from './mobile/transport'
-import { dropHistoryCache, readHistoryCache, writeHistoryCache } from './components/chat/history-cache'
-import { DshSessionDot, dshSessionStatus, markSessionRead, type DshSessionStatus } from './dsh-session-status'
+import { ServerLinkContext, useWorkbench, useWorkbenchSelection, saveDraft, chatRequestId, useThreadBack, type Api, type Drafts } from './mobile/transport'
+import { mobileBackgroundGraceMs, watch } from './mobile/watch'
+import { dropHistoryCache, historyPageSize, readHistoryCache, readHistoryPage, writeHistoryCache } from './components/chat/history-cache'
+import { DshSessionDot, dshSessionStatus, type DshSessionStatus } from './dsh-session-status'
 import {AgentTagLabel,type AgentTag} from './AgentTags'
 import './dsh-conversations.css'
 
-type Session = { id: string; title: string; updatedAt?:number; scope:string; files:boolean; modelPicker:boolean; canChangePermissions?:boolean
+type Session = { id: string; title: string; updatedAt?:number; lastSentAt?:number; scope:string; files:boolean; modelPicker:boolean; canChangePermissions?:boolean
   steer?:boolean; chatImages?:boolean; canRename?:boolean; canArchive?:boolean; writable?:boolean; queueDock?:boolean; group?:string
-  slashCommands?:boolean; queueEdit?:boolean; forkChat?:boolean; stop?:boolean; running?:boolean; question?:boolean }
+  slashCommands?:boolean; queueEdit?:boolean; forkChat?:boolean; stop?:boolean; outcome?:'completed'|'error'; running?:boolean; question?:boolean }
 type Device = {online?:boolean; id: string; name: string; hostName?: string; serviceAlias?:string; instanceId?: string }
 type Catalogue = { available:boolean; syncedAt?:number; unavailableReason?:'unauthorized'|'offline'; createScope?:string; sessions:Session[]; availableGroups?:string[] }
 const archiveDetail='将从 DSH 和 VACP 的会话列表移除。聊天记录保留，可在原 DSH 客户端恢复。'
 type DshGroup = {id:string;name:string}
 type DiscoveredDevice = Device & { online?:boolean; chatAllowed?:boolean; own?:boolean; email?:string; nickname?:string|null; groups:DshGroup[]; supportsGroups:boolean; tags?:AgentTag[] }
-type AgentSelection = {id?:string;group:string}
 type MessageAuthor = {wireId:string;name:string;own:boolean}
-type Message = RoundMessage & { files?: { name: string; bytes: number; image?:number }[]; wireId?:string; author?:MessageAuthor }
+type Message = RoundMessage & { cacheTag?:string; files?: { name: string; bytes: number; image?:number; file?:number }[]; wireId?:string; author?:MessageAuthor }
 type ModelSelection = {provider:string;model:string;reasoningEffort?:string}
 type Choice = {id:string;name:string}
 type ModelCatalogue = {teamwork?:boolean;current:ModelSelection|null;fallback:ModelSelection|null;
-  groups:{id:string;name:string;models:(Choice & {reasoning?:{efforts:Choice[];defaultEffort?:string}})[]}[];
+  groups:{id:string;name:string;models:(Choice & {supportsImage?:boolean;reasoning?:{efforts:Choice[];defaultEffort?:string}})[]}[];
   permissions?:{current:string;options:Choice[]}}
-type Frame = { type: 'snapshot'; messages: Message[]; draft: string; running?: boolean; result?:string; thinking?:boolean }
+type Frame = { type: 'snapshot'; retained?:number[]; messages: Message[]; draft: string; running?: boolean; result?:string; thinking?:boolean }
   | { type: 'message'; message: Message } | { type: 'draft'; text?: string; reasoning?: string; reset?: boolean; thinking?:boolean }
   | { type: 'authors'; authors:MessageAuthor[] }
   | { type:'question';pending:DshQuestion|null }
@@ -57,7 +61,7 @@ type Frame = { type: 'snapshot'; messages: Message[]; draft: string; running?: b
 const scopePath = (scope:string) => scope==='default' ? 'dsh-conversations' : 'workspaces/'+scope+'/dsh-conversations'
 const modelKey = ({provider,model}:ModelSelection) => JSON.stringify([provider,model])
 function turnNotice(result?:string) {
-  if (!result || result==='completed') return ''
+  if (!result || result==='completed' || result==='forked') return ''
   if (result==='max-tokens') return '已达到输出 token 上限。可发送「继续」接着当前会话。'
   if (result==='upstream_error' || result==='model_gateway_unavailable') return '模型上游暂不可用。请在「模型」中检查网关线路，或选择其他模型。'
   if (result==='model_not_found') return '所选模型已不可用，请在输入框选择其他模型。'
@@ -71,6 +75,7 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
   workspaceId?:string; api:Api; initialDevice?:string; initialDeviceView?:AgentDeviceView; user:{id:string;email:string}
 }) {
   const {compact}=useWorkbench()
+  const recovering=useServiceRecovering()
   const selectionCache=useWorkbenchSelection(user.id,workspaceId)
   const [view,setView]=useState<AgentDeviceView>(()=>workspaceId && (initialDeviceView??selectionCache.get('agent-view'))==='space'?'space':'mine')
   const space=view==='space' ? workspaceId : undefined
@@ -78,6 +83,7 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
   const [discovery,setDiscovery]=useState<{source:string;devices:DiscoveredDevice[]}>()
   const devices=discovery?.source===source ? discovery.devices : []
   const [loading,setLoading]=useState(true)
+  const [editingSource,setEditingSource]=useState(false)
   const [error,setError] = useState('')
   const [tagId,setTagId]=useState<string>()
   const [mobileDevice,setMobileDevice]=useState(initialDevice)
@@ -95,15 +101,8 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
     }
     lastMobileDevice.current=mobileDevice
   },[compact,mobileDevice])
-  const remembered=useRef<Partial<Record<AgentDeviceView,AgentSelection>>>({})
   const selectionKey=(mode:AgentDeviceView)=>'chat-agent/'+mode
-  const storedGroup=(mode:AgentDeviceView,id:string|undefined)=>id ? selectionCache.get(selectionKey(mode)+'/'+id)??'' : ''
-  const [selection,setSelection]=useState<AgentSelection>(()=>{
-    const id=initialDevice??selectionCache.get(selectionKey(view))
-    return {id,group:storedGroup(view,id)}
-  })
-  const {id:selectedDevice,group:selectedGroup}=selection
-
+  const [selectedDevice,setSelectedDevice]=useState(()=>initialDevice??selectionCache.get(selectionKey(view)))
   const pageVisible=usePageVisible()
   usePolling(async () => {
     try {
@@ -125,13 +124,9 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
       const discovered=[...byId.values()]
       setDiscovery(previous=>({source,devices:discovered.map(item=>{
         const cached=previous?.source===source && previous.devices.find(entry=>entry.id===item.id)
-        return compact && !item.online && cached && item.groups.length===0 ? {...item,groups:cached.groups} : item
+        return !item.online && cached && item.groups.length===0 ? {...item,groups:cached.groups} : item
       })})); setError('')
-      setSelection(previous=>{
-        if (previous.id) return previous
-        const next=!compact && usable.length===1 ? usable[0] : undefined
-        return next ? {id:next.id,group:storedGroup(view,next.id)} : previous
-      })
+      if (!compact && usable.length===1) setSelectedDevice(previous=>previous??usable[0].id)
     }
     catch (cause) {
       setError(cause instanceof Error ? cause.message : '客户端列表加载失败')
@@ -144,24 +139,15 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
   const activeTag=tags.some(tag=>tag.id===tagId)?tagId:undefined
   const matching=activeTag ? devices.filter(item=>item.tags?.some(tag=>tag.id===activeTag)) : devices
   const device=matching.find(item=>item.id===selectedDevice)
-  const group=device?.groups.find(item=>item.id===selectedGroup)
-  const firstGroup=device?.groups[0]?.id
-  const autoGroup=compact || device?.groups.length===1
-  useEffect(()=>{
-    if(autoGroup && firstGroup && !group) setSelection(previous=>({...previous,group:firstGroup}))
-  },[autoGroup,group,firstGroup])
   useEffect(()=>{
     if (selectedDevice && device) {
       selectionCache.set('agent-view',view)
       selectionCache.set(selectionKey(view),selectedDevice)
-      if(selectedGroup) selectionCache.set(selectionKey(view)+'/'+selectedDevice,selectedGroup)
     }
-  },[selectedDevice,selectedGroup,selectionCache,view,device])
+  },[selectedDevice,selectionCache,view,device])
   function changeView(next:AgentDeviceView) {
     if (next===view) return
-    remembered.current[view]=selection
-    const id=selectionCache.get(selectionKey(next))
-    setSelection(remembered.current[next]??{id,group:storedGroup(next,id)})
+    setSelectedDevice(selectionCache.get(selectionKey(next)))
     setView(next)
     setTagId(undefined)
     setLoading(true)
@@ -191,20 +177,20 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
   const mobileHeading=mobileDevice && <>
     <Button type="text" size="large" icon={<ArrowLeftOutlined/>} aria-label="返回 Agent 列表" onClick={backToDevices}/>
     <div><h1 tabIndex={-1} ref={mobileAgentHeading}>{mobileItem ? formatDeviceLabel(mobileItem,mobileItem.name) : '会话列表'}</h1>
-      {mobileItem && <small>{mobileItem.online===false?'离线':mobileItem.chatAllowed===false?'Chat 未授权':'在线'}</small>}
+      {mobileItem && !recovering && <small>{mobileItem.online===false?'离线':mobileItem.chatAllowed===false?'Chat 未授权':'在线'}</small>}
     </div>
   </>
   if (compact) return <Card className={`chat-workbench dsh-workbench${mobileDevice?' dsh-mobile-device-page':''}`}>
     <Flex vertical gap={12} className="dsh-conversations">
       {mobileDevice ? <>
-        {mobileItem?.groups.length ? <ScopedChat key={source+'/'+mobileDevice} source={source} group=""
+        {mobileItem?.groups.length ? <ScopedChat key={source+'/'+mobileDevice} source={source} workspaceId={workspaceId}
           groups={mobileItem.groups} deviceHeading={mobileHeading} userId={user.id} device={mobileItem} deviceId={mobileDevice} api={api}/>
           : <><header className="dsh-mobile-agent-heading">{mobileHeading}</header>
-            <Alert type="info" title={loading?'正在加载 Agent…':error || (mobileItem?.online===false?'设备离线':'当前设备没有已授权的 DSH 工作区')} /></>}
+            {!recovering && <Alert type="info" title={loading?'正在加载 Agent…':error || (mobileItem?.online===false?'设备离线':'当前设备没有已授权的 DSH 工作区')} />}</>}
       </> : <>
         <h1>Agent 列表</h1>
         {scopeControl}
-        {error && <Alert type="error" title={error} showIcon/>}
+        {!recovering && error && <Alert type="error" title={error} showIcon/>}
         {deviceOptions.length ? <ul className="dsh-agent-directory" ref={mobileAgentDirectory}>{deviceOptions.map(option=><li key={option.value}>
           <button type="button" className="mw-row dsh-mobile-agent"
             data-agent-id={option.value} onClick={()=>setMobileDevice(option.value)}>
@@ -215,47 +201,104 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,w
       </>}
     </Flex>
   </Card>
-  return <Card title={<h1 className="chat-page-title"><CommentOutlined />DSH 会话</h1>} className="chat-workbench dsh-workbench">
-    <Flex vertical gap={16} className="dsh-conversations">
-      {scopeControl}
-      <Flex align="center" wrap="wrap" gap={8} className="dsh-scope-field">
-        <Typography.Text strong>Agent 客户端</Typography.Text>
-        <IdentitySelect aria-label="Agent 客户端" className="dsh-client-select" value={device?.id} loading={loading}
-          placeholder={selectedDevice&&!device&&!loading&&!activeTag?'所选客户端不可用':'选择 Agent 客户端'}
-          notFoundContent={space?'当前工作空间暂无可用客户端':'暂无自己的客户端'}
-          options={deviceOptions} virtual={false} searchable={!compact}
-          onChange={id=>setSelection({id,group:storedGroup(view,id)})} />
-      </Flex>
-      <Flex align="center" wrap="wrap" gap={8} className="dsh-scope-field">
-        <Typography.Text strong>DSH 工作区</Typography.Text>
-        <Select aria-label="DSH 工作区" className="dsh-client-select" value={group?.id} disabled={!device || offline || device.chatAllowed===false}
-          placeholder={!device?'请先选择 Agent 客户端':selectedGroup&&!group?'所选工作区暂不可用':'选择 DSH 工作区或未分组'}
-          options={device?.groups?.map(item=>({value:item.id,label:item.name}))??[]}
-          onChange={group=>setSelection(previous=>({...previous,group}))} />
-      </Flex>
-      {error && <Alert type="error" title={error} showIcon />}
-      {device && (offline || device.chatAllowed!==false) && selectedDevice && selectedGroup ? <ScopedChat
-        key={source+'/'+selectedDevice+'/'+selectedGroup} source={source} group={selectedGroup} groupName={group?.name}
+  const sourceSelected=Boolean(device)
+  const sourceName=device && formatDeviceLabel(device,device.name)
+  return <>
+    <div className="desktop-chat-context">
+      {sourceSelected && <button type="button" className="desktop-chat-source" aria-controls="dsh-desktop-source"
+        aria-label={`切换客户端，当前为 ${sourceName}`}
+        aria-expanded={editingSource} onClick={()=>setEditingSource(!editingSource)}>
+        <span><strong>{sourceName}</strong></span><DownOutlined/>
+      </button>}
+      <div id="dsh-desktop-source" className="desktop-chat-fields" hidden={sourceSelected && !editingSource}>
+        {scopeControl}
+        <div className="desktop-chat-field">
+          <label htmlFor="dsh-desktop-client">Agent 客户端</label>
+          <IdentitySelect id="dsh-desktop-client" aria-label="Agent 客户端" value={device?.id} loading={loading}
+            placeholder={selectedDevice&&!device&&!loading&&!activeTag?'所选客户端不可用':'选择 Agent 客户端'}
+            notFoundContent={space?'当前工作空间暂无可用客户端':'暂无自己的客户端'}
+            options={deviceOptions} virtual={false} searchable={!compact}
+            onChange={id=>setSelectedDevice(id)} />
+        </div>
+      </div>
+      {!recovering && error && <Alert type="error" title={error} showIcon />}
+    </div>
+      {device && (offline || device.chatAllowed!==false) && selectedDevice && device.groups.length>0 ? <ScopedChat
+        key={source+'/'+selectedDevice} source={source} workspaceId={workspaceId} groups={device.groups}
         userId={user.id} device={device} deviceId={selectedDevice} api={api} />
         : <ChatPanel messages={[]} welcome={loading?{title:'正在查找在线客户端…'}:welcome} />}
-    </Flex>
-  </Card>
+  </>
 }
 
-function DshSessionGroup({title,items,listKey,onSelect,rowActions}:Pick<ComponentProps<typeof RecentConversations>,
-  'title'|'items'|'listKey'|'onSelect'|'rowActions'>) {
+function useVisibleDshStatuses(items:Session[],deviceId:string,api:Api,layoutKey:string) {
+  const container=useRef<HTMLElement>(null)
+  const cache=useRef<Parameters<typeof refreshVisibleStatuses>[1]>(new Map())
+  const pageVisible=usePageVisible()
+  const recovering=useServiceRecovering()
+  const targets=JSON.stringify(items.filter(item=>dshSessionStatus(item)==='unknown').map(item=>[
+    item.id,scopePath(item.scope)+'/'+encodeURIComponent(deviceId)+'/'+encodeURIComponent(item.id)+'/status-refresh',item.updatedAt??null
+  ]))
+  useEffect(()=>{
+    if (!pageVisible || recovering || !container.current || targets==='[]') return
+    const paths=new Map<string,[string,number|null]>()
+    for (const [id,path,stamp] of JSON.parse(targets)) paths.set(id,[path,stamp])
+    const visible=new Set<string>()
+    let active=true
+    let stop:(()=>void)|undefined
+    const observer=new IntersectionObserver(entries=>{
+      if (!active) return
+      for (const entry of entries) {
+        const id=(entry.target as HTMLElement).dataset.statusSession!
+        if (entry.isIntersecting) visible.add(id)
+        else visible.delete(id)
+      }
+      stop?.()
+      stop=refreshVisibleStatuses([...visible].map(id=>paths.get(id)!),cache.current,async path=>
+        (await api<{checked?:boolean}>(path,'POST',{})).checked===true)
+    })
+    container.current.querySelectorAll<HTMLElement>('[data-status-session]').forEach(row=>{
+      if (paths.has(row.dataset.statusSession!)) observer.observe(row)
+    })
+    return ()=>{active=false;observer.disconnect();stop?.()}
+  },[api,pageVisible,recovering,targets,layoutKey])
+  return container
+}
+
+function DshSessionGroup({title,items,listKey,onSelect,rowActions,api,deviceId,selectionCache,searching,activeId}:Pick<ComponentProps<typeof RecentConversations>,
+  'title'|'listKey'|'onSelect'|'rowActions'> & {items:Session[];api:Api;deviceId:string;selectionCache:ReturnType<typeof useWorkbenchSelection>;searching:boolean;activeId?:string}) {
+  const {compact}=useWorkbench()
+  const [folded,setFolded]=useState(()=>selectionCache.get(listKey+'/fold')==='yes')
+  const expanded=searching || !folded
   const {visible,footer}=useConversationList(listKey,items.length,true)
+  const rows=items.slice(0,visible)
+  const container=useVisibleDshStatuses(expanded?rows:[],deviceId,api,listKey)
   if (!items.length) return null
-  return <RecentConversations {...{title,items,listKey,onSelect,rowActions,visible,footer}}
-    searchable={false} empty={{title:'暂无会话'}}/>
+  function toggle() {
+    if (folded) selectionCache.remove(listKey+'/fold')
+    else selectionCache.set(listKey+'/fold','yes')
+    setFolded(!folded)
+  }
+  return <section className="dsh-session-group" ref={container} aria-label={title}>
+    <h2><button type="button" className="dsh-group-toggle" aria-expanded={expanded} disabled={searching} onClick={toggle}>
+      {expanded?<DownOutlined/>:<RightOutlined/>}<span>{title}</span><small>{items.length}</small>
+    </button></h2>
+    {expanded && (compact ? <RecentConversations {...{title,listKey,onSelect,rowActions,visible,footer}} hideTitle
+      items={items.map(item=>({...item,status:dshSessionStatus(item)}))} searchable={false} empty={{title:'暂无会话'}}/>
+      : <><Conversations activeKey={activeId} groupable onActiveChange={onSelect} items={rows.map(item=>({key:item.id,
+          label:<button type="button" data-status-session={item.id} className="vacp-chat-conversation-button" title={item.title}
+            aria-current={item.id===activeId || undefined}><DshSessionDot status={dshSessionStatus(item)}/>{item.title}</button>,
+          group:conversationDateGroup(item.updatedAt)}))}/>{footer}</>)}
+  </section>
 }
 
-function ScopedChat({ source,group,groups, groupName, deviceHeading, userId, device, deviceId, api }: {
-  source:string;device?:Device; group:string;groups?:DshGroup[];groupName?:string;deviceHeading?:ReactNode;userId:string;deviceId:string;api:Api
+function ScopedChat({source,groups,workspaceId,deviceHeading,userId,device,deviceId,api}: {
+  source:string;device:Device;groups:DshGroup[];workspaceId?:string;deviceHeading?:ReactNode;userId:string;deviceId:string;api:Api
 }) {
   const {compact,navigation}=useWorkbench()
-  const listKey='list/'+source+'/'+deviceId+'/'+group
-  const groupIds=JSON.stringify(groups?.map(item=>item.id)??[group])
+  const selectionCache=useWorkbenchSelection(userId,workspaceId)
+  const recovering=useServiceRecovering()
+  const listKey='list/'+source+'/'+deviceId+'/'
+  const groupIds=JSON.stringify(groups.map(item=>item.id))
   const [catalogue,setCatalogue] = useState<Catalogue>()
   const [createScopes,setCreateScopes]=useState<Record<string,string>>({})
   const [newGroup,setNewGroup]=useState<string>()
@@ -266,9 +309,12 @@ function ScopedChat({ source,group,groups, groupName, deviceHeading, userId, dev
   const [fileRelay, setFileRelay] = useState<ChatFileLimits>()
   const [error, setError] = useState('')
   const [selectedSession,setSelectedSession] = useState('')
+  const [threadGroup,setThreadGroup]=useState('')
   const [mobileThreadOpen,setMobileThreadOpen] = useState(false)
-  const {visible,footer:conversationFooter,rememberPosition}=useConversationList(listKey,catalogue?.sessions.length??0,!mobileThreadOpen)
-  const search=useConversationSearch(catalogue?.sessions??[], session=>session.title, visible)
+  const [onlyQuestions,setOnlyQuestions]=useState(()=>navigation?.get(listKey+'/questions')==='yes')
+  const filteredSessions=(catalogue?.sessions??[]).filter(item=>!onlyQuestions || item.question)
+  const questionFilter=<Button size="small" aria-pressed={onlyQuestions} type={onlyQuestions?'primary':'default'}
+    onClick={()=>{setOnlyQuestions(!onlyQuestions);navigation?.set(listKey+'/questions',onlyQuestions?'no':'yes')}}>需交互</Button>
   const back=useThreadBack(mobileThreadOpen,selectedSession,()=>setMobileThreadOpen(false))
   const [creating,setCreating] = useState(false)
   const [creationError,setCreationError] = useState('')
@@ -285,7 +331,8 @@ function ScopedChat({ source,group,groups, groupName, deviceHeading, userId, dev
     if (page) page.scrollTop=listScroll.current
     listScroll.current=null
   },[mobileThreadOpen])
-  function openThread(id:string) {
+  function openThread(id:string,group:string) {
+    setThreadGroup(group)
     listScroll.current=document.querySelector('.mw-page[data-active="true"]')?.scrollTop??0
     setSelectedSession(id)
     setMobileThreadOpen(true)
@@ -299,34 +346,23 @@ function ScopedChat({ source,group,groups, groupName, deviceHeading, userId, dev
       try {
         const ids=JSON.parse(groupIds) as string[]
         const fetchGroup=(id:string)=>api<Catalogue>(source+'/devices/'+encodeURIComponent(deviceId)+'/catalogue?group='+encodeURIComponent(id))
-        if (compact) {
-          const results=await Promise.allSettled(ids.map(fetchGroup))
-          if (!active || epoch!==catalogueEpoch.current) return
-          const readings=results.flatMap((result,index)=>result.status==='fulfilled'?[{id:ids[index],data:result.value}]:[])
-          if (!readings.length) throw new Error('会话列表加载失败，请重试')
-          const available=readings.filter(item=>item.data.available)
-          if (available.length) setSyncedAt(Math.max(...available.map(item=>item.data.syncedAt??0))||undefined)
-          setCreateScopes(Object.fromEntries(available.flatMap(({id,data})=>data.createScope?[[id,data.createScope]]:[])))
-          const updated=available.flatMap(({id,data})=>data.sessions.map(session=>({...session,group:id})))
-          setCatalogue(previous=>{
-            const refreshed=new Set(readings.filter(({data})=>data.available || data.unavailableReason==='unauthorized').map(item=>item.id))
-            const retained=previous?.sessions.filter(item=>ids.includes(item.group??'') && !refreshed.has(item.group??''))??[]
-            const sessions=[...new Map([...retained,...updated].map(item=>[item.id,item])).values()]
-              .sort((a,b)=>(b.updatedAt??0)-(a.updatedAt??0))
-            return {available:available.length>0,availableGroups:available.map(item=>item.id),unavailableReason:available.length?undefined:
-              readings.every(item=>item.data.unavailableReason==='unauthorized')?'unauthorized':'offline',sessions}
-          })
-          setError(readings.length===ids.length?'':'部分工作区暂未同步，可刷新重试')
-          return
-        }
-        const data = await fetchGroup(group)
-        if (active && epoch===catalogueEpoch.current) {
-          if (data.available) setSyncedAt(data.syncedAt)
-          setCatalogue(previous=>data.available || data.unavailableReason==='unauthorized' ? data : {...data,sessions:previous?.sessions??[]})
-          setError('')
-          // Keep the selection while the same device reconnects.
-          setSelectedSession(previous=>data.available && previous && !data.sessions.some(item=>item.id===previous) ? '' : previous)
-        }
+        const results=await Promise.allSettled(ids.map(fetchGroup))
+        if (!active || epoch!==catalogueEpoch.current) return
+        const readings=results.flatMap((result,index)=>result.status==='fulfilled'?[{id:ids[index],data:result.value}]:[])
+        if (!readings.length) throw new Error('会话列表加载失败，请重试')
+        const available=readings.filter(item=>item.data.available)
+        if (available.length) setSyncedAt(Math.max(...available.map(item=>item.data.syncedAt??0))||undefined)
+        setCreateScopes(Object.fromEntries(available.flatMap(({id,data})=>data.createScope?[[id,data.createScope]]:[])))
+        const updated=available.flatMap(({id,data})=>data.sessions.map(session=>({...session,group:id})))
+        setCatalogue(previous=>{
+          const refreshed=new Set(readings.filter(({data})=>data.available || data.unavailableReason==='unauthorized').map(item=>item.id))
+          const retained=previous?.sessions.filter(item=>ids.includes(item.group??'') && !refreshed.has(item.group??''))??[]
+          const sessions=[...retained,...updated]
+            .sort((a,b)=>(b.updatedAt??0)-(a.updatedAt??0))
+          return {available:available.length>0,availableGroups:available.map(item=>item.id),unavailableReason:available.length?undefined:
+            readings.every(item=>item.data.unavailableReason==='unauthorized')?'unauthorized':'offline',sessions}
+        })
+        setError(readings.length===ids.length?'':'部分工作区暂未同步，可刷新重试')
       } catch (cause) {
         if (active && epoch===catalogueEpoch.current) setError(cause instanceof Error ? cause.message : '会话列表加载失败')
       } finally {
@@ -338,14 +374,11 @@ function ScopedChat({ source,group,groups, groupName, deviceHeading, userId, dev
       .then(settings=>{if(active) setFileRelay(settings)})
       .catch(()=>{if(active) setFileRelay(undefined)})
     return () => { active = false; clearTimeout(refresh) }
-  }, [api, source, group, groupIds, deviceId, revision, pageVisible,compact])
+  }, [api, source, groupIds, deviceId, revision, pageVisible,compact])
 
-  const session = catalogue?.sessions.find(item => item.id === selectedSession)
-  // 状态点：蓝=执行中、黄=待回答、绿=执行完未读；阅读键按用户+设备+会话隔离。
-  const readKeyOf=(item:Session)=>userId+':'+deviceId+':'+item.id
-  const statusOf=(item:Session)=>dshSessionStatus(item,readKeyOf(item))
+  const session = catalogue?.sessions.find(item => item.id===selectedSession && item.group===threadGroup)
   const sessionAvailable=(item:Session)=>Boolean(catalogue?.available && device?.online!==false &&
-    (!compact || catalogue.availableGroups?.includes(item.group??'')))
+    catalogue.availableGroups?.includes(item.group??''))
   const channel = session
     ? scopePath(session.scope) + '/' + encodeURIComponent(deviceId) + '/' + encodeURIComponent(session.id)
     : ''
@@ -372,29 +405,14 @@ function ScopedChat({ source,group,groups, groupName, deviceHeading, userId, dev
       const created=await api<{sessionId:string}>(sessionPath(item)+'/fork','POST',{...(atSeq!==undefined?{atSeq}:{})})
       catalogueEpoch.current++
       setRevision(value=>value+1)
-      if (created.sessionId) {rememberPosition();setSelectedSession(created.sessionId);setMobileThreadOpen(true)}
+      if (created.sessionId) openThread(created.sessionId,item.group!)
       return undefined
     } catch (cause) {
       return cause instanceof Error?cause.message:'分叉请求失败，请稍后重试'
     }
   }
-  const conversations: ConversationsProps = {
-    groupable: true,
-    items: search.matches.map(session => ({ key: session.id,
-      label:<span className="vacp-session-label"><DshSessionDot status={statusOf(session)}/>{session.title}</span>,
-      icon:<MessageOutlined />,
-      group:conversationDateGroup(session.updatedAt) })),
-    activeKey: selectedSession || undefined,
-    onActiveChange(key) {
-      if (catalogue?.sessions.some(session => session.id === key)) {
-        setSelectedSession(key)
-        setMobileThreadOpen(true)
-      }
-    },
-  }
-
-  async function create(targetGroup=group) {
-    const scope=compact?createScopes[targetGroup]:catalogue?.createScope
+  async function create(targetGroup:string) {
+    const scope=createScopes[targetGroup]
     if (!scope || !catalogue || creating) return
     setCreating(true)
     setCreationError('')
@@ -407,8 +425,7 @@ function ScopedChat({ source,group,groups, groupName, deviceHeading, userId, dev
         const current = previous ?? catalogue
         return {...current,sessions:[session,...current.sessions.filter(entry=>entry.id!==session.id)]}
       })
-      if (compact) openThread(session.id)
-      else {rememberPosition();setSelectedSession(session.id);setMobileThreadOpen(true)}
+      openThread(session.id,targetGroup)
       creation.current=null
       setNewGroup(undefined)
     } catch (cause) {
@@ -418,70 +435,69 @@ function ScopedChat({ source,group,groups, groupName, deviceHeading, userId, dev
   const welcome = catalogue?.available
     ? catalogue.sessions.length
       ? { title: '选择会话', description: '选择一条会话查看消息。' }
-      : { title: compact?'当前设备暂无会话':'当前工作区暂无会话', description: (compact?Object.keys(createScopes).length:catalogue.createScope) ? '点击「新建会话」开始对话。' : undefined }
+      : { title: '当前设备暂无会话', description: Object.keys(createScopes).length ? '点击「新建会话」开始对话。' : undefined }
     : !catalogue && !error
       ? {title:'加载会话中'}
       : catalogue?.unavailableReason==='unauthorized' ? {title:'工作区未授权或已移除',description:'请在客户端检查 Chat / Team 授权。'} : {title:error?'读取会话失败':'设备离线',description:'客户端重新连接后会恢复会话列表。'}
-  const conversationActions = !compact && device?.online!==false && catalogue?.available && <Tooltip
-    title={!catalogue.createScope ? '请在客户端「Chat / Team 授权」中允许网页新建会话' : undefined}>
-    <span><Button size="small" type="primary" icon={<PlusOutlined/>} disabled={!catalogue.createScope}
-      loading={creating} onClick={()=>void create()}>新建会话</Button></span>
-  </Tooltip>
   const syncLabel=syncedAt ? '上次同步 '+new Date(syncedAt).toLocaleTimeString('zh-CN') : '尚未同步'
   const refresh=<Tooltip title={syncLabel}><Button size="small" type="text" aria-label="刷新会话"
     icon={<ReloadOutlined/>} onClick={()=>setRevision(value=>value+1)} /></Tooltip>
-  if (compact && (!mobileThreadOpen || !channel)) {
-    const candidates=(groups??[]).filter(item=>Boolean(createScopes[item.id]))
-    const selectedGroup=groups?.find(item=>item.id===groupFilter)
-    const term=deferredQuery.trim().toLocaleLowerCase()
-    const matches=(catalogue?.sessions??[]).filter(item=>(!selectedGroup || item.group===selectedGroup.id) && item.title.toLocaleLowerCase().includes(term))
-    const newSession=()=>{
-      const preferred=candidates.find(item=>item.id===selectedGroup?.id)
-      if(preferred || candidates.length===1)void create((preferred??candidates[0]).id)
-      else setNewGroup(candidates[0].id)
-    }
-    return <section className="dsh-mobile-session-list" aria-label="会话列表">
-      <header className="dsh-mobile-agent-heading">{deviceHeading}
-        {device?.online!==false && candidates.length>0 && <Button type="primary" icon={<PlusOutlined/>} loading={creating}
-          aria-label="新建会话" onClick={newSession}>新建</Button>}
-      </header>
-      <div className="dsh-session-filters">
-        {!!groups?.length && <Select aria-label="筛选 DSH 工作区" value={selectedGroup?.id??''}
-          options={[{value:'',label:'全部工作区'},...groups.map(item=>({value:item.id,label:item.name}))]}
-          onChange={id=>{setGroupFilter(id);navigation?.set(listKey+'/group',id)}}/>}
-        <Input type="search" autoComplete="off" allowClear className="mw-conversation-search" aria-label="搜索此 Agent 的会话" placeholder="搜索会话"
-          value={query} onChange={event=>{setQuery(event.target.value);navigation?.set(listKey+'/search',event.target.value)}}/>
-        {refresh}
-      </div>
-      {(error||creationError)&&<Alert type="warning" title={error||creationError}/>}
-      {!matches.length && (term ? <div className="mw-empty" role="status">没有匹配的会话</div>
-        : <div className="mw-empty" role="status"><strong>{selectedGroup && catalogue?.available?'当前工作区暂无会话':welcome.title}</strong>{welcome.description&&<p>{welcome.description}</p>}</div>)}
-      {groups?.map(item=>{
-        const items=matches.filter(session=>session.group===item.id).map(session=>({...session,status:statusOf(session)}))
-        return <DshSessionGroup key={item.id} title={item.name} items={items} listKey={listKey+'/'+item.id} onSelect={openThread}
-          rowActions={id=>{
-        const item=catalogue?.sessions.find(candidate=>candidate.id===id)
-        if (!item || !sessionAvailable(item)) return []
-        return [
-          ...(item.canRename?[{kind:'rename' as const,run:(title:string)=>renameSession(item,title)}]:[]),
-          ...(item.canArchive?[{kind:'archive' as const,detail:archiveDetail,
-            run:()=>archiveSession(item)}]:[]),
-        ]
-          }}/>
-      })}
-      {newGroup!==undefined && <Modal title="新建会话" open okText="新建" cancelText="取消" confirmLoading={creating}
-        onCancel={()=>{if(!creating)setNewGroup(undefined)}} okButtonProps={{disabled:!createScopes[newGroup] || device?.online===false}}
-        onOk={()=>void create(newGroup)}>
-        <Select aria-label="选择 DSH 工作区" value={newGroup} onChange={setNewGroup} options={candidates.map(item=>({value:item.id,label:item.name}))}/>
-        {creationError && <Alert type="error" title={creationError} showIcon/>}
-      </Modal>}
-    </section>
+  const ordered=orderedDshGroups(groups,catalogue?.sessions??[])
+  const selectedGroup=ordered.find(item=>item.id===groupFilter)
+  const candidates=ordered.filter(item=>Boolean(createScopes[item.id]))
+  const term=deferredQuery.trim().toLocaleLowerCase()
+  const matches=filteredSessions.filter(item=>(!selectedGroup || item.group===selectedGroup.id) && item.title.toLocaleLowerCase().includes(term))
+  const newSession=()=>{
+    const preferred=candidates.find(item=>item.id===selectedGroup?.id)
+    if (preferred || candidates.length===1) void create((preferred??candidates[0]).id)
+    else if (candidates.length) setNewGroup(candidates[0].id)
   }
+  const addSession=device.online!==false && candidates.length>0 && <Button type="primary" size={compact?'middle':'small'}
+    icon={<PlusOutlined/>} loading={creating} aria-label="新建会话" onClick={newSession}>{compact?'新建':'新建会话'}</Button>
+  const filters=<div className={compact?'dsh-session-filters':'dsh-desktop-filters'}>
+    {groups.length>1 && <Select aria-label="筛选 DSH 工作区" value={selectedGroup?.id??''}
+      options={[{value:'',label:'全部工作区'},...ordered.map(item=>({value:item.id,label:item.name}))]}
+      onChange={id=>{setGroupFilter(id);navigation?.set(listKey+'/group',id)}}/>}
+    <Input type="search" autoComplete="off" allowClear className="mw-conversation-search" aria-label={compact?'搜索此 Agent 的会话':'搜索会话'} placeholder="搜索会话"
+      value={query} onChange={event=>{setQuery(event.target.value);navigation?.set(listKey+'/search',event.target.value)}}/>
+    {questionFilter}{compact && refresh}
+  </div>
+  const sessionGroups=<>
+    {!recovering && (error||creationError) && <Alert type="warning" title={error||creationError}/>}
+    {!matches.length && <div className="mw-empty" role="status">{term?'没有匹配的会话':onlyQuestions?'暂无待处理会话':
+      selectedGroup && catalogue?.available?'当前工作区暂无会话':welcome.title}</div>}
+    {ordered.map(group=>{
+      const items=matches.filter(item=>item.group===group.id)
+      return <DshSessionGroup key={group.id} api={api} deviceId={deviceId} title={group.name} items={items}
+        listKey={listKey+'/'+group.id} selectionCache={selectionCache} searching={Boolean(term || onlyQuestions)}
+        activeId={threadGroup===group.id?selectedSession:undefined} onSelect={id=>openThread(id,group.id)}
+        rowActions={id=>{
+          const item=items.find(candidate=>candidate.id===id)
+          if (!item || !sessionAvailable(item)) return []
+          return [
+            ...(item.canRename?[{kind:'rename' as const,run:(title:string)=>renameSession(item,title)}]:[]),
+            ...(item.canArchive?[{kind:'archive' as const,detail:archiveDetail,run:()=>archiveSession(item)}]:[]),
+          ]
+        }}/>
+    })}
+    {newGroup!==undefined && <Modal title="新建会话" open okText="新建" cancelText="取消" confirmLoading={creating}
+      onCancel={()=>{if(!creating)setNewGroup(undefined)}} okButtonProps={{disabled:!createScopes[newGroup] || device.online===false}}
+      onOk={()=>void create(newGroup)}>
+      <Select aria-label="选择 DSH 工作区" value={newGroup} onChange={setNewGroup} options={candidates.map(item=>({value:item.id,label:item.name}))}/>
+      {creationError && <Alert type="error" title={creationError} showIcon/>}
+    </Modal>}
+  </>
+  if (compact && (!mobileThreadOpen || !channel)) return <section className="dsh-mobile-session-list" aria-label="会话列表">
+    <header className="dsh-mobile-agent-heading">{deviceHeading}{addSession}</header>{filters}{sessionGroups}
+  </section>
   return <>
+      {!compact && <aside className="vacp-chat-conversations" aria-label="会话列表">
+        <div className="dsh-desktop-list-actions">{addSession}{refresh}</div>{filters}{sessionGroups}
+      </aside>}
       {pendingArchive && <ConversationActionDialog item={pendingArchive} onClose={()=>setPendingArchive(undefined)}
         action={{kind:'archive',detail:archiveDetail,run:()=>archiveSession(pendingArchive)}}/>}
-      {error && <Alert type="error" title={error} showIcon />}
-      {creationError && <Alert type="warning" title={creationError} showIcon />}
+      {compact && !recovering && error && <Alert type="error" title={error} showIcon />}
+      {compact && creationError && <Alert type="warning" title={creationError} showIcon />}
       {channel ? <Conversation key={channel} channel={channel} userId={userId} online={Boolean(session && sessionAvailable(session))}
         deviceLabel={[device && formatDeviceLabel(device,device.name),device?.instanceId?.slice(0,8)].filter(Boolean).join(' · ')}
         writable={session?.writable!==false} modelPicker={session?.modelPicker===true} canChangePermissions={session?.canChangePermissions}
@@ -489,17 +505,16 @@ function ScopedChat({ source,group,groups, groupName, deviceHeading, userId, dev
         stop={session?.stop===true}
         steer={session?.steer===true} chatImages={session?.chatImages===true}
         onFork={session?.forkChat===true && sessionAvailable(session) ? atSeq=>forkSession(session,atSeq) : undefined}
-        onActivity={session ? ()=>markSessionRead(readKeyOf(session),session.updatedAt) : undefined}
         onRename={session?.canRename && sessionAvailable(session) ? title=>renameSession(session,title) : undefined}
         onArchive={!compact && session?.canArchive && catalogue?.available ? ()=>setPendingArchive(session) : undefined}
         fileRelay={session?.files === true ? fileRelay : undefined} title={session?.title}
-        groupName={groupName??groups?.find(item=>item.id===session?.group)?.name} conversations={conversations}
-        mobileThreadOpen={mobileThreadOpen} onMobileBack={back}
-        conversationActions={<>{refresh}{conversationActions}</>} conversationFilter={!compact && search.filter}
-        conversationFooter={!search.searching && conversationFooter} api={api} />
-        : <ChatPanel messages={[]} conversations={conversations} conversationActions={<>{refresh}{conversationActions}</>}
-          conversationFilter={!compact && search.filter} conversationFooter={!search.searching && conversationFooter} welcome={welcome} />}
+        groupName={groups.find(item=>item.id===session?.group)?.name}
+        conversations={compact?{activeKey:selectedSession}:undefined}
+        onAccepted={()=>setRevision(value=>value+1)}
+        mobileThreadOpen={mobileThreadOpen} onMobileBack={back} api={api} />
+        : <ChatPanel messages={[]} welcome={welcome} />}
   </>
+
 }
 
 /** 草稿输入的命令式句柄：父组件读取/改写草稿而无需持有其状态。 */
@@ -617,14 +632,12 @@ function DshReasoning({text,streaming,compact}:{text:string;streaming:boolean;co
   </details>
 }
 
-function Conversation({ channel, userId, online, api, fileRelay, title, groupName, deviceLabel, conversations, conversationActions, conversationFilter, conversationFooter, writable, modelPicker, canChangePermissions, queueDock, queueEdit, slashCommands, stop, steer, chatImages, onRename,onArchive,onFork, onActivity,
+function Conversation({ channel, userId, online, api, fileRelay, title, groupName, deviceLabel, conversations, onAccepted, writable, modelPicker, canChangePermissions, queueDock, queueEdit, slashCommands, stop, steer, chatImages, onRename,onArchive,onFork,
   mobileThreadOpen, onMobileBack }: {
-  channel: string; userId: string; online: boolean; api: Api; fileRelay?: ChatFileLimits; title?: string; groupName?: string; conversations: ConversationsProps;
-  conversationActions?:ReactNode; conversationFilter?:ReactNode; conversationFooter?:ReactNode; modelPicker:boolean; canChangePermissions?:boolean; steer:boolean; chatImages:boolean
+  channel: string; userId: string; online: boolean; api: Api; fileRelay?: ChatFileLimits; title?: string; groupName?: string; conversations?: ConversationsProps; onAccepted?:()=>void;
+  modelPicker:boolean; canChangePermissions?:boolean; steer:boolean; chatImages:boolean
   queueDock:boolean; queueEdit:boolean; slashCommands:boolean; stop:boolean
   mobileThreadOpen:boolean; onMobileBack:()=>void; writable:boolean
-  /** 会话有新内容（打开或收到新帧）时回调，用于刷新列表的未读状态。 */
-  onActivity?:()=>void
   deviceLabel:string
   onRename?:(title:string)=>Promise<void>
   onArchive?:()=>void
@@ -644,12 +657,48 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
     catch(cause){setRenameError(cause instanceof Error?cause.message:'重命名失败')}
     finally{setRenaming(false)}
   }
-  const attempt=useRef(drafts?.get(channel)?.attempt)
+  const receipts=useRef<ChatReceipt[]>(drafts?.get(channel)?.receipts??[])
+  const [deliveryRows,setDeliveryRows]=useState(()=>receipts.current.map(receipt=>({...receipt,status:'unknown'})))
+  const visibleReceipts=deliveryRows.filter(row=>row.status!=='accepted' && row.status!=='sending')
+  const checking=useRef(new Set<string>())
+  function recordReceipt(receipt:ChatReceipt,status:string) {
+    const others=(drafts?.get(channel)?.receipts??receipts.current).filter(item=>item.id!==receipt.id)
+    receipts.current=status==='accepted' || status==='rejected'?others:[...others,receipt]
+    saveDraft(drafts,channel,{receipts:receipts.current})
+    setDeliveryRows(previous=>[...previous.filter(row=>row.id!==receipt.id && row.status!=='accepted' && row.status!=='rejected'),{...receipt,status}])
+  }
+  function finishReceipt(receipt:ChatReceipt,status:string) {
+    if (!(drafts?drafts.get(channel)?.receipts:receipts.current)?.some(item=>item.id===receipt.id)) return
+    const draft= drafts?.get(channel)
+    if (status==='accepted' && draft?.version===receipt.version) {
+      edit('')
+      attachments.clear()
+      saveDraft(drafts,channel,{text:'',files:undefined})
+    }
+    recordReceipt(receipt,status)
+    if (status==='accepted') onAccepted?.()
+  }
   // 会话历史：打开时先用本地缓存渲染，SSE 快照只刷新尾部；
   // 向上翻页时按最早一条消息的 seq 向服务端按需取更早的一页。
-  const cachedHistory=useMemo(()=>readHistoryCache(userId,channel),[userId,channel])
-  const [messages, setMessages] = useState<Message[]>(() =>
-    cachedHistory && cachedHistory.messages.length ? cachedHistory.messages as Message[] : [])
+  const service=useContext(ServerLinkContext)?.origin??window.location.origin
+  const cacheChannel=JSON.stringify([service,channel])
+  const legacyChannel=service===window.location.origin?channel:null
+  const cachedHistory=useMemo(()=>readHistoryCache(userId,cacheChannel,legacyChannel),[userId,cacheChannel,legacyChannel])
+  const diskPages=useRef([...(cachedHistory?.pages??[])])
+  const gaps=useRef([...(cachedHistory?.gaps??[])])
+  const initial=useMemo(()=>{
+    const rows=(cachedHistory?.messages??[]) as Message[]
+    const boundary=cachedHistory?.gaps?.at(-1)?.before??-Infinity
+    const visible=rows.filter(row=>row.seq>=boundary).slice(-historyPageSize)
+    return {visible,hidden:rows.slice(0,rows.length-visible.length)}
+  },[cachedHistory])
+  const hiddenHistory=useRef(initial.hidden)
+  const fetchingPage=useRef(false)
+  const historyEpoch=useRef(0)
+  useEffect(()=>()=>{historyEpoch.current++},[])
+  const [messages, setMessages] = useState<Message[]>(initial.visible)
+  const currentMessages=useRef(messages)
+  useLayoutEffect(()=>{currentMessages.current=messages},[messages])
   const [earlier,setEarlier]=useState<{loading:boolean;available:boolean|undefined}>(()=>({
     loading:false, available:cachedHistory && cachedHistory.messages.length && cachedHistory.hasMore===false ? false : undefined}))
   const historyLoaded=useRef(Boolean(cachedHistory?.messages.length))
@@ -657,33 +706,69 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
   // 游标链接为准（始终前进），而不是假设已加载列表的最小 seq 就是下一页起点。
   const historyCursor=useRef<number|undefined>(cachedHistory?.before)
   async function loadEarlier() {
-    if (earlier.loading || earlier.available===false || !online) return
-    const before=historyCursor.current ?? (messages.length
+    if (fetchingPage.current) return
+    let bridge=gaps.current.at(-1)
+    let boundary=bridge?.before??-Infinity
+    const newestDisk=diskPages.current.at(-1)
+    let missingPage=false
+    if (newestDisk && newestDisk.last>=boundary &&
+        (!hiddenHistory.current.length || hiddenHistory.current.at(-1)!.seq<boundary)) {
+      const disk=diskPages.current.pop()!
+      const page=readHistoryPage(userId,cacheChannel,disk) as Message[]|undefined
+      if (page) hiddenHistory.current.unshift(...page)
+      else {
+        diskPages.current=[]
+        gaps.current=[]
+        bridge=undefined
+        boundary=-Infinity
+        historyCursor.current=hiddenHistory.current[0]?.seq??messages[0]?.seq
+        setEarlier({loading:false,available:true})
+        missingPage=true
+      }
+    }
+    const start=hiddenHistory.current.findIndex(m=>m.seq>=boundary)
+    if (start!==-1) {
+      fetchingPage.current=true
+      const page=hiddenHistory.current.splice(Math.max(start,hiddenHistory.current.length-historyPageSize))
+      setMessages(previous=>[...page,...previous])
+      return
+    }
+    if (earlier.loading || (!bridge && !missingPage && earlier.available===false) || !online) return
+    fetchingPage.current=true
+    const before=bridge?.before??historyCursor.current ?? (messages.length
       ? messages.reduce((oldest,message)=>Math.min(oldest,message.seq),messages[0].seq) : undefined)
-    setEarlier({loading:true,available:true})
+    const epoch=historyEpoch.current
+    setEarlier(previous=>({...previous,loading:true}))
     try {
-      const page=await api<{messages:Message[];hasMore:boolean;before?:number}>(channel+'/history'+(before!==undefined?'?before='+before:''))
+      const page=await api<{messages:Message[];hasMore:boolean;before?:number}>(channel+'/history'+(before!==undefined?'?before='+before+(bridge?'&after='+bridge.after:''):''))
+      if (epoch!==historyEpoch.current) return
       const floor=before ?? Infinity
-      const fresh=page.messages.filter(item=>item.seq<floor)
-      const more=page.hasMore===true && typeof page.before==='number'
-      setEarlier({loading:false,available:more})
-      if (typeof page.before==='number') historyCursor.current=page.before
+      const fresh=page.messages.filter(item=>item.seq<floor && (!bridge || item.seq>bridge.after))
+      const more=page.hasMore===true && typeof page.before==='number' && page.before<floor
+      if (bridge) {
+        if (!more || page.before!<=bridge.after+1) gaps.current.pop()
+        else bridge.before=page.before!
+        setEarlier(previous=>({...previous,loading:false}))
+      } else {
+        if (typeof page.before==='number') historyCursor.current=page.before
+        setEarlier({loading:false,available:more})
+      }
       if (fresh.length) {
         historyLoaded.current=true
         setMessages(previous=>[...fresh.filter(item=>!previous.some(loaded=>loaded.seq===item.seq)),...previous])
       }
     } catch (cause) {
-      setEarlier({loading:false,available:undefined})
+      if (epoch!==historyEpoch.current) return
+      setEarlier(previous=>({...previous,loading:false}))
       setNotice(cause instanceof Error?cause.message:'加载更早的消息失败，请稍后重试')
-    }
+    } finally {if(epoch===historyEpoch.current)fetchingPage.current=false}
   }
+  useLayoutEffect(()=>{if (!earlier.loading) fetchingPage.current=false},[messages,earlier.loading])
   useEffect(() => {
-    if (!historyLoaded.current) return
-    if (messages.length) writeHistoryCache(userId,channel,messages,earlier.available!==false,historyCursor.current)
-    else dropHistoryCache(userId,channel)
-  },[userId,channel,messages,earlier.available])
-  // 打开与会话内来新内容都记一次阅读，供会话列表的「未读」绿点判定。
-  useEffect(() => { onActivity?.() },[onActivity,messages])
+    if (!historyLoaded.current || earlier.loading) return
+    if (messages.length) writeHistoryCache(userId,cacheChannel,[...hiddenHistory.current,...messages],earlier.available!==false,historyCursor.current,diskPages.current,gaps.current)
+    else dropHistoryCache(userId,cacheChannel,legacyChannel)
+  },[userId,cacheChannel,legacyChannel,messages,earlier.loading,earlier.available])
   const [draft, setDraft] = useState('')
   const [draftReasoning, setDraftReasoning] = useState('')
   const [liveThinking,setLiveThinking]=useState(false)
@@ -740,20 +825,65 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
     }
     let liveTurn = false
     let hasOutputLimit = false
-    const listen = chatStream?.listen ?? watch.bind(null, transport)
+    const path=channel+'/stream'
+    let advertised=new Map<number,Message>()
+    const requestPath=()=>{
+      const cached=[...hiddenHistory.current.slice(-8),...currentMessages.current].filter(m=>m.cacheTag).slice(-32)
+      advertised=new Map(cached.map(m=>[m.seq,m]))
+      return cached.length?path+'?known='+cached.map(m=>m.cacheTag).join('-'):path
+    }
+    const listen = chatStream?.listen ?? ((path:string,data:(text:string)=>void,lost:(n:number)=>void,requestPath:()=>string)=>
+      watch(transport,path,data,lost,{backgroundGraceMs:compact ? mobileBackgroundGraceMs : 0,requestPath}))
     return listen(channel+'/stream', data => {
       const frame=JSON.parse(data) as Frame
       switch (frame.type) {
         case 'snapshot':
+          if (frame.retained?.length) {
+            const reused=frame.retained.flatMap(seq=>advertised.get(seq)??[])
+            frame.messages=[...reused,...frame.messages].sort((a,b)=>a.seq-b.seq)
+          }
           liveTurn = frame.running === true
           hasOutputLimit = frame.messages.at(-1)?.outputLimited === true
           if (frame.messages.length || !frame.running) historyLoaded.current=true
+          const floor=frame.messages.length?Math.min(...frame.messages.map(m=>m.seq)):undefined
+          if (floor!==undefined) {
+            hiddenHistory.current=hiddenHistory.current.filter(m=>m.seq<floor)
+            gaps.current=gaps.current.filter(gap=>gap.after+1<floor)
+            for (const gap of gaps.current) gap.before=Math.min(gap.before,floor)
+            while (diskPages.current.length && diskPages.current.at(-1)!.last>=floor) {
+              const page=diskPages.current.pop()!
+              if (page.first<floor) {
+                const records=readHistoryPage(userId,cacheChannel,page) as Message[]|undefined
+                if (records) hiddenHistory.current.unshift(...records.filter(row=>row.seq<floor))
+                else {
+                  diskPages.current=[]
+                  historyCursor.current=floor
+                  setEarlier({loading:false,available:true})
+                }
+              }
+            }
+          }
+          const previousTail=currentMessages.current.at(-1)?.seq
+          const detached=floor!==undefined && previousTail!==undefined && floor>previousTail+1
+          if (detached) {
+            hiddenHistory.current.push(...currentMessages.current)
+            gaps.current.push({after:previousTail,before:floor})
+            historyEpoch.current++
+            fetchingPage.current=false
+            setEarlier(previous=>({...previous,loading:false}))
+          }
           if (!frame.messages.length && !frame.running) {
+            historyEpoch.current++
+            fetchingPage.current=false
+            gaps.current=[]
+            hiddenHistory.current=[]
+            diskPages.current=[]
             historyCursor.current=undefined
             setEarlier({loading:false,available:undefined})
           }
           // 保留已加载/已缓存的更早消息，只让快照接管其覆盖范围内的尾部。
           setMessages(previous => {
+            if (detached) return frame.messages
             if (!frame.messages.length) return frame.running ? previous : frame.messages
             const floor=frame.messages.reduce((min,item)=>Math.min(min,item.seq),Infinity)
             return [...previous.filter(item=>item.seq<floor),...frame.messages]
@@ -773,7 +903,9 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
         case 'message':
           if (frame.message.outputLimited) hasOutputLimit=true
           setMessages(previous => {
-            const next=[...previous.filter(item => item.seq !== frame.message.seq), frame.message]
+            const next = previous.length && previous[previous.length-1].seq>=frame.message.seq
+              ? [...previous.filter(item=>item.seq!==frame.message.seq),frame.message].sort((a,b)=>a.seq-b.seq)
+              : [...previous,frame.message]
             return historyLoaded.current ? next : next.slice(-40)
           })
           if (frame.message.role === 'assistant') { setDraft(''); setDraftReasoning('') }
@@ -837,8 +969,8 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
           setCommands(frame.items)
           break
       }
-    },attempt=>{setConnected(false);setStreamAttempt(attempt)})
-  }, [channel, online, transport, streamRevision, chatStream])
+    },attempt=>{setConnected(false);setStreamAttempt(attempt)},requestPath)
+  }, [channel, online, transport, streamRevision, chatStream, compact])
 
   useEffect(()=>{
     if (!connected || !modelPicker) return
@@ -881,7 +1013,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
     type:'group',key:'provider:'+group.id,label:group.name,children:group.models.map(model=>{
       const selection={provider:group.id,model:model.id}
       const key=modelKey(selection)
-      return {key,label:model.name,extra:key===selected && <CheckOutlined aria-label="当前模型"/>,
+      return {key,label:model.name+(model.supportsImage===true?' · 支持图片':model.supportsImage===false?' · 纯文本':''),extra:key===selected && <CheckOutlined aria-label="当前模型"/>,
         onClick:()=>{if(key!==selected) void saveModel(selection)}}
     }),
   }))??[]
@@ -951,6 +1083,8 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
   async function send(value: string, mode?: 'steer' | 'queue') {
     if (!writable || busy.current || modelSaving || !connected || !online || (!value.trim() && !attachments.hasFiles)) return
     const message = value.trim()
+    const version=drafts?.get(channel)?.version??0
+    let sent:ChatReceipt|undefined
     // 斜杠命令：整行以 '/' 开头且首 token 命中命令目录 → 走 command 端点，不再投递 messages。
     const slashLine=slashCommandTarget(message,slashCommands?commands:[])
     if (slashLine) return sendCommand(slashLine)
@@ -968,30 +1102,44 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
       }
       // 生成中发送即排队（next-turn）：当前回复完成后自动执行；立即引导由队列条的引导按钮触发。
       const resolved = mode ?? 'queue'
-      const key=JSON.stringify([message,files])
-      if (attempt.current?.key!==key || attempt.current.mode!==resolved)
-        attempt.current={id:chatRequestId(),key,mode:resolved}
-      saveDraft(drafts,channel,{attempt:attempt.current})
-      const body={id:attempt.current.id,text:message,mode:attempt.current.mode}
-      const result = await api<{ status: string }>(channel + '/messages', 'POST', { ...body, files })
-      if (result.status === 'rejected') {
-        setNotice('DSH 拒绝接收，请检查原会话状态。')
-        attempt.current=undefined;saveDraft(drafts,channel,{attempt:undefined})
-      } else if (result.status==='accepted') {
-        edit('');attachments.clear();attempt.current=undefined;saveDraft(drafts,channel,{attempt:undefined})
-      } else setNotice('投递结果待确认，请核对会话记录。重试相同消息会沿用本次编号。')
+      const key=sha256(JSON.stringify([message,files]))
+      const previous=receipts.current.find(receipt=>receipt.key===key && receipt.mode===resolved)
+      sent={id:previous?.id??chatRequestId(),key,mode:resolved,version,label:message.slice(0,50)||files?.[0]?.name||'附件'}
+      recordReceipt(sent,'sending')
+      const result=await api<{status:string}>(channel+'/messages','POST',{id:sent.id,text:message,mode:resolved,files})
+      finishReceipt(sent,result.status)
     } catch (error) {
-      if (error instanceof Error && 'status' in error && [400,403,404,409,413,429].includes(Number(error.status))) {
-        draftInput.current?.set(current => current || message)
-        setNotice(error.message)
-      } else {
-        setNotice('无法确认投递结果。请先核对原会话记录，重试相同消息会沿用本次编号。')
-      }
+      if (sent) {
+        const rejected=error instanceof Error && 'status' in error && [400,403,404,409,413,429].includes(Number(error.status))
+        finishReceipt(sent,rejected?'rejected':'unknown')
+        if(rejected) setNotice(error.message)
+      } else setNotice(error instanceof Error?error.message:'无法准备消息')
     } finally {
       busy.current = false
       setPending(false)
     }
   }
+
+  async function checkReceipt(sent:ChatReceipt) {
+    if (checking.current.has(sent.id)) return
+    checking.current.add(sent.id)
+    try {
+      const receipt=await api<{status:string}>(channel+'/messages/'+sent.id)
+      finishReceipt(sent,receipt.status)
+    } catch { /* Keep the pending receipt available for a manual check. */ }
+    finally {checking.current.delete(sent.id)}
+  }
+  const unresolvedIds=JSON.stringify(deliveryRows.filter(row=>['pending','unknown'].includes(row.status)).map(row=>row.id))
+  useEffect(()=>{
+    const ids=new Set<string>(JSON.parse(unresolvedIds))
+    if (!connected || !online || !ids.size) return
+    function reconcile() {
+      for (const receipt of receipts.current) if (ids.has(receipt.id)) void checkReceipt(receipt)
+    }
+    reconcile()
+    const timers=[2000,8000,16000].map(delay=>setTimeout(reconcile,delay))
+    return ()=>timers.forEach(clearTimeout)
+  },[connected,online,channel,unresolvedIds])
 
   // 斜杠命令执行：matched 且成功 → 清草稿并提示；未命中 → 提示未知命令并保留草稿；失败 → 显示原因并保留草稿。
   async function sendCommand(line: string) {
@@ -1052,6 +1200,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
       const result=await api<{status:string}>(channel+'/messages','POST',{id,text:'继续',mode:'queue'})
       if (result.status==='accepted') {
         setContinued(seq)
+        onAccepted?.()
       } else if (result.status==='rejected') {
         drafts?.delete(key)
         setNotice('DSH 拒绝接收继续请求，请检查原会话状态。')
@@ -1117,15 +1266,20 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
     for (const round of groupDshRounds(messages,trace,running)) {
       const active=round.active && connected && !question && !waitingMessage
       const liveText=round.active ? draft : ''
-      const publicProgress=liveText && round.answer ? [...round.progress,round.answer] : round.progress
       const nextUser=userSequences.find(seq=>seq>round.after)??Infinity
       const roundRows=round.turn===undefined ? rows.filter(row=>row.turn===undefined && row.seq>round.after && row.seq<nextUser)
         : rows.filter(row=>row.turn===round.turn && row.seq>round.after && row.seq<nextUser)
-      const items=dshProgress(publicProgress,roundRows,active)
+      const items=dshProgress(round.replies,roundRows,active)
       const thinking=active && liveThinking
       const waiting=round.active && Boolean(question || waitingMessage)
-      const files=round.replies.flatMap(filesFor)
-      const text=liveText || round.answer?.text || ''
+      const files=round.replies.flatMap(reply=>filesFor(reply).filter((file,i)=>reply.files?.[i]?.file===undefined && !file.previewPath))
+      const deliverables=round.replies.flatMap(reply=>(reply.files??[]).flatMap(file=>{
+        const legacy=file.file===undefined
+        if (legacy && (file.image===undefined || !chatImages)) return []
+        const id=(legacy?'images/':'files/')+reply.seq+'/'+(file.file??file.image)
+        return [{id,name:file.name,bytes:file.bytes,image:file.image!==undefined,previewOnly:legacy}]
+      }))
+      const text=[round.text,liveText].filter(Boolean).join('\n\n')
       // 思考过程：历史回合拼接 replies 的 reasoning；活动回合再接上流式 draftReasoning。
       const reasoningText=[...round.replies.map(reply=>reply.reasoning ?? '').filter(Boolean),
         ...(round.active && draftReasoning ? [draftReasoning] : [])].join('\n\n')
@@ -1144,7 +1298,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
         onItemClick:()=>{ const atSeq=round.answer?.seq ?? round.position
           void forkRef.current?.(atSeq).then(error=>{ if (error) setNotice(error) }) },
       } : undefined
-      if (!text && !progress && !files.length && !round.active && !outputNotice && !reasoningText && !usage) continue
+      if (!text && !progress && !files.length && !deliverables.length && !round.active && !outputNotice && !reasoningText && !usage) continue
       history.push({position:round.position,message:{
         id:'dsh-'+round.id,role:'assistant',text,progress:round.active?progress:undefined,
         reasoning:reasoningText ? <DshReasoning text={reasoningText} streaming={active && Boolean(draftReasoning)} compact={compact}/> : undefined,
@@ -1152,17 +1306,18 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
         actions:fork?[fork]:undefined,
         timestamp:round.answer && timestamp(round.answer.seq),
         status:active ? liveText ? 'streaming' : 'loading' : undefined,
-        files:files.filter(file=>!file.previewPath),
-        delivery:files.some(file=>file.previewPath) ? {path:channel+'/images',imagesOnly:true,
-          files:files.flatMap(file=>file.previewPath ? [{id:file.previewPath.slice((channel+'/images/').length,-'/preview'.length),
-            name:file.name,bytes:file.byte}] : [])} : undefined,
+        files,
+        delivery:deliverables.length ? {path:channel,files:deliverables} : undefined,
       }})
     }
     return history.sort((a,b)=>a.position-b.position).map(({message})=>message)
   }, [messages,trace,running,connected,draft,draftReasoning,liveThinking,question,waitingMessage,chatImages,channel,writable,continued,online,pending,compact,forkEnabled])
+  const recovering=useServiceRecovering()
+  const streamRecovering=online && streamAttempt>0
+  const showConnection=!recovering && !streamRecovering
   const connectedToSession = connected && online
   const activeRun = running && connectedToSession && !question && !waitingMessage
-  const connectionLabel = connectedToSession ? '已连接' : !online ? '设备离线' : streamAttempt>3 ? '未连接' : streamAttempt ? '正在重连' : '正在连接'
+  const connectionLabel = connectedToSession ? '已连接' : !online ? '设备离线' : '正在连接'
   function refreshChoices(open:boolean) {
     if (open && !modelLoading) setModelRefresh(value=>value+1)
   }
@@ -1178,18 +1333,18 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
   const traceButton = stats && <Button size="small" type="text" className="dsh-trace-trigger" icon={<NodeIndexOutlined/>}
     onClick={()=>setTraceOpen(true)} aria-label="执行轨迹">{compact ? '轨迹' : '执行轨迹'}</Button>
   return <><ChatPanel messages={items} assistantName="DSH" assistantAvatarSize={compact ? 26 : undefined} conversations={conversations}
-    loadEarlier={items.length ? {loading:earlier.loading,available:earlier.available,onLoad:()=>void loadEarlier()} : undefined}
+    loadEarlier={items.length ? {loading:earlier.loading,available:gaps.current.length>0 || diskPages.current.length>0 || hiddenHistory.current.length>0 || earlier.available,onLoad:()=>void loadEarlier()} : undefined}
     petState={turnError ? 'error' : confirmFullAccess ? 'notification' : !online ? 'sleeping' : draft ? 'working' : running || pending ? 'thinking' : 'idle'}
     mobileThreadOpen={mobileThreadOpen} onMobileBack={onMobileBack}
-    conversationActions={conversationActions} conversationFilter={conversationFilter} conversationFooter={conversationFooter}
     composerFooter={(stats || compact) && <DshSessionTelemetry stats={stats ?? {}} online={connectedToSession} compact={compact}/>}
     header={<ChatHeading title={title || '原 DSH 会话'}
       subtitle={(compact || activeRun) && <>
-        {compact && <span className="dsh-connection" data-connected={connectedToSession}>{connectionLabel}</span>}
+        {compact && showConnection && <span className="dsh-connection" data-connected={connectedToSession}>{connectionLabel}</span>}
         {activeRun && <span className="vacp-chat-activity" role="status">生成中</span>}
         {compact && groupName && <span className="dsh-group-name">{groupName}</span>}
       </>} actions={<>
-      {!compact && <Tag color={connectedToSession ? 'green' : 'orange'}>{connectionLabel}</Tag>}
+      {streamRecovering && <ChatReconnect attempt={streamAttempt} onRetry={()=>retryStream(n=>n+1)}/>}
+      {!compact && showConnection && <Tag color={connectedToSession ? 'green' : 'orange'}>{connectionLabel}</Tag>}
       {!writable && <Tag>只读</Tag>}
       {onRename && <Button size="small" type="text" icon={<EditOutlined/>} aria-label="重命名会话" title="重命名会话"
         disabled={!connectedToSession} onClick={()=>{setRenameError('');setRename(title??'')}}>{compact?null:'重命名'}</Button>}
@@ -1203,15 +1358,21 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
         draftInput.current?.focus({cursor:'end'})
       } : undefined}/>
       : <Typography.Text type="secondary">暂无会话消息</Typography.Text>
-      : <Typography.Text type="secondary">{online ? '正在等待会话记录…' : '设备重新在线后会恢复会话'}</Typography.Text>}
-    status={(question || waitingMessage || notice || turnError || modelError || !online || streamAttempt>0) && <Flex vertical gap={8}>
-      {!online ? <Alert type="info" title="设备离线" description="连接恢复后可以继续这段会话。" showIcon/>
-        : <ChatReconnect attempt={streamAttempt} onRetry={()=>retryStream(n=>n+1)}/>}
+      : online && !recovering && !streamRecovering && <Typography.Text type="secondary">正在等待会话记录…</Typography.Text>}
+    status={(question || waitingMessage || visibleReceipts.length>0 || notice || turnError || modelError) && <Flex vertical gap={8}>
       {waitingMessage && <Alert type="info" title={waitingMessage} description={deviceLabel || undefined} showIcon/>}
       {question && (writable ? <DshQuestionCard key={question.id} card={question} connected={connectedToSession}
         submit={answers=>api(channel+'/question','PUT',{id:question.id,answers})}/>
         : <Alert type="info" title="等待有操作权限的成员处理请求" showIcon/>)}
       {modelError && <Alert type="warning" title={modelError} showIcon />}
+      {visibleReceipts.map(row=><div className="vacp-delivery-row" role="status" key={row.id}>
+        <span title={row.label}>{row.label}</span>
+        <strong>{row.status==='rejected'?'已拒绝':'待确认'}</strong>
+        {['pending','unknown'].includes(row.status) && <Button size="small" onClick={()=>void checkReceipt(row)}>核对回执</Button>}
+        {row.status==='rejected' && connectedToSession && drafts?.get(channel)?.version===row.version &&
+          <Button size="small" disabled={pending || modelSaving || !writable} onClick={()=>void send(drafts?.get(channel)?.text??'',row.mode)}>重新发送</Button>}
+        {row.status==='rejected' && <Button type="text" size="small" onClick={()=>setDeliveryRows(rows=>rows.filter(item=>item.id!==row.id))}>收起</Button>}
+      </div>)}
       {notice && <Alert type="warning" title={notice} showIcon />}
       {turnError && <Alert type="warning" title={turnError} showIcon />}
     </Flex>}
@@ -1271,6 +1432,7 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
           : permissionName && <Tooltip title="当前会话权限。设备所有者可在 DSH 的「Chat / Team 授权」中授权成员切换。">
             <Tag aria-label="当前 DSH 权限">{permissionName}</Tag>
           </Tooltip>}
+        {attachments.hasImages && modelInfo?.supportsImage===false && <Tag color="warning">当前模型仅支持文本，请切换视觉模型</Tag>}
         {fileRelay?.enabled===false && (compact
           ? <Button size="small" type="text" disabled icon={<PaperClipOutlined/>} aria-label="附件中转已停用" title="附件中转已停用"/>
           : <Tag>附件中转已停用</Tag>)}

@@ -4,7 +4,7 @@ import type { WebSocket } from 'ws'
 // 这里不持有运行状态：所有函数只依赖入参（device/access/session）。
 
 export type Scope = { id: string; userId: string; name: string; email: string; serviceAlias?: string|null }
-export type SharedSession = { id: string; title: string; updatedAt: number; groups: string[]; running?: boolean; question?: boolean }
+export type SharedSession = { id: string; title: string; updatedAt: number; groups: string[]; outcome?: 'completed'|'error'; running?: boolean; question?: boolean }
 export type LocalGroup = { id: string; name: string; canCreate?: boolean; workspaceShared?: boolean; memberAccess?:'read'|'operate'; membersCanChangePermissions?: boolean }
 export type ChatSettings = {webAllowed:boolean;groups:{id:string;name:string;enabled:boolean}[]}
 export type Delivery = 'pending' | 'accepted' | 'rejected' | 'unknown'
@@ -14,14 +14,14 @@ export type FileCard = { name: string; bytes: number }
 export type TokenUsage = {inputTokens?:number;outputTokens?:number;reasoningTokens?:number;cacheReadTokens?:number;cacheWriteTokens?:number}
 /** assistant 消息中 tool-call 块的有序摘要（detail 为参数摘要）。 */
 export type ToolCallCard = {name:string;detail?:string}
-export type Message = { seq: number; role: 'user' | 'assistant'; text: string; files?: (FileCard & {image?:number})[]; wireId?:string
+export type Message = { seq: number; role: 'user' | 'assistant'; text: string; files?: (FileCard & {image?:number;file?:number})[]; wireId?:string
   turn?:number; tools?:boolean; thinking?:boolean; outputLimited?:boolean
-  reasoning?:string; toolCalls?:ToolCallCard[]; usage?:TokenUsage }
+  reasoning?:string; toolCalls?:ToolCallCard[]; usage?:TokenUsage; cacheTag?:string }
 export type ModelSelection = { provider:string; model:string; reasoningEffort?:string }
 export type Choice = {id:string;name:string}
 export type PermissionSettings = { current:string; options:Choice[] }
 export type ModelCatalogue = { teamwork?:boolean; current:ModelSelection|null; fallback:ModelSelection|null;
-  groups:{id:string;name:string;models:(Choice & {reasoning?:{efforts:Choice[];defaultEffort?:string}})[]}[];
+  groups:{id:string;name:string;models:(Choice & {supportsImage?:boolean;reasoning?:{efforts:Choice[];defaultEffort?:string}})[]}[];
   permissions?:PermissionSettings }
 export const traceTypes=['turn/start','turn/end','step/start','step/end','request/header','tool/call',
   'tool/result','compaction/start','compaction/end','user/message','assistant/message','context/update',
@@ -33,7 +33,7 @@ export type QueuedItem = { id: string; text: string; placement: 'queued' | 'stee
 export type CommandItem = {name:string;description:string;hint?:string}
 export const statFields=['turns','steps','totalTokens','tokensPerSecond','cachePercent','contextPercent'] as const
 export type SessionStats = Partial<Record<typeof statFields[number],number>>
-export type Frame = { type: 'snapshot'; messages: Message[]; draft: string; running?: boolean; result?:string; thinking?:boolean }
+export type Frame = { type: 'snapshot'; messages: Message[]; retained?: {seq:number;cacheTag:string}[]; draft: string; running?: boolean; result?:string; thinking?:boolean }
   | { type: 'message'; message: Message }
   | { type: 'draft'; text: string } | { type: 'draft'; reset: true } | { type:'draft'; thinking:true }
   | { type:'draft'; reasoning: string }
@@ -60,6 +60,8 @@ export type Device = Scope & {
   modelPicker: boolean
   steer?: boolean
   chatImages?: boolean
+  chatFileInfo?: boolean
+  chatFiles?: boolean
   renameChat?: boolean
   archiveChat?: boolean
   queueDock?: boolean
@@ -71,6 +73,8 @@ export type Device = Scope & {
   historyQueries: Map<string,{session:string;finish:(result?:unknown)=>void}>
   commandQueries: Map<string,{session:string;finish:(result?:unknown)=>void}>
   forkQueries: Map<string,{session:string;finish:(result?:unknown)=>void}>
+  statusAck?: boolean
+  statusQueries: Map<string,(checked:boolean)=>void>
   history?: boolean
   /** 插件 v3：历史翻页按「轮」取数（一轮从用户消息开始），而非按消息条数。 */
   historyRounds?: boolean
