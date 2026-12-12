@@ -4,11 +4,13 @@ import type { TeamHistory } from './team-history'
 export type TeamProcess = {kind:'progress'|'tool'|'thinking';text:string}[]
 
 export type TeamChildTask = {
+  modelAlias?:string|null
   id: string; agentName: string; status: string; result: string | null; draft?: string | null; process?: TeamProcess | null
   input?: string; waitReason?: 'host_busy' | null; requestedRoleName?: string | null
 }
 
 export type TeamMessage = {
+  modelAlias?:string|null;handoffFrom?:string|null
   boardTaskId?:string|null
   id: string; sender: string; senderId: string; body: string; createdAt: string; replyToMessageId: string | null
   targetAgentId: string | null; agentName: string | null; agentStatus: string | null; agentReply: string | null

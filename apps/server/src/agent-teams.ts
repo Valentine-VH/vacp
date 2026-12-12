@@ -6,9 +6,10 @@ import type { ServerResponse } from 'node:http'
 import type { Pool, PoolClient } from 'pg'
 import { digest as digestBytes } from './crypto.js'
 import { pool, inTransaction } from './database.js'
+import { parallelPlan, queueParallel } from './team-git.js'
 import { revokeRoomAccess, watchRoomAccess } from './team-stream-access.js'
 import { actor, field, uuid } from './identity.js'
-import { boardProjects, checkProject, checkRevision, getTask, readBoard, taskFields, taskPrompt, trackDelivery } from './project-board.js'
+import { boardProjects, checkProject, checkRevision, executionOptions, getTask, readBoard, taskFields, taskPrompt, trackDelivery } from './project-board.js'
 import type { WorkspaceRequest } from './workspace-access.js'
 import { promptFiles, readFileRelaySettings } from './file-relay-settings.js'
 import { cacheTeamFiles } from './team-file-cache.js'
@@ -198,7 +199,16 @@ export class AgentTeamsController {
     const {rows}=await pool.query(`SELECT id FROM vacp_chat_messages WHERE project_task_id=$1 AND room_id=$2 AND sender_id=$3
       ORDER BY sequence DESC LIMIT 100`,[id,task.roomId,user.id])
     const projects=await boardProjects(pool,workspace,user)
-    return {...task,projects,messages:rows.length?await this.messageRows(workspace,task.roomId,user.id,rows.map(row=>row.id)):[]}
+    const options=await executionOptions(pool,workspace,task.roomId,user.id)
+    const messages=rows.length?await this.messageRows(workspace,task.roomId,user.id,rows.map(row=>row.id)):[]
+    // Keep patches out of the shared room stream. Only the task owner can load them here.
+    const {rows:reports}=await pool.query(`SELECT t.id,t.team_git AS report,t.team_context->>'gitMode' AS mode,
+      t.team_context ? 'parallel' AS parallel
+      FROM vacp_chat_messages m JOIN vacp_mock_tasks t ON (t.id=m.task_id OR t.parent_task_id=m.task_id)
+      WHERE m.project_task_id=$1 AND m.sender_id=$2 AND m.id=ANY($3::uuid[])
+        AND (t.team_context ? 'gitMode' OR t.team_context ? 'parallel')
+      ORDER BY m.sequence DESC,t.id LIMIT 100`,[id,user.id,messages.map(m=>m.id)])
+    return {...task,projects,...options,messages,reports}
   }
 
   @Patch('board/tasks/:task')
@@ -584,6 +594,8 @@ export class AgentTeamsController {
         SELECT m.id,COALESCE(u.nickname,u.email) AS sender,m.sender_id AS "senderId",m.body,
           m.created_at AS "createdAt",m.sequence::text AS sequence,m.reply_to_message_id AS "replyToMessageId",
           CASE WHEN m.sender_id=$3 THEN m.project_task_id END AS "boardTaskId",
+          COALESCE(t.team_context->>'executingModel',t.team_context->>'modelAlias') AS "modelAlias",
+          t.team_context->>'handoffFrom' AS "handoffFrom",
           m.task_id AS "taskId",COALESCE(t.team_context->>'targetAgentId',m.target_node_id::text,n.id::text) AS "targetAgentId",
           COALESCE(t.team_context->>'memberName',n.name) AS "agentName",
           CASE ${rootProblemCases}
@@ -600,6 +612,7 @@ export class AgentTeamsController {
           CASE WHEN n.dsh_account_id IS NOT NULL THEN 'dsh' WHEN n.id IS NOT NULL THEN 'mock' END AS "agentRuntime",
           COALESCE((SELECT jsonb_agg(jsonb_build_object('id',child.id,'agentName',COALESCE(child.team_context->>'memberName',worker.name),
             'input',child.input,'requestedRoleName',child.team_context->>'requestedRoleName',
+            'modelAlias',COALESCE(child.team_context->>'executingModel',child.team_context->>'modelAlias'),
             'waitReason',${hostWaitReason('child','worker')},
             'status',CASE ${childProblemCases}
               WHEN child.status='queued' AND (worker.last_seen IS NULL OR worker.last_seen<=now()-interval '20 seconds') THEN 'offline'
@@ -741,8 +754,14 @@ export class AgentTeamsController {
     const clientMessageId=optionalId(input,'clientMessageId')
     let replyId=optionalId(input,'replyToMessageId')
     const boardId=optionalId(input,'boardTaskId')
+    const modelAlias=boardId && input.modelAlias!=null ? field(input,'modelAlias',1,80) : undefined
+    const handoff=boardId && input.handoff===true
+    const gitMode=boardId && input.gitMode!==undefined ? field(input,'gitMode',1,10) : undefined
+    if (gitMode && !['diff','worktree'].includes(gitMode)) throw new BadRequestException('无效的 Git 设置')
+    const parallel=parallelPlan(input.parallel,selected)
+    if (parallel && gitMode!=='worktree') throw new BadRequestException('并行执行必须使用独立工作树')
     if (boardId && (!clientMessageId || replyId || hasFiles || !selected)) throw new BadRequestException('任务派发参数无效')
-    const digest=digestBytes(JSON.stringify(boardId?[content,selected,replyId,boardId,input.revision]:
+    const digest=digestBytes(JSON.stringify(boardId?[content,selected,replyId,boardId,input.revision,modelAlias,handoff,gitMode,parallel]:
       hasFiles?[content,selected,replyId,input.files]:[content,selected,replyId]))
     const saved = await inTransaction(async db=>{
       await member(db,workspace,user.id,true)
@@ -776,8 +795,15 @@ export class AgentTeamsController {
       if (files.length && execute && !targetAgent.accepts_files) throw new BadRequestException('该 Agent 当前不支持 Team 附件')
       const board=boardId ? await getTask(db,workspace,user.id,boardId,true) : null
       if (board) {
-        if (board.roomId!==current.id || !execute || board.agentId!==target || selected!==target) throw new NotFoundException('原会话或 Agent 不可用')
+        if (board.roomId!==current.id || !execute || (!handoff && board.agentId!==target) || selected!==target)
+          throw new NotFoundException('原会话或 Agent 不可用')
         checkRevision(board,input)
+        if (gitMode && (!targetAgent.is_dsh || targetAgent.owner!==user.id))
+          throw new ForbiddenException('Git 工作区仅限设备所有者使用')
+        if (parallel && current.kind!=='group') throw new BadRequestException('请在 Team 群聊中使用并行开发')
+        if (modelAlias && (!targetAgent.is_dsh || !(await db.query(
+          'SELECT 1 FROM vacp_gateway_routes WHERE workspace_id=$1 AND alias=$2 AND enabled FOR SHARE',[workspace,modelAlias])).rowCount))
+          throw new BadRequestException('当前 Agent 或工作空间不支持该模型')
         content=taskPrompt(board,content)
         replyId=board.lastMessageId
       }
@@ -804,22 +830,31 @@ export class AgentTeamsController {
           SELECT $1,id,$4,true,$5,clock_timestamp()+interval '10 minutes',clock_timestamp()
           FROM vacp_mock_nodes WHERE id=$2 AND workspace_id=$3 RETURNING id
         `,[randomUUID(),targetAgent.node_id,workspace,content,{
-          workspaceId:workspace,roomId:id,messageId:mid,dshTeamwork:current.dshTeamwork,sequence:sequence.next_sequence,
+          workspaceId:workspace,roomId:id,messageId:mid,dshTeamwork:!gitMode && current.dshTeamwork,sequence:sequence.next_sequence,
           sender:{kind:'human',id:user.id,displayName:user.nickname??user.email},requestedByUserId:user.id,
-          targetAgentId:target,canDelegate:current.kind==='group' && target===current.leaderId,quotedMessages:quoted ? [quoted] : [],
+          targetAgentId:target,canDelegate:!gitMode && current.kind==='group' && target===current.leaderId,quotedMessages:quoted ? [quoted] : [],
           memberName:targetAgent.display_name,duty:target===current.leaderId?'leader':targetAgent.duty,
           ...(targetAgent.config_version ? {memberVersion:targetAgent.config_version,roles:targetAgent.roles,
             binding:targetAgent.binding,instructions:targetAgent.instructions} : {}),
+          ...(board && board.agentId!==target ? {handoffFrom:board.agentId} : {}),
+          ...(modelAlias ? {modelAlias,binding:'task'} : {}),
+          ...(gitMode ? {binding:'task',boardTaskId:boardId,
+            ...(parallel ? {parallel:true,delegated:true,duty:'reviewer'} : {gitMode})} : {}),
         }])
         if (!task) throw new NotFoundException('Agent 不可用')
         taskId = task.id
+        if (parallel && board) {
+          await db.query("UPDATE vacp_mock_tasks SET dispatch_until=now()+interval '25 minutes' WHERE id=$1",[taskId])
+          await queueParallel(db,parallel,{id:taskId,node:targetAgent.node_id,room:id,workspace,owner:user.id,
+            primary:target,boardId:board.id,message:mid,input:content,modelAlias,sender:user.nickname??user.email,quotedMessages:quoted?[quoted]:[]})
+        }
       }
       await db.query(`INSERT INTO vacp_chat_messages
         (id,room_id,sender_id,body,task_id,sender_name,sequence,client_message_id,request_digest,reply_to_message_id,target_node_id)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
         [mid,id,user.id,content,taskId,user.nickname??user.email,sequence.next_sequence,clientMessageId,digest,replyId,execute ? targetAgent.node_id : null])
       if (taskId && board) {
-        await db.query(`UPDATE vacp_project_tasks SET last_message_id=$2,updated_at=now(),revision=revision+1 WHERE id=$1`,[board.id,mid])
+        await db.query(`UPDATE vacp_project_tasks SET last_message_id=$2,agent_id=$3,updated_at=now(),revision=revision+1 WHERE id=$1`,[board.id,mid,target])
         await db.query('UPDATE vacp_chat_messages SET project_task_id=$2 WHERE id=$1',[mid,board.id])
       } else if (taskId) {
         await trackDelivery(db,id,user.id,mid,target,content)

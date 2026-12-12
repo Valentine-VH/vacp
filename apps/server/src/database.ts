@@ -397,7 +397,8 @@ export async function migrateIdentity() {
       ADD COLUMN IF NOT EXISTS delegation_key uuid;
     ALTER TABLE vacp_mock_tasks ADD COLUMN IF NOT EXISTS live_text text,
       ADD COLUMN IF NOT EXISTS live_revision integer NOT NULL DEFAULT 0,
-      ADD COLUMN IF NOT EXISTS team_process jsonb;
+      ADD COLUMN IF NOT EXISTS team_process jsonb,
+      ADD COLUMN IF NOT EXISTS team_git jsonb;
     ALTER TABLE vacp_mock_nodes ADD COLUMN IF NOT EXISTS dsh_team_files boolean NOT NULL DEFAULT false;
     CREATE INDEX IF NOT EXISTS vacp_team_tasks_room ON vacp_mock_tasks ((team_context->>'roomId')) WHERE team_context IS NOT NULL;
     CREATE INDEX IF NOT EXISTS vacp_chat_latest_task

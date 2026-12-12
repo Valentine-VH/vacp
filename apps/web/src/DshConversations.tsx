@@ -35,7 +35,7 @@ import {AgentTagLabel,type AgentTag} from './AgentTags'
 import './dsh-conversations.css'
 
 type Session = { id: string; title: string; updatedAt?:number; lastSentAt?:number; scope:string; files:boolean; modelPicker:boolean; canChangePermissions?:boolean
-  steer?:boolean; chatImages?:boolean; canRename?:boolean; canArchive?:boolean; writable?:boolean; queueDock?:boolean; group?:string
+  steer?:boolean; chatImages?:boolean; sessionChanges?:boolean; canRename?:boolean; canArchive?:boolean; writable?:boolean; queueDock?:boolean; group?:string
   slashCommands?:boolean; queueEdit?:boolean; forkChat?:boolean; stop?:boolean; outcome?:'completed'|'error'; running?:boolean; question?:boolean }
 type Device = {online?:boolean; own?:boolean; catalogueBatch?:boolean; id: string; name: string; hostName?: string; serviceAlias?:string; instanceId?: string }
 type Catalogue = { available:boolean; syncedAt?:number; unavailableReason?:'unauthorized'|'offline'; createScope?:string; sessions:Session[]; availableGroups?:string[] }
@@ -568,6 +568,7 @@ function ScopedChat({source,groups,workspaceId,deviceHeading,userId,device,devic
         writable={session?.writable!==false} modelPicker={session?.modelPicker===true} canChangePermissions={session?.canChangePermissions}
         queueDock={session?.queueDock===true} queueEdit={session?.queueEdit===true} slashCommands={session?.slashCommands===true}
         stop={session?.stop===true}
+        sessionChanges={session?.sessionChanges===true}
         steer={session?.steer===true} chatImages={session?.chatImages===true}
         onFork={session?.forkChat===true && sessionAvailable(session) ? atSeq=>forkSession(session,atSeq) : undefined}
         onRename={session?.canRename && sessionAvailable(session) ? title=>renameSession(session,title) : undefined}
@@ -754,7 +755,8 @@ function DshReasoning({text,streaming,compact}:{text:string;streaming:boolean;co
 }
 
 function Conversation({ channel, userId, online, api, fileRelay, title, groupName, deviceLabel, conversations, onAccepted, writable, modelPicker, canChangePermissions, queueDock, queueEdit, slashCommands, stop, steer, chatImages, onRename,onArchive,onFork,
-  mobileThreadOpen, onMobileBack }: {
+  mobileThreadOpen, onMobileBack,sessionChanges }: {
+  sessionChanges:boolean
   channel: string; userId: string; online: boolean; api: Api; fileRelay?: ChatFileLimits; title?: string; groupName?: string; conversations?: ConversationsProps; onAccepted?:()=>void;
   modelPicker:boolean; canChangePermissions?:boolean; steer:boolean; chatImages:boolean
   queueDock:boolean; queueEdit:boolean; slashCommands:boolean; stop:boolean
@@ -1581,7 +1583,8 @@ function Conversation({ channel, userId, online, api, fileRelay, title, groupNam
     </Drawer>}
     <Drawer title="执行轨迹" open={traceOpen} onClose={()=>setTraceOpen(false)} size="min(860px, 100vw)"
       extra={<Typography.Text type="secondary">最近 {trace.length} 项</Typography.Text>}>
-      {traceOpen && <DshTrajectory trace={trace} messages={messages} toolsFirst={!!repeated}/>}
+      {traceOpen && <DshTrajectory trace={trace} messages={messages} toolsFirst={!!repeated}
+        changesPath={sessionChanges?channel+'/changes':undefined} api={api}/>}
     </Drawer>
     <Modal open={confirmFullAccess} title="确认启用完全权限？"
       okText="启用完全权限" cancelText="取消" okButtonProps={{danger:true,disabled:settingsDisabled || !permissionEditable}}

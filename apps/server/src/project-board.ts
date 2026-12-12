@@ -16,7 +16,11 @@ const taskQuery = (detail=false) => `
     COALESCE(a.display_name,t.team_context->>'memberName',n.name) AS "agentName",
     b.project_id AS "projectId",b.title,b.revision,b.updated_at AS "updatedAt",b.accepted_at AS "acceptedAt",
     CASE WHEN b.accepted_at IS NOT NULL THEN 'accepted' WHEN b.last_message_id IS NULL THEN 'todo'
-      ${rootProblemCases} WHEN t.status='succeeded' THEN 'review'
+      ${rootProblemCases}
+      WHEN t.status='succeeded' AND t.team_context ? 'parallel' AND EXISTS (
+        SELECT 1 FROM vacp_mock_tasks c WHERE c.parent_task_id=t.id AND (c.runtime_error IS NOT NULL OR c.status<>'succeeded')
+      ) THEN 'failed'
+      WHEN t.status='succeeded' THEN 'review'
       WHEN t.id IS NULL THEN 'failed' ELSE 'running' END AS status
     ${detail?',b.goal,b.criteria,b.context,b.last_message_id AS "lastMessageId",left(t.result,3000) AS "previousResult"':''}
   FROM vacp_project_tasks b JOIN vacp_chat_rooms r ON r.id=b.room_id
@@ -32,6 +36,22 @@ export async function boardProjects(db:Db,workspace:string,user:User) {
     WHERE workspace_id=$1 AND (personal_owner=$2 OR (personal_owner IS NULL AND $3)) ORDER BY name,id`,
     [workspace,user.id,user.platformRole==='super_admin'])
   return projects
+}
+
+export async function executionOptions(db:Db,workspace:string,room:string,user:string) {
+  const {rows:agents}=await db.query(`
+    SELECT a.member_id AS id,a.display_name AS name,a.duty,a.node_id AS "nodeId",
+      n.dsh_account_id IS NOT NULL AS dsh,n.dsh_account_id IS NOT NULL AND n.owner_id=$3 AS "ownDevice",
+      COALESCE(n.last_seen>now()-interval '20 seconds',false) AS online
+    FROM vacp_team_roster_v2 a JOIN vacp_chat_rooms r ON r.id=a.room_id
+    JOIN vacp_available_team_nodes n ON n.id=a.node_id AND n.workspace_id=r.workspace_id
+    WHERE r.workspace_id=$1 AND a.room_id=$2 AND
+      (n.dsh_account_id IS NULL OR n.owner_id=$3 OR (r.kind='group' AND n.dsh_team_shared))
+      AND (a.config_version=0 OR n.dsh_team_members)
+    ORDER BY a.joined_at,a.member_id`,[workspace,room,user])
+  const {rows:models}=await db.query(`SELECT alias,is_default AS "isDefault" FROM vacp_gateway_routes
+    WHERE workspace_id=$1 AND enabled ORDER BY is_default DESC,alias`,[workspace])
+  return {agents,models}
 }
 
 export async function readBoard(db:Db,workspace:string,user:User) {

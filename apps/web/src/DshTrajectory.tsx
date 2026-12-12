@@ -1,5 +1,6 @@
-import { Fragment, useMemo, useRef, useState } from 'react'
-import { Empty, Flex, Input, Segmented, Select, Tag, Typography } from 'antd'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Alert, Button, Empty, Flex, Input, Segmented, Select, Spin, Tag, Typography } from 'antd'
+import type { Api } from './mobile/transport'
 import { layoutTraceTime } from './dsh-trajectory-time'
 import { toolDiagnostics } from './tool-diagnostics'
 
@@ -162,11 +163,41 @@ function ToolHistory({rows}:{rows:TraceRow[]}) {
   </>
 }
 
-export function DshTrajectory({trace,messages,toolsFirst}:{trace:TraceEntry[];messages:TraceMessage[];toolsFirst?:boolean}) {
+const fileOps={read:'读取',write:'写入',edit:'修改',create:'创建',delete:'删除',move:'移动'}
+type FileChanges={truncated:boolean;files:{seq:number;path:string;op:keyof typeof fileOps;state:string;hunks:{before:string;after:string}[]}[]}
+function SessionChanges({api,path}:{api:Api;path:string}) {
+  const [data,setData]=useState<FileChanges>()
+  const [error,setError]=useState('')
+  const [revision,reload]=useState(0)
+  useEffect(()=>{
+    let current=true
+    setData(undefined);setError('')
+    void api<FileChanges>(path).then(result=>{if(current)setData(result)}).catch(e=>{if(current)setError(e instanceof Error?e.message:'读取失败')})
+    return ()=>{current=false}
+  },[api,path,revision])
+  return <Flex vertical gap={10} className="tool-history">
+    <Flex align="center" gap={8} wrap>
+      <Typography.Text type="secondary">DSH 最近记录的文件操作 · 仅设备所有者可见</Typography.Text>
+      <Button size="small" onClick={()=>reload(v=>v+1)}>刷新变更</Button>
+    </Flex>
+    {error?<Alert type="error" title={error}/>:!data?<Spin/>:!data.files.length?<Empty description="暂无文件操作"/>:
+      data.files.map((item,index)=><details key={item.seq+'-'+index}>
+        <summary><Tag color={item.state==='failed'?'error':item.op==='read'?'default':'blue'}>{fileOps[item.op]}</Tag>
+          <strong>{item.path}</strong> · #{item.seq} {item.state==='failed'?'失败':item.state==='pending'?'暂无结果':''}</summary>
+        {!item.hunks.length && <div>此操作没有可预览的修改片段。</div>}
+        {item.hunks.map((h,i)=><div key={i} className="session-change">
+          <span>修改前</span><pre>{h.before||'（空）'}</pre><span>修改后</span><pre>{h.after||'（空）'}</pre>
+        </div>)}
+      </details>)}
+    {data?.truncated && <Typography.Text type="secondary">仅展示近期操作和部分片段，完整记录请在 DSH 查看。</Typography.Text>}
+  </Flex>
+}
+
+export function DshTrajectory({trace,messages,toolsFirst,api,changesPath}:{trace:TraceEntry[];messages:TraceMessage[];toolsFirst?:boolean;api:Api;changesPath?:string}) {
   const [query,setQuery]=useState('')
   const [lane,setLane]=useState<Lane>()
   const [selected,setSelected]=useState<number>()
-  const [view,setView]=useState<'sequence'|'time'|'tools'>(toolsFirst?'tools':'time')
+  const [view,setView]=useState<'sequence'|'time'|'tools'|'files'>(toolsFirst?'tools':'time')
   const [round,setRound]=useState<number>()
   const rows=useMemo(()=>toTraceRows(trace,messages),[trace,messages])
   const rounds=[...new Set(rows.flatMap(row=>row.turn===undefined?[]:[row.turn]))].sort((a,b)=>b-a)
@@ -184,16 +215,16 @@ export function DshTrajectory({trace,messages,toolsFirst}:{trace:TraceEntry[];me
   return <Flex vertical gap={12}>
     <Flex gap={8} wrap>
       <Segmented size="small" aria-label="轨迹视图" value={view} onChange={setView}
-        options={[{value:'tools',label:'工具诊断'},{value:'sequence',label:'按事件'},{value:'time',label:'按耗时'}]}/>
-      {view!=='sequence' && rounds.length>0 && <Select<number|'all'> size="small" aria-label="选择轮次" value={activeRound??'all'}
+        options={[{value:'tools',label:'工具诊断'},...(changesPath?[{value:'files' as const,label:'文件变更'}]:[]),{value:'sequence',label:'按事件'},{value:'time',label:'按耗时'}]}/>
+      {view!=='files' && view!=='sequence' && rounds.length>0 && <Select<number|'all'> size="small" aria-label="选择轮次" value={activeRound??'all'}
         onChange={value=>setRound(value==='all'?undefined:value)}
         options={[{value:'all',label:'全部轮次'},...rounds.map(value=>({value,label:'第 '+value+' 轮'}))]}/>}
-      {view!=='tools' && <><Select allowClear size="small" aria-label="筛选轨迹泳道" placeholder="全部泳道" style={{minWidth:112}}
+      {view!=='files' && view!=='tools' && <><Select allowClear size="small" aria-label="筛选轨迹泳道" placeholder="全部泳道" style={{minWidth:112}}
         value={lane} onChange={setLane} options={lanes.map(item=>({label:item.label,value:item.id}))}/>
       <Input allowClear size="small" aria-label="搜索轨迹" placeholder="搜索事件、模型、工具或消息"
         value={query} onChange={event=>setQuery(event.target.value)} style={{width:240,maxWidth:'100%'}}/></>}
     </Flex>
-    {view==='tools' ? <ToolHistory rows={scoped}/> : visible.length ? <>
+    {view==='files' && changesPath?<SessionChanges api={api} path={changesPath}/>:view==='tools' ? <ToolHistory rows={scoped}/> : visible.length ? <>
       {view==='time' && <Typography.Text type="secondary" className="dsh-trajectory-scale">
         各轮共用同一比例 · 轮次之间的空闲时间已省略
       </Typography.Text>}

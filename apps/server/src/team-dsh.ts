@@ -5,10 +5,11 @@ import { promptFiles, readFileRelaySettings, reserveFileRelay } from './file-rel
 import { HttpException, ServiceUnavailableException } from '@nestjs/common'
 import { cacheTeamFiles, defaultTTLHours } from './team-file-cache.js'
 import { defaultGatewayModel } from './model-preferences.js'
+import { readGitReport } from './team-git.js'
 import { uuid } from './identity.js'
 import type { PoolClient } from 'pg'
 
-type Context = {dshTeamwork?:boolean;workspaceId:string;roomId:string;messageId:string;targetAgentId:string;requestedByUserId:string;binding?:'fixed'|'task';canDelegate?:boolean;delegated?:boolean}
+type Context = {dshTeamwork?:boolean;workspaceId:string;roomId:string;messageId:string;targetAgentId:string;requestedByUserId:string;binding?:'fixed'|'task';canDelegate?:boolean;delegated?:boolean;modelAlias?:string;executingModel?:string;gitMode?:'worktree'|'diff';parallel?:boolean}
 type TeamTask = {id:string;input:string;context:Context;parentId:string|null;workspace:string;lease:string}
 type Role = {id:string;name:string}
 type Peer = {id:string;node_id:string;host:string|null;roleCapable:boolean;name:string;binding:'fixed'|'task';duty:'worker'|'reviewer';
@@ -222,7 +223,8 @@ export async function claimTeamDshTask(node:string) {
         WHERE t.node_id=$1 AND t.status='queued' AND t.dispatch_until>now()
           AND (roster.config_version=0 OR n.dsh_team_members)
           AND (msg.sender_id=n.owner_id OR (r.kind='group' AND n.dsh_team_shared))
-          AND (NOT t.team_context ? 'delegated' OR roster.member_id=COALESCE(r.leader_member_id,r.leader_node_id))
+          AND (NOT t.team_context ? 'delegated' OR t.team_context ? 'parallel' OR roster.member_id=COALESCE(r.leader_member_id,r.leader_node_id))
+          AND (NOT t.team_context ?| ARRAY['gitMode','parallel'] OR n.owner_id=msg.sender_id)
           AND (NOT t.team_context ? 'dshDelegation' OR EXISTS (
             SELECT 1 FROM vacp_team_roster_v2 leader JOIN vacp_available_team_nodes ln ON ln.id=leader.node_id
             WHERE leader.room_id=r.id AND leader.member_id=COALESCE(r.leader_member_id,r.leader_node_id)
@@ -235,7 +237,12 @@ export async function claimTeamDshTask(node:string) {
               AND waiting.team_context->>'roomId'=t.team_context->>'roomId'
               AND waiting.team_context->>'targetAgentId'=t.team_context->>'targetAgentId'
               AND (waiting.created_at,waiting.id)<(t.created_at,t.id)))
-          AND NOT EXISTS (SELECT 1 FROM vacp_mock_tasks active JOIN vacp_mock_nodes host ON host.id=active.node_id
+          AND (SELECT count(*)<4 AND count(*) FILTER (WHERE
+            t.team_context->>'gitMode' IS DISTINCT FROM 'worktree' OR active.team_context->>'gitMode' IS DISTINCT FROM 'worktree'
+            OR (t.team_context->>'boardTaskId',t.team_context->>'targetAgentId') IS NOT DISTINCT FROM
+               (active.team_context->>'boardTaskId',active.team_context->>'targetAgentId')
+          )=0
+            FROM vacp_mock_tasks active JOIN vacp_mock_nodes host ON host.id=active.node_id
             WHERE host.dsh_instance_id=n.dsh_instance_id AND active.status='running' AND active.lease_until>=now())
         ORDER BY t.created_at,t.id LIMIT 1 FOR UPDATE OF t SKIP LOCKED
       )
@@ -245,7 +252,16 @@ export async function claimTeamDshTask(node:string) {
         n.workspace_id AS workspace,t.lease
     `,[node,randomUUID()])
     if (!task) { await db.query('COMMIT'); return }
-    const model=await defaultGatewayModel(db,task.workspace)
+    const model=task.context.modelAlias??task.context.executingModel??await defaultGatewayModel(db,task.workspace)
+    if (model) {
+      if (!(await db.query('SELECT 1 FROM vacp_gateway_routes WHERE workspace_id=$1 AND alias=$2 AND enabled',[task.workspace,model])).rowCount) {
+        await db.query("UPDATE vacp_mock_tasks SET status='succeeded',runtime_error='所选模型已停用，请选择其他模型重新派发' WHERE id=$1",[task.id])
+        await db.query('COMMIT')
+        teamChanged(task.context.roomId)
+        return
+      }
+      await db.query("UPDATE vacp_mock_tasks SET team_context=team_context || jsonb_build_object('executingModel',$2::text) WHERE id=$1",[task.id,model])
+    }
     const {rows:files}=task.parentId || task.context.delegated ? {rows:[]} : await db.query<{name:string;content:Buffer}>(`
       SELECT f.name,CASE WHEN f.cached_bytes IS NULL THEN f.content ELSE c.payload END AS content
       FROM vacp_team_files f LEFT JOIN vacp_team_file_cache c ON c.file_id=f.id AND c.expires_at>now()
@@ -273,7 +289,7 @@ export async function claimTeamDshTask(node:string) {
       SELECT team_context->>'targetAgentId' AS "memberId",team_context->>'memberName' AS name,input,
         CASE WHEN runtime_error IS NOT NULL THEN 'failed' WHEN status='succeeded' THEN 'completed'
           WHEN status='running' THEN 'unknown' ELSE 'expired' END AS status,
-        COALESCE(result,runtime_error) AS result FROM vacp_mock_tasks WHERE parent_task_id=$1 ORDER BY created_at,id
+        COALESCE(result,runtime_error) AS result,team_git->>'branch' AS branch FROM vacp_mock_tasks WHERE parent_task_id=$1 ORDER BY created_at,id
     `,[task.id]) : {rows:[]}
     const {rows:history}=task.context.binding==='task' || task.parentId || task.context.delegated ? {rows:[]} : await db.query(`
       SELECT * FROM (
@@ -306,13 +322,14 @@ export async function claimTeamDshTask(node:string) {
 
 export type TeamProcess = {kind:'progress'|'tool'|'thinking';text:string}[]
 
-export async function finishTeamDshTask(node:string,id:string,result:string|null,error:string|null,nativeSessionId:string|null=null,lease:string|null=null,files?:unknown,process?:TeamProcess) {
+export async function finishTeamDshTask(node:string,id:string,result:string|null,error:string|null,nativeSessionId:string|null=null,lease:string|null=null,files?:unknown,process?:TeamProcess,git?:unknown) {
   const db=await pool.connect()
   let release:(()=>void)|undefined
   try {
     await db.query('BEGIN')
     const {rows:[updated]} = await db.query<{room:string;workspace:string;message:string}>(`
     UPDATE vacp_mock_tasks t SET status='succeeded',result=$3,runtime_error=$4,live_text=NULL,team_process=COALESCE($7::jsonb,t.team_process),
+      team_git=CASE WHEN t.team_context ? 'gitMode' AND t.lease=$6::uuid THEN $8::jsonb END,
       team_context=CASE WHEN $5::text='session-vacp-team-' || CASE WHEN t.team_context->>'binding'='task'
           THEN t.id::text ELSE (t.team_context->>'roomId') || '-' || (t.team_context->>'targetAgentId') END
         THEN t.team_context || jsonb_build_object('nativeSessionId',$5::text) ELSE t.team_context END
@@ -322,7 +339,7 @@ export async function finishTeamDshTask(node:string,id:string,result:string|null
       AND (t.lease=$6::uuid OR ($6 IS NULL AND NOT t.team_context ? 'delegated')) AND a.expires_at>now()
       AND NOT EXISTS (SELECT 1 FROM vacp_plugin_workspace_revocations WHERE account_id=a.id AND workspace_id=n.workspace_id)
     RETURNING t.team_context->>'roomId' AS room,n.workspace_id AS workspace,t.team_context->>'messageId' AS message
-  `,[id,node,result,error,nativeSessionId,lease,process && JSON.stringify(process)])
+  `,[id,node,result,error,nativeSessionId,lease,process && JSON.stringify(process),readGitReport(git)])
     if (updated && lease && !error && Array.isArray(files) && files.length) {
       try {
         const settings=await readFileRelaySettings(db)

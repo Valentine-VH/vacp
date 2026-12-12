@@ -1,0 +1,60 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { mkdtemp, mkdir, rm, readFile, writeFile, unlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { beginTeamGit } from '../team-git.js'
+
+test('task worktrees run in parallel, preserve their changes and record only per-run deltas',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'vacp-git-test-'))
+  t.after(()=>rm(root,{force:true,recursive:true}))
+  const source=join(root,'rooms',randomUUID(),randomUUID())
+  await mkdir(source,{recursive:true})
+  const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',windowsHide:true}).trim()
+  const signal=AbortSignal.timeout(30000)
+  const boardTaskId=randomUUID()
+  const run=(targetAgentId,gitMode='worktree')=>beginTeamGit(root,source,{context:{boardTaskId,targetAgentId,gitMode}},signal)
+  const a=randomUUID(),b=randomUUID()
+  await assert.rejects(run('../outside'))
+  await assert.rejects(run(a))
+  git(source,'init','--quiet')
+  const path='文件 名.txt'
+  await writeFile(join(source,path),'base\n')
+  await writeFile(join(source,'old.txt'),'removed\n')
+  git(source,'add','.')
+  git(source,'-c','user.name=fixture','-c','user.email=test@example.test','commit','-qm','base')
+  const [one,two]=await Promise.all([run(a),run(b)])
+  assert.notEqual(one.cwd,two.cwd)
+  assert.notEqual(one.branch,two.branch)
+  assert.match(one.branch,/^vacp\/[a-f0-9]{24}$/)
+  await writeFile(join(one.cwd,path),'worker A\n')
+  await writeFile(join(one.cwd,'extra.txt'),'added\n')
+  await unlink(join(one.cwd,'old.txt'))
+  await writeFile(join(one.cwd,'.env.local'),'secret\n')
+  await writeFile(join(two.cwd,path),'worker B\n')
+  git(two.cwd,'add','.')
+  git(two.cwd,'-c','user.name=fixture','-c','user.email=test@example.test','commit','-qm','worker B')
+  const [left,right]=await Promise.all([one.finish(),two.finish()])
+  assert.equal(left.incomplete,undefined)
+  assert.deepEqual(left.files.map(f=>f.status).sort(),['added','deleted','modified'])
+  assert.match(left.files.find(f=>f.name===path).diff,/\+worker A/)
+  assert.ok(!JSON.stringify(left).includes('secret'))
+  assert.equal(left.skipped,1)
+  assert.notEqual(right.head,right.base)
+  assert.match(right.files[0].diff,/\+worker B/)
+  assert.equal(git(source,'status','--porcelain'),'')
+  const next=await run(a)
+  assert.equal(next.cwd,one.cwd)
+  assert.match(await readFile(join(next.cwd,path),'utf8'),/worker A/)
+  await writeFile(join(next.cwd,path),'second\n')
+  const report=await next.finish()
+  assert.equal(report.files.length,1)
+  assert.match(report.files[0].diff,/-worker A/)
+  assert.match(report.files[0].diff,/\+second/)
+  const normal=await run(a,'diff')
+  assert.equal(normal.cwd,source)
+  await writeFile(join(source,'note.txt'),'content\n')
+  assert.equal((await normal.finish()).files[0].name,'note.txt')
+})

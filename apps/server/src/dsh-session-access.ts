@@ -49,7 +49,7 @@ export type Frame = { type: 'snapshot'; messages: Message[]; retained?: {seq:num
   | { type: 'commands'; items:CommandItem[] }
 export type Watch = { session: string; userId: string; writable:boolean; answerableQuestion?:string; emit: (frame: Frame) => void; end: () => void }
 export type Device = Scope & {
-  teamSettings?:TeamSettings; teamSync?:Promise<void>; teamCapabilities?:{files:boolean;members:boolean;delegation:boolean;nativeTeamwork:boolean}
+  teamSettings?:TeamSettings; teamSync?:Promise<void>; teamCapabilities?:{files:boolean;members:boolean;delegation:boolean;nativeTeamwork:boolean;git:boolean}
   teamChange?:{id:string;finish:(settings?:TeamSettings)=>void}
   chatSettings?:ChatSettings
   chatChange?:{id:string;finish:(ok?:boolean)=>void}
@@ -62,6 +62,7 @@ export type Device = Scope & {
   chatImages?: boolean
   chatFileInfo?: boolean
   chatFiles?: boolean
+  sessionChanges?: boolean
   renameChat?: boolean
   archiveChat?: boolean
   queueDock?: boolean
@@ -129,6 +130,7 @@ export function sessionView(device: Device, access: ChatAccess, session: SharedS
     visibleGroups(device,userId).filter(group=>session.groups.includes(group.id)).map(group=>group.id),
     files:device.files,steer:writable && device.steer===true,chatImages:device.chatImages===true,writable,
     canRename:writable && canRenameChat(device,access),canArchive:owner && device.archiveChat===true,
+    ...(owner && device.sessionChanges ? {sessionChanges:true} : {}),
     modelPicker:configurable && device.modelPicker,canChangePermissions:configurable && canChangePermissions(device,userId,session),
     queueDock:writable && device.queueDock===true,
     stop:writable && device.stopChat===true,

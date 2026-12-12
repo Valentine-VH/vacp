@@ -10,11 +10,12 @@
 
 ## 功能介绍
 
-### Chat 与 Team
+### Chat、Team 与项目
 
 - **远程续聊。** 先选设备实例，再选该设备上已授权的 DSH 工作区，即可新建会话或继续原对话。支持流式回复、附件、模型与推理等级选择、Token 用量和执行轨迹。兼容的 DSH 插件会把待回答问题和权限审批同步到 Web 与 Android。
 - **团队协作。** 房间成员可以点名 Agent，也可按房间设置由 Leader 响应。Leader 能向同房间的 DSH 成员分派子任务并汇总结果。同一个 DSH 实例可以加入多个会话成员，各成员的 Team 上下文独立于个人 Chat。房间创建者与有权限的管理者可以改名、调整成员和 Agent 角色。[Team 多会话成员](docs/spec/team-session-membership.md) · [协作规则](docs/spec/team-collaboration.md)
-- **移动工作台。** 手机浏览器与 Android APK 共享 Chat、Team、Agent 工作台。APK 支持多服务配对、会话完成通知和版本检查。Web 控制台的「App」提供 APK 下载及当前实例的配对配置。[移动端说明](apps/mobile-android/README.md)
+- **项目与交付。** 在「项目」处理审批、交接 Team 任务、切换本轮模型和验收交付。设备所有者可开启 Git 差异或用独立工作树分派并行任务。[任务交接与 Git 工作树](docs/spec/project-execution.md)
+- **移动工作台。** 手机浏览器与 Android APK 共享 Chat、Team、项目、Agent 工作台。APK 支持多服务配对、会话完成通知和版本检查。Web 控制台的「App」提供 APK 下载及当前实例的配对配置。[移动端说明](apps/mobile-android/README.md)
 
 ### 模型、工具与宿主插件
 

@@ -4,6 +4,7 @@ import { EditOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useNativeBack } from '@vacp/mobile-ui'
 import { MessageMarkdown } from './components/chat/MessageMarkdown'
 import { TeamDeliverables } from './components/chat/TeamDeliverables'
+import { DispatchControls, FileVersions, TaskTopology, type DispatchOptions, type ExecutionInfo } from './TaskExecution'
 import { chatRequestId, type Api, useWorkbench } from './mobile/transport'
 import type { TeamMessage } from './mobile/team-room-feed'
 import { usePolling } from './usePolling'
@@ -15,7 +16,7 @@ const labels={todo:'待执行',running:'执行中',review:'待验收',accepted:'
 type Status=keyof typeof labels
 type Task={id:string;title:string;projectId:string|null;status:Status;agentId:string;agentName:string|null
   roomName:string|null;roomId:string;revision:number;updatedAt:string;acceptedAt:string|null}
-type Detail=Task & {goal:string;context:string;criteria:string;messages:TeamMessage[];projects:Project[]}
+type Detail=Task & ExecutionInfo & {goal:string;context:string;criteria:string;messages:TeamMessage[];projects:Project[]}
 type Board={projects:Project[];tasks:Task[]}
 type Room={id:string;name:string|null;personalLabel?:string;participants:{kind:string;id:string;name:string;canInvoke?:boolean}[]}
 type Editor={projectId?:string|null;roomId:string;agentId:string;title:string;goal:string;criteria?:string;context?:string}
@@ -167,9 +168,9 @@ export function TaskDrawer({id,api,base,projects:initialProjects,defaultProject,
   }
   const save=(data:Editor)=>mutate(()=>api(path+(creating?'':'/'+id),creating?'POST':'PATCH',
     {...data,projectId:data.projectId??null,action:'edit',revision:task?.revision}))
-  function send() {
+  function send(options:DispatchOptions) {
     if (!task) return
-    void mutate(()=>api(base+'/rooms/'+task.roomId+'/messages','POST',{boardTaskId:id,agentId:task.agentId,
+    void mutate(()=>api(base+'/rooms/'+task.roomId+'/messages','POST',{boardTaskId:id,...options,
       content:feedback?.trim()||'开始执行',revision:task.revision,clientMessageId:chatRequestId()}))
   }
   const accepted=task?.status==='accepted'
@@ -207,32 +208,29 @@ export function TaskDrawer({id,api,base,projects:initialProjects,defaultProject,
           {task.context && <><strong>长期上下文</strong><p>{task.context}</p></>}
         </div>
         {task.status==='unknown' && <Alert type="warning" title="执行结果尚未确认，请先在 Team 核实，避免重复派发。"/>}
+        <FileVersions messages={task.messages} path={base+'/rooms/'+task.roomId+'/files'}/>
         {task.messages.length>0 && <h3>执行与交付 · 最近 {task.messages.length} 轮</h3>}
         {[...task.messages].reverse().map((m,index)=><details key={m.id} open={index===0} className="project-round">
-          <summary>{m.agentName} · {displayDate(m.createdAt)}</summary>
+          <summary>第 {task.messages.length-index} 轮 · {m.agentName} · {displayDate(m.createdAt)}</summary>
+          <TaskTopology m={m} info={task} previous={task.messages[task.messages.length-index-2]} path={base+'/rooms/'+task.roomId+'/files'}/>
           <details><summary>查看派发内容</summary><p>{m.body}</p></details>
           {m.agentProcess?.length ? <details><summary>执行过程</summary>{m.agentProcess.map((step,i)=>
             <p key={i}>{step.kind==='thinking'?'模型推理':(step.kind==='tool'?'调用工具 · ':'')+step.text}</p>)}</details>:null}
           <TeamDeliverables delivery={{files:m.files?.filter(file=>file.taskId===m.taskId)??[],path:base+'/rooms/'+task.roomId+'/files'}}>
             <MessageMarkdown text={m.agentReply||m.agentDraft||'尚无回复'} live={false} collectLinks={false}/>
           </TeamDeliverables>
-          {m.childTasks.map(c=><details key={c.id}><summary>{c.agentName} · {c.status==='succeeded'?'已完成':labels[c.status as Status]??'等待执行'}</summary>
-            <TeamDeliverables delivery={{files:m.files?.filter(file=>file.taskId===c.id)??[],path:base+'/rooms/'+task.roomId+'/files'}}>
-              <p>{c.result||c.draft||c.input}</p>
-            </TeamDeliverables></details>)}
         </details>)}
         {actionable && <div className="project-actions">
           {feedback!==undefined && <Input.TextArea aria-label="修改要求" rows={3} value={feedback} disabled={saving} maxLength={2000}
             placeholder="说明需要修改或重新执行的内容" onChange={e=>setFeedback(e.target.value)}/>}
-          <small>派发时，原 Team 会话中的成员将看到目标、验收标准、长期上下文和本次要求。合计限 2000 字符，附件不会重新发送。</small>
-          <Flex gap={8} wrap>
-            {task.status==='todo'?<Button type="primary" loading={saving} onClick={send}>派发给 Agent</Button>:
-              feedback!==undefined?<><Button type="primary" loading={saving} disabled={!feedback.trim()} onClick={send}>发送要求并重新派发</Button>
-                <Button disabled={saving} onClick={()=>setFeedback(undefined)}>取消</Button></>:
-              <><Button disabled={saving} onClick={()=>setFeedback('')}>{task.status==='review'?'请求修改':'重新派发'}</Button>
-                {task.status==='review' && <Button type="primary" loading={saving}
-                  onClick={()=>mutate(()=>api(path+'/'+id,'PATCH',{action:'accept',revision:task.revision}))}>验收通过</Button>}</>}
-          </Flex>
+          {task.status==='todo'||feedback!==undefined?
+            <DispatchControls task={task} loading={saving} ready={feedback===undefined||!!feedback.trim()} onSend={send} cancel={()=>setFeedback(undefined)}/>:
+            <Flex gap={8} wrap>
+              <Button disabled={saving} onClick={()=>setFeedback('')}>{task.status==='review'?'请求修改':'重新派发'}</Button>
+              {task.agents.some(agent=>agent.id!==task.agentId||agent.dsh) && <Button disabled={saving} onClick={()=>setFeedback('请接续上一轮工作，按验收标准完成剩余事项。')}>交接或换模型</Button>}
+              {task.status==='review' && <Button type="primary" loading={saving}
+                onClick={()=>mutate(()=>api(path+'/'+id,'PATCH',{action:'accept',revision:task.revision}))}>验收通过</Button>}
+            </Flex>}
         </div>}
       </> : !error && <Spin/>}
     </div>

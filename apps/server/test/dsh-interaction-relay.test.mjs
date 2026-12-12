@@ -28,14 +28,18 @@ test('the device owner can resume a pending approval over SSE, while a shared vi
   const stop=installDshConnector(server)
   const hooks=new Map(),links=new Map()
   const bridge=mountQuestionBridge({on:(event,fn)=>hooks.set(event,fn)},links)
-  const controller={async *follow(_request,signal){
+  const controller={async page(){return {records:[
+    {event:{type:'tool/call',seq:1,data:{name:'edit',callId:'file-edit',arguments:JSON.stringify({file_path:'src/demo.ts'})}}},
+    {event:{type:'tool/result',seq:2,data:{message:{toolCallId:'file-edit'},meta:{diffs:[{path:'src/demo.ts',oldText:'old',newText:'new'}]}}}},
+    {event:{type:'tool/call',seq:3,data:{name:'write',callId:'sensitive',arguments:JSON.stringify({file_path:'.env.local',content:'private'})}}},
+  ]}},async *follow(_request,signal){
     yield {type:'snapshot',records:[]}
     if(!signal.aborted) await once(signal,'abort')
   }}
   let memberAccess='read'
   const link=connectDshChannel(controller,{}, {address:origin,token:'vacp_account_'+'a'.repeat(43)},workspace,
     ()=>new Map([[agent.session.id,{id:agent.session.id,title:'Test',groups:['shared']}]]),
-    ()=>true,undefined,undefined,()=>false,undefined,()=>[{id:'shared',name:'Shared',memberAccess}],undefined,undefined,undefined,bridge)
+    ()=>true,undefined,undefined,()=>false,undefined,()=>[{id:'shared',name:'Shared',memberAccess}],undefined,undefined,async()=>true,bridge)
   links.set(workspace,link)
   const abort=new AbortController()
   t.after(()=>{abort.abort();link.close();stop();server.closeAllConnections();server.close()})
@@ -61,6 +65,9 @@ test('the device owner can resume a pending approval over SSE, while a shared vi
     await new Promise(r=>setTimeout(r,20))
   }
   const details='approval scope '.repeat(1700)
+  const edits=cookie=>api.changes(request(cookie),workspace,'device',agent.session.id)
+  assert.deepEqual((await edits(ownerCookie)).files,[{seq:1,path:'src/demo.ts',op:'edit',state:'completed',hunks:[{before:'old',after:'new'}]}])
+  await assert.rejects(edits(memberCookie),{status:403})
   const pending=hooks.get('approval/request')({agent,toolName:'echo',reason:details},async()=>'unavailable')
   const member=await watch(memberCookie),owner=await watch(ownerCookie)
   assert.equal((await member.next()).type,'snapshot')
@@ -77,6 +84,7 @@ test('the device owner can resume a pending approval over SSE, while a shared vi
   for(let i=0;i<50 && (await api.discover(request(memberCookie),workspace))[0]?.groups[0]?.memberAccess!=='operate';i++)
     await new Promise(r=>setTimeout(r,20))
   assert.equal((await api.discover(request(memberCookie),workspace))[0].groups[0].memberAccess,'operate')
+  await assert.rejects(edits(memberCookie),{status:403})
   assert.deepEqual(await api.pending(request(memberCookie),workspace),[])
   await owner.close()
   const resumed=await watch(ownerCookie)

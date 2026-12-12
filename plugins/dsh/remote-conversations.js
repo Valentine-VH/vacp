@@ -8,6 +8,7 @@ import { createVacpClient } from './account-client.js'
 import { isDshOwner } from './owner.js'
 import { imageBytes, readPresentedPart, syncTeamWorkspaces, isTeamDirectory, sessionTeamwork, recoverTeamImages, runTeamPrompt, teamPresets, teamSessionPrefix, teamStepPolicy } from './team-run.js'
 import { sessionStats, traceEvent, argSummary } from './session-telemetry.js'
+import { sessionFileChanges } from './team-git.js'
 
 const route = '/api/vacp-plugin/conversations'
 const workspaceId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
@@ -214,7 +215,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
   let attempts = 0
   let disposed = false
   let online = false
-  let teamRun
+  const teamRuns=new Map()
   let supportsPages = false
   let lastCatalogue
   let publishing = Promise.resolve()
@@ -459,7 +460,8 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       ...(Number.isSafeInteger(next) ? {before:next} : {})})
   }
 
-  async function modelRequest({id,session,selection,permission,teamwork,image,file,rename,archive,owner},connection) {
+  const canReadChanges=session=>allowLocalResources(id,session)
+  async function modelRequest({id,session,selection,permission,teamwork,image,file,rename,archive,owner,changes},connection) {
     const signal=AbortSignal.timeout(9000)
     const valid=()=>!signal.aborted && !disposed && socket===connection && online && allowed(session)
     if (!valid()) return
@@ -473,7 +475,12 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     }
     let result=null
     try {
-      if (rename!==undefined) {
+      if (changes===true) {
+        if (owner===true && await canReadChanges(session) && valid()) {
+          const page=await controller.page({address:{kind:'session',sessionId:session},maxMessages:100},signal)
+          if (await canReadChanges(session)) result=sessionFileChanges(page)
+        }
+      } else if (rename!==undefined) {
         if (typeof rename==='string' && rename.trim() && rename.trim().length<=80 && !/[\u0000-\u001f\u007f]/.test(rename) && renameSession) {
           result=await renameSession(session,rename.trim(),valid)
           await publish()
@@ -689,13 +696,16 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
   async function executeTeam(job, connection) {
     const permitted=teamDirectory && await allowLocalResources(id)
     if (disposed || !online || socket!==connection) return
-    if (!permitted || teamRun || (teamControl && !teamControl.read().enabled)) {
+    const isolated=job.context?.gitMode==='worktree'
+    const slot=isolated?job.context.boardTaskId+'/'+job.context.targetAgentId:'shared'
+    if (!permitted || teamRuns.has(slot) || teamRuns.size>=4 || (teamRuns.size && (!isolated || teamRuns.has('shared'))) ||
+        (teamControl && !teamControl.read().enabled)) {
       send({type:'team-result',id:job.id,lease:job.lease,status:'failed',text:''})
       return
     }
     const abort=new AbortController()
-    teamRun=abort
-    let text='', assignments, files, reason, nativeSessionId
+    teamRuns.set(slot,abort)
+    let text='', assignments, files, reason, nativeSessionId, git
     let revision=0, latest='', process=[], published='', draftTimer
     const valid=()=>!abort.signal.aborted && socket===connection && online
     function draft(value,steps) {
@@ -720,7 +730,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           if (files.length && valid()) send({type:'team-files-received',id:job.id})
           return attached
         },draft,prepareSessionModel,getPermissions?.(),session=>{nativeSessionId=session},
-        {registry:teamControl?.registry,preset:teamControl?.read().preset,room:await teamControl?.roomFor(job.context.roomId)})
+        {registry:teamControl?.registry,preset:teamControl?.read().preset,room:await teamControl?.roomFor(job.context.roomId),onGit:value=>{git=value}})
       if (typeof result==='string') text=result
       else if (result.assignments) assignments=result.assignments
       else {text=result.text;files=result.files}
@@ -729,12 +739,13 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       if (error?.code==='VACP_TURN_FAILED') reason='turn-failed'
       if (error?.code==='VACP_MODEL') reason='model'
       if (error?.code==='VACP_TEAMWORK') reason='teamwork'
+      if (error?.code==='VACP_TEAM_GIT') reason='git'
       if (error?.code==='VACP_TEAM_PERMISSION') reason=job.context?.duty==='reviewer'?'read-only':'team-permission'
     } finally {
       clearTimeout(draftTimer)
-      if (teamRun===abort) teamRun=undefined
+      if (teamRuns.get(slot)===abort) teamRuns.delete(slot)
       if (!abort.signal.aborted && socket===connection) send({
-        type:'team-result', id:job.id,lease:job.lease,status:assignments?'delegate':text?'completed':'failed',assignments,text,reason,nativeSessionId,files,process,
+        type:'team-result', id:job.id,lease:job.lease,status:assignments?'delegate':text?'completed':'failed',assignments,text,reason,nativeSessionId,files,process,git,
       })
     }
   }
@@ -762,11 +773,11 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     renewHeartbeat()
     connection.onopen = () => send({ type: 'hello', v: 1, workspace: id, token: account.token, files: true, instance,
       steer:true,chatFileInfo:true,chatFiles:typeof controller.page==='function',chatImages:typeof controller.page==='function' && typeof controller.attachment==='function',
-      history:typeof controller.page==='function',
+      history:typeof controller.page==='function',sessionChanges:typeof controller.page==='function',
       statusAck:Boolean(requestOutcome && controller.page),historyRounds:typeof controller.page==='function',
       renameChat:typeof controller.rename==='function' && Boolean(renameSession),
       archiveChat:Boolean(archiveSession),
-      team:!teamControl && Boolean(teamDirectory),teamFiles:Boolean(teamDirectory),teamMembers:Boolean(teamDirectory),
+      team:!teamControl && Boolean(teamDirectory),teamFiles:Boolean(teamDirectory),teamMembers:Boolean(teamDirectory),teamGit:Boolean(teamDirectory),
       nativeTeamwork:true,teamDelegation:Boolean(teamDirectory),teamImageRecovery:Boolean(teamControl),modelRouting:Boolean(prepareSessionModel),
       queueDock:typeof controller.updateQueue==='function' && typeof controller.state==='function',
       queueEdit:typeof controller.updateQueue==='function' && typeof controller.state==='function',
@@ -835,7 +846,8 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       if (socket !== connection) return
       clearTimeout(heartbeat)
       online = false
-      teamRun?.abort()
+      for (const run of teamRuns.values()) run.abort()
+      teamRuns.clear()
       for (const watch of watches.values()) watch.abort.abort()
       watches.clear()
       if (!disposed && event.code !== 1008 && event.code !== 4001) {
@@ -867,7 +879,8 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       clearTimeout(timer)
       clearTimeout(heartbeat)
       clearTimeout(commandsTimer)
-      teamRun?.abort()
+      for (const run of teamRuns.values()) run.abort()
+      teamRuns.clear()
       for (const watch of watches.values()) watch.abort.abort()
       socket?.close()
     },

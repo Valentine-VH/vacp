@@ -158,6 +158,71 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
   assert.equal(privateJob.context.targetAgentId,node)
   await finishTeamDshTask(node,privateJob.id,'仅原私聊',null)
 
+  await t.test('board hands off to a different agent and model, fans out up to four isolated workers, then reviews versions',async()=>{
+    const {id:group}=await api.create(request,space,{kind:'group',name:'分支',userIds:[],agentIds:[]})
+    const workers=[]
+    for (const displayName of ['一','二','三','四','五']) {
+      workers.push((await api.addSessionMember(request,space,group,{...role,displayName,roles:[]})).id)
+    }
+    const [primary,next]=workers
+    const route=randomUUID()
+    await pool.query(`INSERT INTO vacp_gateway_routes(id,workspace_id,alias,base_url,upstream_model,secret_cipher)
+      VALUES($1,$2,'test-dev','http://localhost','model','test')`,[route,space])
+    const create=async()=>api.addTask(request,space,{roomId:group,agentId:primary,title:'重构',goal:'并行重构',criteria:'保留行为'})
+    const {id}=await create()
+    const read=()=>api.boardTask(request,space,id)
+    assert.ok((await read()).models.some(m=>m.alias==='test-dev'))
+    const send=overrides=>api.send(request,space,group,{boardTaskId:id,clientMessageId:randomUUID(),
+      revision:1,agentId:primary,content:'执行',modelAlias:'test-dev',gitMode:'worktree',...overrides})
+    const parallel=workers.slice(0,4).map((agentId,i)=>({agentId,instruction:'分工'+i}))
+    await assert.rejects(send({parallel:[parallel[0],parallel[0]]}),/不能重复/)
+    await assert.rejects(send({modelAlias:'unknown'}),/模型/)
+    await assert.rejects(send({parallel,gitMode:'diff'}),/独立工作树/)
+    const start=await send({parallel})
+    const another=await create()
+    await send({boardTaskId:another.id})
+    const claims=(await Promise.all(workers.map(()=>claimTeamDshTask(node)))).filter(Boolean)
+    assert.equal(claims.length,4)
+    const jobs=claims.map(r=>r.packet)
+    assert.equal(new Set(jobs.map(j=>j.context.targetAgentId)).size,4)
+    for (const child of jobs) {
+      assert.equal(child.context.parentTaskId,start.taskId)
+      assert.equal(child.context.binding,'task')
+      assert.equal(child.model,'test-dev')
+      assert.ok(child.input.includes('分工'))
+      const git={base:'a'.repeat(40),branch:'vacp/'+createHash('sha256').update(id+'/'+child.context.targetAgentId).digest('hex').slice(0,24),
+        files:[{name:'main.ts',status:'modified',diff:'@@ -1 +1 @@\n-old\n+new'},{name:'../bad',status:'added'}]}
+      await finishTeamDshTask(node,child.id,'完成',null,null,child.lease,[],[],git)
+    }
+    const summary=(await claimTeamDshTask(node)).packet
+    assert.equal(summary.id,start.taskId)
+    assert.equal(summary.context.childResults.length,4)
+    assert.equal(new Set(summary.context.childResults.map(r=>r.branch)).size,4)
+    assert.equal(summary.context.duty,'reviewer')
+    assert.equal(await claimTeamDshTask(node),undefined)
+    await finishTeamDshTask(node,summary.id,'已汇总',null,null,summary.lease)
+    const fifth=(await claimTeamDshTask(node)).packet
+    await finishTeamDshTask(node,fifth.id,'已完成',null,null,fifth.lease)
+    const detail=await read()
+    assert.equal(detail.status,'review')
+    assert.equal(detail.reports.filter(r=>r.report?.files.length===1).length,4)
+    assert.equal(detail.messages[0].childTasks.length,4)
+    assert.ok(!JSON.stringify(await api.messages(request,space,group)).includes('main.ts'))
+    await send({agentId:next,handoff:true,content:'你接手',revision:2,gitMode:'diff'})
+    const handed=(await claimTeamDshTask(node)).packet
+    assert.equal(handed.context.handoffFrom,primary)
+    assert.equal(handed.context.quotedMessages[0].agentReply,'已汇总')
+    assert.equal(handed.context.targetAgentId,next)
+    assert.equal(handed.context.gitMode,'diff')
+    await finishTeamDshTask(node,handed.id,'第二版',null,null,handed.lease)
+    assert.equal((await read()).messages.length,2)
+    assert.equal((await read()).agentId,next)
+    await send({agentId:next,revision:3})
+    await pool.query('UPDATE vacp_gateway_routes SET enabled=false WHERE id=$1',[route])
+    assert.equal(await claimTeamDshTask(node),undefined)
+    assert.equal((await read()).status,'failed')
+  })
+
   const guest=randomUUID(), guestToken=randomBytes(32).toString('base64url')
   const guestRequest={headers:{cookie:'vacp_session='+guestToken}}
   await pool.query("INSERT INTO vacp_users(id,email,salt,secret) VALUES($1,'guest@example.test','unused','')",[guest])

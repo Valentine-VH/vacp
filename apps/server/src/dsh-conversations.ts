@@ -434,10 +434,11 @@ function receive(device: Device, msg: Record<string, unknown>) {
       : msg.reason==='turn-failed' ? 'DSH 本轮执行失败，请在专用会话查看错误详情。'
       : msg.reason==='read-only' ? 'DSH 无法启用只读权限，本次复核未执行。'
       : msg.reason==='teamwork' ? '此设备未加载 DSH 智能体团队协作服务。'
+      : msg.reason==='git' ? '无法准备 Git 工作区。请在 DSH 对应的 Team 目录中准备带初始提交的 Git 仓库，检查 Git 和任务分支是否可用。'
       : msg.reason==='team-permission' ? 'DSH 无法应用 Team 命令审批设置，请在该设备的 VACP 插件检查权限预设。'
       : 'DSH 未返回可展示结果，请在专用会话查看详情。'
     const session=typeof msg.nativeSessionId==='string' && msg.nativeSessionId.length<=128 ? msg.nativeSessionId : null
-    void finishTeamDshTask(device.teamNode,msg.id,error ? null : text,error,session,lease,msg.files,readTeamProcess(msg.process)).catch(()=>device.ws.terminate())
+    void finishTeamDshTask(device.teamNode,msg.id,error ? null : text,error,session,lease,msg.files,readTeamProcess(msg.process),msg.git).catch(()=>device.ws.terminate())
     return
   }
   if (msg.type === 'frame') {
@@ -500,9 +501,17 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
               WHERE id=$1 AND last_seen IS NOT NULL
               RETURNING EXISTS(SELECT 1 FROM vacp_mock_tasks WHERE node_id=$1 AND status='queued' AND dispatch_until>now()) AS queued
             `,[device.teamNode])
-            const task = presence?.queued ? await claimTeamDshTask(device.teamNode) : undefined
-            if (task) {
+            // Dispatch an isolated batch on the same heartbeat. The database also
+            // enforces the shared physical instance limit across workspaces.
+            for (let i=0;presence?.queued && i<4 && device.ws.readyState===WebSocket.OPEN;i++) {
+              const task=await claimTeamDshTask(device.teamNode)
+              if (!task) break
               const {packet,releaseFiles}=task
+              if ((packet.context.gitMode || packet.context.parallel) && !device.teamCapabilities?.git) {
+                releaseFiles?.()
+                await finishTeamDshTask(device.teamNode,packet.id,null,'请将设备 VACP 插件更新到构建 38 或更高版本再使用 Git 任务。',null,packet.lease)
+                return
+              }
               if (packet.context.delegated && !device.teamCapabilities?.delegation) {
                 releaseFiles?.()
                 await finishTeamDshTask(device.teamNode,packet.id,null,'请更新 Leader 的 VACP 插件后重新发起汇总。',null,packet.lease)
@@ -530,7 +539,9 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
               if (!tell(device,{type:'team-prompt',...packet})) {
                 device.teamFiles.get(packet.id)?.()
                 device.ws.terminate()
+                break
               }
+              if (packet.context.gitMode!=='worktree') break
             }
           }
         }
@@ -582,13 +593,13 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
         clearTimeout(hello)
         device = { ...account, routeId: instance ? account.id + '~' + instance.id : account.id,
           recoverImages:msg.teamImageRecovery===true,
-          teamCapabilities:{files:msg.teamFiles===true,members:msg.teamMembers===true,delegation:msg.teamDelegation===true,nativeTeamwork:msg.nativeTeamwork===true},
+          teamCapabilities:{files:msg.teamFiles===true,members:msg.teamMembers===true,delegation:msg.teamDelegation===true,nativeTeamwork:msg.nativeTeamwork===true,git:msg.teamGit===true},
           instanceId: instance?.id, hostName: instance?.hostName, pluginVersion: instance?.pluginVersion,
           lastSeen: Date.now(), teamNode, workspace: msg.workspace, ws, ready: false, files: msg.files === true,
           sessions: new Map(), watches: new Map(), prompts: new Map(), teamFiles:new Map(), canCreate: false,
           modelRouting: msg.modelRouting===true,modelPicker:msg.modelPicker===true,modelQueries:new Map(),
           statusAck:msg.statusAck===true,statusQueries:new Map(),historyQueries:new Map(),history:msg.history===true,historyRounds:msg.historyRounds===true,
-          steer:msg.steer===true,chatImages:msg.chatImages===true,chatFiles:msg.chatFiles===true,chatFileInfo:msg.chatFileInfo===true,renameChat:msg.renameChat===true,archiveChat:msg.archiveChat===true,
+          sessionChanges:msg.sessionChanges===true,steer:msg.steer===true,chatImages:msg.chatImages===true,chatFiles:msg.chatFiles===true,chatFileInfo:msg.chatFileInfo===true,renameChat:msg.renameChat===true,archiveChat:msg.archiveChat===true,
           queueDock:msg.queueDock===true,slashCommands:msg.slashCommands===true,queueEdit:msg.queueEdit===true,
           stopChat:msg.stopChat===true,
           forkChat:msg.forkChat===true,commandQueries:new Map(),forkQueries:new Map() }
@@ -866,10 +877,12 @@ export class DshConversationsController {
 
   private async modelRequest(req:WorkspaceRequest,workspace:string,id:string,session:string,
     update?:{question:{id:string;answers:unknown[]}}|{image:{seq:number;index:number;maxBytes:number}}|{file:{seq:number;index:number;maxBytes:number;preview?:boolean;info?:boolean;offset?:number;version?:string}}|{rename:string}|{archive:true}|
-      {teamwork:boolean}|{selection:ModelSelection}|{permission:{preset:string;confirmed:boolean}}) {
+      {changes:true}|{teamwork:boolean}|{selection:ModelSelection}|{permission:{preset:string;confirmed:boolean}}) {
     const {device,userId,access}=await getDevice(req,workspace,id,session)
     const configurable=canConfigureChat(device,access)
-    const readingAttachment=update && ('image' in update || 'file' in update)
+    const changes=update && 'changes' in update
+    if (changes && (device.userId!==userId || !device.sessionChanges)) throw new ForbiddenException('仅设备所有者可查看会话文件变更')
+    const readingAttachment=update && ('image' in update || 'file' in update || changes)
     const renaming=update && 'rename' in update
     const archiving=update && 'archive' in update
     if (update && !readingAttachment && !canOperateSession(device,userId,device.sessions.get(session)))
@@ -921,6 +934,23 @@ export class DshConversationsController {
       readingAttachment?'DSH 未返回附件，请稍后重试':
       update && 'question' in update?'DSH 未确认回答，请重连后查看问题状态':'DSH 未确认模型请求，请刷新后重试',HttpStatus.GATEWAY_TIMEOUT)
     return {result,canChange:configurable && canChangePermissions(device,userId,device.sessions.get(session))}
+  }
+
+  @Get(':device/:session/changes')
+  @Header('Cache-Control','no-store')
+  async changes(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
+    @Param('device') id:string,@Param('session') session:string) {
+    const {result}=await this.modelRequest(req,workspace,id,session,{changes:true})
+    const {files,truncated}=object(result)
+    if (!Array.isArray(files)) throw new ConflictException('无法读取 DSH 会话变更，请检查插件版本和设备授权')
+    return {truncated:truncated===true,files:files.slice(0,60).flatMap(f=>{
+      if (!Number.isSafeInteger(f?.seq) || typeof f.path!=='string' || !['read','edit','write','create','delete','move'].includes(f.op) ||
+          !['pending','completed','failed'].includes(f.state) || !Array.isArray(f.hunks)) return []
+      return [{seq:f.seq,path:f.path.slice(0,320),op:f.op,state:f.state,hunks:f.hunks.slice(0,10).flatMap((entry:unknown)=>{
+        const {before,after}=object(entry)
+        return typeof before==='string' && typeof after==='string' ? [{before:before.slice(0,4000),after:after.slice(0,4000)}]:[]
+      })}]
+    })}
   }
 
   @Put(':device/:session/title')

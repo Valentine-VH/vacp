@@ -2,6 +2,7 @@ import { lstat, mkdir, open, realpath } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
+import { beginTeamGit } from './team-git.js'
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const textLimit = 8000
@@ -277,7 +278,17 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
   const requested=teamSessionPrefix+(perTask?id:context.roomId+'-'+context.targetAgentId)
   const {items}=await controller.list({},signal)
   const existing=items.find(item=>item.sessionId===requested)
-  const cwd=existing?.cwd===legacy ? legacy : roomPath
+  let cwd=existing?.cwd===legacy ? legacy : roomPath
+  let capture
+  if (context.gitMode) {
+    try {
+      if (!perTask || !settings.onGit) throw Error('Expected a task-bound session')
+      const source=room?.path===memberDirectory ? memberDirectory : shared
+      await checkedDirectory(root,source)
+      capture=await beginTeamGit(root,source,job,signal)
+      cwd=capture.cwd
+    } catch {throw Object.assign(new Error('Team Git workspace unavailable'),{code:'VACP_TEAM_GIT'})}
+  }
   if (existing) {
     if (existing.cwd!==cwd) throw new Error('Unexpected Team session directory')
     await checkedDirectory(root,cwd)
@@ -343,6 +354,7 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
       (disposeTool?'\n需要点名时，使用 vacp_team_delegate 按 collaborators 中的成员 ID 分工。':'')+
       (disposeRoleTool?'\n需要按业务角色分工时，使用 vacp_team_delegate_role 和 delegationRoles 中的角色 ID。成员由 VACP 匹配。':'')+
       (context.delegated?'\n子任务已结束。依据 childResults 中各成员的实际结果和状态，在原房间汇总。':'')+
+      (capture?.branch?'\n在分配的独立工作树内完成任务。请勿切换分支、合并、推送或删除工作树。':'')+
       '\n需要人工批准的命令会被跳过。继续处理其余内容；若任务必须依赖该命令，请说明跳过的步骤和原因并结束本轮。'+
       (job.outputLimits?.enabled?'\n交付文件时，请保存到本房间工作目录，用 present 发布，再在回复中引用文件名。每轮最多 '+
         job.outputLimits.maxFiles+' 个文件，共 '+job.outputLimits.maxTotalKiB+' KiB。'+
@@ -426,5 +438,6 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
     disposeRoleTool?.()
     disposeTool?.()
     await stream.return?.()
+    if (capture && !signal.aborted) settings.onGit(await capture.finish())
   }
 }
