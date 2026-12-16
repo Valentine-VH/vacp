@@ -15,7 +15,7 @@ type Room={id:string;kind:'group'|'direct';createdBy?:string;memberChat?:boolean
 
 type Device={id:string;name:string;serviceAlias?:string|null;hostName?:string|null;instanceId?:string;online?:boolean;catalogueBatch?:boolean;groups:{id:string;name:string}[]}
 type Session=DshTail & {id:string;scope:string;title:string;updatedAt?:number;group?:string;blank?:boolean;writable?:boolean
-  running?:boolean;outcome?:'completed'|'error';question?:boolean}
+  running?:boolean;outcome?:'completed'|'stopped'|'error';question?:boolean}
 type HomeItem=RecentConversation & {target:ChatTarget|{kind:'room';id:string};channel:string}
 const cache=createCatalogueCache<Session>()
 const emptySnapshot=()=>undefined

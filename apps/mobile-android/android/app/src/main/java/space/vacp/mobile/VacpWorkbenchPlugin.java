@@ -69,12 +69,6 @@ public final class VacpWorkbenchPlugin extends Plugin {
                 if(active!=session || generation!=epoch)return;
                 if (!(error instanceof MobileEndpoint.Failure && ((MobileEndpoint.Failure)error).status==401)) {
                     if(certificateFailure(error)){publishState("certificate");return;}
-                    if (state.equals("online") && !verifyingLoss) {
-                        verifyingLoss=true;
-                        publishState("reconnecting");
-                        schedule(2000);
-                        return;
-                    }
                     if(attempt>=3){publishState("stopped");return;}
                     attempt++;
                     publishState("reconnecting");
@@ -98,17 +92,23 @@ public final class VacpWorkbenchPlugin extends Plugin {
         if(certificateFailure(error)){cancelCheck();publishState("certificate");return;}
         if (verifyingLoss) return;
         verifyingLoss=true;
+        attempt=1;
         publishState("reconnecting");
         schedule(2000);
     }
     private synchronized void sleepIfDue() {
         if(active==null || backgroundAt<0 || android.os.SystemClock.elapsedRealtime()-backgroundAt<BACKGROUND_LIMIT || state.equals("sleeping"))return;
         cancelCheck();
+        if(state.equals("stopped") || state.equals("certificate")) {
+            active.suspend(workers);
+            return;
+        }
         publishState("sleeping");
         active.suspend(workers);
     }
     private final Runnable sleepCheck=this::sleepIfDue;
     @Override protected synchronized void handleOnStop() {
+        if(backgroundAt>=0)return;
         backgroundAt=android.os.SystemClock.elapsedRealtime();
         lifecycle.removeCallbacks(sleepCheck);
         lifecycle.postDelayed(sleepCheck,BACKGROUND_LIMIT);
@@ -117,6 +117,7 @@ public final class VacpWorkbenchPlugin extends Plugin {
         lifecycle.removeCallbacks(sleepCheck);
         sleepIfDue();
         backgroundAt=-1;
+        if(active!=null && (state.equals("stopped") || state.equals("certificate"))) active.resume();
         if(active!=null && state.equals("sleeping")) {
             active.resume();
             attempt=1;
@@ -291,7 +292,15 @@ public final class VacpWorkbenchPlugin extends Plugin {
                             return null;
                         } finally {watch.connection=null;current.release(c);}
                     });
-                } catch(Exception error) { if(!watch.stopped)connectionLost(current,error); }
+                } catch(Exception error) {
+                    // An individual SSE failure need not mean the service is down.
+                    synchronized(this) {
+                        if(!watch.stopped && current==active && state.equals("online")) {
+                            if(certificateFailure(error)) connectionLost(current,error);
+                            else if(!verifyingLoss) { verifyingLoss=true; schedule(0); }
+                        }
+                    }
+                }
                 finally {
                     watches.remove(id,watch);
                     if (!watch.stopped) emit(id,current,"closed","");

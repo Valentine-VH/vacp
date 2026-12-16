@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put, Req, 
 import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
 type FastifyRequest = { headers: { cookie?: string } }
-type FastifyReply = { header(name: string, value: string): unknown }
+type FastifyReply = { request?: {headers: {origin?: string}}, header(name: string, value: string): unknown }
 import { pool } from './database.js'
 import { digest as hash } from './crypto.js'
 import { isMobileRequest, mobileActor } from './mobile-access.js'
@@ -72,7 +72,9 @@ export async function actor(req: FastifyRequest, allowCache=false): Promise<{id:
 }
 
 function sessionCookie(res: FastifyReply, value: string, age: number) {
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : ''
+  const origin = process.env.WEB_ORIGIN
+  const configuredHttp = origin?.startsWith('http://') && res.request?.headers.origin === origin
+  const secure = process.env.NODE_ENV === 'production' && !configuredHttp ? '; Secure' : ''
   res.header('Set-Cookie', `vacp_session=${value}; Path=/api/v1; HttpOnly; SameSite=Strict; Max-Age=${age}${secure}`)
 }
 

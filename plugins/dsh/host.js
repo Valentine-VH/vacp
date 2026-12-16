@@ -1,4 +1,5 @@
 import { createVacpClient } from './account-client.js'
+import { openConsoleBridge } from './console-bridge.js'
 import { Readable } from 'node:stream'
 import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
@@ -123,7 +124,7 @@ async function mountDesktop(ctx,runtime) {
   function accountView(account, workspaces, remoteConversations, reachable=true) {
     return {
       account: { email: account.email, address: account.serverAddress??account.address,
-        encrypted: Boolean(account.fingerprint) },
+        encrypted: Boolean(account.fingerprint),consoleReady:Boolean(account.consoleGrant) },
       connection:{reachable,checkedAt:Date.now(),channels:remote?.connectionStatus()},
       instanceId: instance.instanceId,
       remoteConversations,
@@ -147,8 +148,14 @@ async function mountDesktop(ctx,runtime) {
   }
   let remote
   let tunnel
+  let consoleBridge
+  function closeConsole() {
+    consoleBridge?.close()
+    consoleBridge=undefined
+  }
   const tunnelKey=config=>[config.address,config.fingerprint,config.routeMode??'auto'].join('#')
   function releaseTunnel() {
+    closeConsole()
     const previous=tunnel
     tunnel=undefined
     void previous?.pending.then(bridge=>bridge.close()).catch(()=>{})
@@ -205,6 +212,7 @@ async function mountDesktop(ctx,runtime) {
     return (await serviceStore()).active
   }
   async function writeGrant(active, savedServices) {
+    if (!active || active.logoutPending || (consoleBridge && consoleBridge.token!==active.token)) closeConsole()
     if (savedServices===undefined) {
       const previous=await serviceStore()
       savedServices=previous.savedServices
@@ -226,6 +234,33 @@ async function mountDesktop(ctx,runtime) {
     const grant = await savedGrant()
     return grant && !grant.logoutPending ? forConnection(grant) : null
   }
+  ctx.effect(()=>ctx.webServer.register({
+    kind:'exact',path:path+'/console',auth:'required',
+    async handler(req,res,peer) {
+      if (!isDshOwner(ctx.connection,req,peer) || req.headers['x-vacp-account-action']!=='1') return send(res,403,{message:'需要 DSH 所有者权限。'})
+      if (req.method!=='POST') return send(res,405,{message:'请求方式无效。'})
+      return run(async()=>{
+        try {
+          const input=await readJson(req,2048)
+          if (input.close) {
+            if (input.close===consoleBridge?.origin) closeConsole()
+            return send(res,200,{closed:true})
+          }
+          const account=await readAccount()
+          if (!account?.consoleGrant || !account.fingerprint || account.serverAddress!==input.address || account.email!==input.email)
+            return send(res,409,{message:'登录状态已变更，请重新打开 VACP 面板。'})
+          const auth=await createVacpClient(account.address).consoleSession(account.token,account.consoleGrant)
+          closeConsole()
+          const bridge=await openConsoleBridge(account.address,auth)
+          if (disposed) {bridge.close();return send(res,409,{message:'插件已关闭。'})}
+          consoleBridge={...bridge,token:account.token}
+          return send(res,200,{origin:bridge.origin,launch:bridge.launch})
+        } catch(error) {
+          return send(res,502,{message:error.status===401?'免登录授权已失效，请在 VACP 中重新登录。':'无法打开免登录控制台，请检查服务端版本和加密连接。'})
+        }
+      })
+    },
+  }))
   async function syncAgent(agent,manager,account,configs) {
       const group=groupForSession(groups(),agent.session.id)
       const binding=account && group && await readBinding(profile,account.serverAddress,account.email,group)
@@ -825,7 +860,7 @@ async function mountDesktop(ctx,runtime) {
           }
         }
         const client = createVacpClient(await connectionAddress(input))
-        const login = await client.login({ ...input, device: 'DSH Desktop', version: manifest.version })
+        const login = await client.login({ ...input, device: 'DSH Desktop', version: manifest.version,console:true })
         let stage='读取工作空间'
         let workspaces, entry
         try {
@@ -833,6 +868,7 @@ async function mountDesktop(ctx,runtime) {
           stage='保存到 DSH 凭据库'
           const profile=(await serviceStore()).savedServices.find(service=>service.address===input.address)
           entry = { name:input.name??profile?.name, address:input.address, fingerprint:input.fingerprint, routeMode:input.routeMode, email:login.user.email, token:login.accountToken }
+          if (login.consoleGrant) entry.consoleGrant=login.consoleGrant
           await writeGrant(entry)
         } catch (error) {
           await client.logout(login.accountToken).catch(() => {})

@@ -14,6 +14,7 @@ export type WorkbenchTransport = {
   }
   logout: () => Promise<void>
   subscribe: Subscribe
+  observeService?: (listener: (online: boolean) => void) => () => void
   download?: (path: string, name: string) => Promise<void>
 }
 

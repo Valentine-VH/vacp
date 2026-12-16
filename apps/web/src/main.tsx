@@ -30,7 +30,8 @@ function Console() {
   useLayoutEffect(() => {
     if (narrow && window.matchMedia('(pointer: coarse)').matches) setPhone(true)
   }, [narrow])
-  const entry = webEntry(address, narrow || phone, window.isSecureContext, consoleDirectory)
+  const [httpAccepted, acceptHttp] = useState(false)
+  const entry = webEntry(address, narrow || phone, window.isSecureContext, consoleDirectory, httpAccepted)
   const mobile = narrow || entry === 'workbench' || entry === 'access'
   const { mode } = useAppearance()
   const night = mobile && mode === 'night'
@@ -53,8 +54,8 @@ function Console() {
     <ConnectionRecoveryContext.Provider value={attempt>0}>
       <Suspense fallback={<div className="console-opening" role="status">正在打开 VACP…</div>}>
         {entry === 'authorization' && <ClientAuthorization key={hash} hash={hash}/>}
-        {entry === 'access' && <MobileAccess hash={hash}/>}
-        {entry === 'workbench' && <Workbench/>}
+        {entry === 'access' && <MobileAccess hash={hash} onContinue={()=>acceptHttp(true)}/>}
+        {entry === 'workbench' && <Workbench httpAccepted={httpAccepted}/>}
         {entry === 'console' && <App/>}
       </Suspense>
     </ConnectionRecoveryContext.Provider>

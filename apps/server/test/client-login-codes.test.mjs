@@ -46,6 +46,37 @@ test('browser authorization is scoped to its session, client and proof, and is c
       const pending = await controller.issue(browser,{...request,client:'android'})
       await pool.query('DELETE FROM vacp_sessions WHERE token=$1',[digest(session)])
       await assert.rejects(login('android',pending.code), {status:401})
+      await pool.query("INSERT INTO vacp_sessions(token,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')",[digest(session),userId])
+
+      const {AgentPluginAccountController}=await import('../dist/agent-plugin-sessions.js')
+      const {actor}=await import('../dist/identity.js')
+      const accounts=new AgentPluginAccountController()
+      const client={plugin:'dsh',device:'DSH Desktop',version:'0.0.1',verifier,console:true}
+      const unscoped=await controller.issue(browser,request)
+      await assert.rejects(accounts.login({...client,code:unscoped.code}),{status:400})
+      const authorize=async()=>{
+        const {code}=await controller.issue(browser,{...request,console:true})
+        const grant=await accounts.login({...client,code})
+        const peer={headers:{authorization:'Bearer '+grant.accountToken}}
+        return {peer,open:()=>accounts.consoleSession(peer,{grant:grant.consoleGrant})}
+      }
+      const identify=session=>actor({headers:{cookie:'vacp_session='+session}})
+      const first=await authorize()
+      await assert.rejects(accounts.consoleSession(first.peer,{grant:'a'.repeat(43)}),{status:401})
+      const opened=await first.open()
+      assert.equal((await identify(opened.session)).id,userId)
+      assert.ok(opened.expiresAt.getTime()<=Date.now()+8*3600000+1000)
+      const renewed=await first.open()
+      await assert.rejects(identify(opened.session),{status:401})
+      await accounts.logout(first.peer)
+      await assert.rejects(identify(renewed.session),{status:401})
+      await assert.rejects(first.open(),{status:401})
+      const next=await authorize()
+      const active=await next.open()
+      await pool.query('UPDATE vacp_users SET secret=$1 WHERE id=$2',['updated',userId])
+      await assert.rejects(identify(active.session),{status:401})
+      await assert.rejects(next.open(),{status:401})
+      assert.equal((await actor(browser)).id,userId)
     } finally {
       await pool.end()
       if (original === undefined) delete process.env.DATABASE_URL

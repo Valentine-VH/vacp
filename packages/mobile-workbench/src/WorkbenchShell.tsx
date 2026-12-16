@@ -41,7 +41,8 @@ function AuthorizationCodeFields({challenge, busy, open}: LoginForm) {
 }
 
 export function WorkbenchShell({ transport, service, manage, updateSettings, serverLink, passwordAutofill,
-  clearDrafts, children }: WorkbenchClient & {
+  clearDrafts, children, httpAccepted=false }: WorkbenchClient & {
+  httpAccepted?: boolean
   clearDrafts: (origin: string, userId: string) => void
   children: (session: WorkbenchSession) => ReactNode
 }) {
@@ -61,7 +62,7 @@ export function WorkbenchShell({ transport, service, manage, updateSettings, ser
     return ()=>viewport.removeEventListener('resize',resize)
   },[])
   const recovering=useServiceRecovering()
-  const insecureWeb = transport.platform !== 'android' && !window.isSecureContext
+  const insecureWeb = transport.platform !== 'android' && !window.isSecureContext && !(httpAccepted && window.location.protocol==='http:')
   const [view,setView] = useState<LoginForm | WorkbenchSession>()
   const forget=useRef(clearDrafts)
   useLayoutEffect(()=>{forget.current=clearDrafts},[clearDrafts])
@@ -104,6 +105,7 @@ export function WorkbenchShell({ transport, service, manage, updateSettings, ser
         'user' in view ? children(view) :
         <div className="mw-auth"><span className="mw-brand"><span className="vacp-whale" aria-hidden="true"/>VACP</span><div className="mw-auth-form">
           <h1>登录工作台</h1>{service && <p>{service}</p>}
+          {httpAccepted && <Alert type="warning" title="HTTP 连接未加密，请核对服务地址" description={window.location.host}/>}
           {view.error && !recovering && <Alert type="error" role="alert" title={view.error} action={view.retry &&
             <Button type="text" onClick={view.retry}>{view.mode==='code'?'重试':'重试连接'}</Button>} />}
           {transport.authorization && <Segmented block aria-label="登录方式" value={view.mode} disabled={!!view.busy} onChange={view.switchMode}

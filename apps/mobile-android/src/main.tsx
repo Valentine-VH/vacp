@@ -54,7 +54,7 @@ function Connected({service,back}:{service:Connection;back:()=>void}) {
   </main>
   return client ? <>
     {connection && !keepWorkbench && connectionPage}
-    {keepWorkbench && state!=='online' && <ConnectionWait stopped={state==='stopped'} retry={()=>void client.reconnect()} manage={back}/>}
+    {(state==='reconnecting' || state==='stopped') && <ConnectionWait stopped={state==='stopped'} retry={()=>void client.reconnect()} manage={back}/>}
     <div hidden={Boolean(connection && !keepWorkbench)} style={{display:connection && !keepWorkbench?'none':'contents'}}>
     <ConnectionRecoveryContext.Provider value={Boolean(connection && state!=='online')}>
     <MobileWorkbench transport={client.transport} service={service.name} manage={back} updateSettings={update.settings}

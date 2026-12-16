@@ -6,6 +6,23 @@ import { createWebSocketStream, WebSocketServer } from 'ws'
 import { onPairingChange, servingIdentity } from './system-certificates.js'
 import type { TunnelIdentity } from './deployment-pairing.js'
 
+// TLS is a byte stream, but ws sends each stream write as one whole message.
+// Bound messages independently of TLS record boundaries and HTTP response size.
+const tunnelMessageBytes = 64 * 1024
+function limitTunnelWrites(transport: Duplex) {
+  const write = transport._write.bind(transport)
+  transport._write = (chunk: Buffer, encoding, done) => {
+    let offset = 0
+    function next(error?: Error | null) {
+      if (error || transport.destroyed) return done(error ?? new Error('Tunnel transport closed'))
+      const start = offset
+      offset += tunnelMessageBytes
+      write(chunk.subarray(start, offset), encoding, offset < chunk.length ? next : done)
+    }
+    next()
+  }
+}
+
 export function installEncryptedWebSocket(
   server: Server,
   options: { path: string; client:'dsh'|'mobile'; maxClients: number; lifetimeMs?: number },
@@ -47,6 +64,7 @@ export function installEncryptedWebSocket(
     }
     outer.handleUpgrade(req, socket, head, ws => {
       const transport = createWebSocketStream(ws)
+      limitTunnelWrites(transport)
       transport.on('error', () => ws.terminate())
       if (options.lifetimeMs) {
         const deadline = setTimeout(() => ws.terminate(), options.lifetimeMs)

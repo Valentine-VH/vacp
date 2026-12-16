@@ -7,7 +7,7 @@ import './mobile-access.css'
 
 // This page has no authentication transport. The Android launcher carries no
 // origin, grant or credentials: the installed app uses its own trusted pairing.
-export default function MobileAccess({hash}: {hash: string}) {
+export default function MobileAccess({hash, onContinue}: {hash: string; onContinue: () => void}) {
   const { mode } = useAppearance()
   const [launchRequested, setLaunchRequested] = useState(false)
   const secureUrl = secureWorkbenchUrl(import.meta.env.VITE_VACP_MOBILE_HTTPS_ORIGIN, hash)
@@ -19,7 +19,7 @@ export default function MobileAccess({hash}: {hash: string}) {
     <div className="mw-auth">
       <span className="mw-brand"><span className="vacp-whale" aria-hidden="true"/>VACP</span>
       <h1 id="access-title">连接移动工作台</h1>
-      <p>当前使用 HTTP，无法安全登录。
+      <p>当前使用 HTTP，连接未加密。
         <bdi className="mw-access-host" dir="ltr">{location.host}</bdi>
       </p>
       {secureUrl && <>
@@ -39,9 +39,10 @@ export default function MobileAccess({hash}: {hash: string}) {
         <p id="access-app">{showLauncher ? '仅启动已安装的 App，请核对所选服务。' : '请从桌面打开 VACP App，核对所选服务。'}</p>
         <p>首次使用时，选择「导入配对配置」，通过可信渠道向管理员核对服务地址和证书指纹后再保存。</p>
       </>}
-      {!secureUrl && <section className="mw-access-guide">
+      {location.protocol === 'http:' && <section className="mw-access-guide">
         <h2>在浏览器中继续</h2>
-        <p>请向管理员索取以 <code>/m/</code> 结尾的 HTTPS 地址。遇到证书警告，请停止访问。</p>
+        <p id="http-risk">密码、登录凭据和会话内容可能被截获或篡改。建议优先使用 HTTPS 或已配对的 App。</p>
+        <button type="button" className="mw-access-action" aria-describedby="http-risk" onClick={onContinue}>仍使用 HTTP 继续</button>
       </section>}
     </div>
   </main>

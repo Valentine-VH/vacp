@@ -96,6 +96,14 @@ test('untrusted mobile links cannot fall through to a password form', () => {
   assert.equal(entry('/m/?view=dsh-console#chat', false, false), 'access')
 })
 
+test('HTTP consent opens the requested mobile tab without changing client authorization', () => {
+  for (const path of ['/m','/m/#chat','/m/#team','/m/#agent']) {
+    assert.equal(webEntry(address(path),false,false,consoleDirectory,true),'workbench')
+    assert.equal(entry(path,false,false),'access')
+  }
+  assert.equal(webEntry(address('/m/#authorize'),false,false,consoleDirectory,true),'authorization')
+})
+
 test('only the configured HTTPS origin and a tab ID can cross the access page', () => {
   const origin = 'https://mobile.example.test:5443'
   assert.equal(secureWorkbenchUrl(origin, '#projects?ignored=1'), origin + '/m/#projects')

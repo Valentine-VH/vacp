@@ -62,24 +62,33 @@ async function installArchive(ctx,manager,name,release,bytes,{enabled=true,mayAp
 }
 
 const workspacePlusName='@vacp/dsh-va-workspace-plus'
+const legacyWorkspacePlus=/^0\.1\.[0-8]$/
 
 export async function workspacePlusInstallation(ctx,bundle,release) {
   const installed=bundle?.installed===true
   let version=bundle?.version
-  if (installed && !version) {
+  let build=releaseBuild(bundle?.vacpBuild)
+  if (installed && (!version || !build) && ctx.profileContext?.dir) {
     try {
       const path=join(ctx.profileContext.dir,'node_modules',workspacePlusName,'package.json')
       const pkg=JSON.parse(await readFile(path,'utf8'))
-      if (pkg.name===workspacePlusName) version=pkg.version
+      if (pkg.name===workspacePlusName && (!version || version===pkg.version)) {
+        version=pkg.version
+        build=releaseBuild(pkg.vacpBuild)
+      }
     } catch (error) { if (error.code!=='ENOENT') throw error }
   }
   let action=null
   if (release && versionPattern.test(release.version)) {
     if (!installed) action='install'
     else if (!versionPattern.test(version??'')) action='reinstall'
-    else if (newer(release,{version})) action='update'
+    // Only the known pre-build releases migrate across the version reset.
+    else if (release.version==='0.0.1' && releaseBuild(release.build)>0 &&
+      legacyWorkspacePlus.test(version) && !build) action='update'
+    else if (version==='0.0.1' && build && legacyWorkspacePlus.test(release.version) && !releaseBuild(release.build)) action=null
+    else if (newer(release,{version,build})) action='update'
   }
-  return {installed,installedVersion:version??null,enabled:bundle?.enabled===true,action}
+  return {installed,installedVersion:version??null,...(build?{installedBuild:build}:{}),enabled:bundle?.enabled===true,action}
 }
 
 export async function installWorkspacePlus(ctx,client,token,workspace,selection) {

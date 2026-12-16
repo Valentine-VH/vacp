@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url'
 import pg from 'pg'
 import { createWebSocketStream, WebSocket } from 'ws'
 import { startEncryptedTransport } from '../../../plugins/dsh/encrypted-transport.js'
+import { openConsoleBridge } from '../../../plugins/dsh/console-bridge.js'
 
 const digest=data=>createHash('sha256').update(data).digest('hex')
 const apiEntry=fileURLToPath(new URL('../dist/main.js',import.meta.url))
@@ -228,6 +229,28 @@ test('isolated API validates certificate rotation, Android releases and Team mes
     finally { tunnel.close() }
   }
   await verifyPin(active.certificate.fingerprint)
+  const consoleTunnel=await startEncryptedTransport({address:origin,fingerprint:active.certificate.fingerprint})
+  try {
+    const {createVacpClient}=await import('../../../plugins/dsh/account-client.js')
+    const client=createVacpClient(consoleTunnel.address)
+    const email='admin@example.test'
+    const auth=await client.login({email,password:passwords.get(email),device:'DSH Desktop',version:'0.0.1',console:true})
+    const bridge=await openConsoleBridge(consoleTunnel.address,await client.consoleSession(auth.accountToken,auth.consoleGrant))
+    try {
+      const index=await fetch(bridge.origin+'/?view=dsh-console&sso=1',{headers:{'X-VACP-Launch':bridge.launch}})
+      assert.equal(index.status,200)
+      const script=(await index.text()).match(/src="(\/assets\/[^"]+\.js)"/)?.[1]
+      assert.ok(script)
+      const headers={cookie:index.headers.get('set-cookie').split(';')[0]}
+      const asset=await fetch(bridge.origin+script,{headers})
+      assert.equal(asset.status,200)
+      await asset.arrayBuffer()
+      const me=()=>fetch(bridge.origin+'/api/v1/auth/me',{headers})
+      assert.equal((await (await me()).json()).email,email)
+      await client.logout(auth.accountToken)
+      assert.equal((await me()).status,401)
+    } finally {bridge.close()}
+  } finally {consoleTunnel.close()}
   const replacement=await preview(active.revision)
   const blocked=join(state,'drafts',replacement.id,'vacp-plugin-dsh-0.0.1.tgz')
   await mkdir(blocked)

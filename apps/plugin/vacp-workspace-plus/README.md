@@ -1,4 +1,4 @@
-# VAWorkspace+
+# VA-Workspace+
 
 Workspace+ — 一个 DeepSeek Harness 插件：在侧栏加一个独立入口，里面是 **ACP 状态看板** 和 **ACP 接入说明**。
 
@@ -10,7 +10,7 @@ DSH 可以用 ACP（Agent Client Protocol）把会话交给外部客户端（例
 
 ## 安装
 
-在 DSH 打开「VACP → 插件仓库」，选择工作空间，找到 **VAWorkspace+** 并点击「安装并启用」。安装后从 DSH 侧栏打开 VAWorkspace+。
+在 DSH 打开「VACP → 插件仓库」，选择工作空间，找到 **VA-Workspace+** 并点击「安装并启用」。安装后从 DSH 侧栏打开 VA-Workspace+。
 
 手动安装可从 VACP 网页「插件 → 内置插件」下载安装包，在 DSH「插件 → 添加插件」选择该文件。也可以打开网页安装指南，复制临时安装链接。
 

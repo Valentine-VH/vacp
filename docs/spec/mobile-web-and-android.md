@@ -20,7 +20,7 @@
 
 1. 执行 `pnpm --filter @vacp/web build`，在仓库根目录运行 `node scripts/check-mobile-entry.mjs` 校验入口后，发布整个 `apps/web/dist`。构建会同时写出 `index.html` 与 `m/index.html`，两者引用同一批静态资源。保留目录首页或让 `/m` 和 `/m/` 回落到根目录的 `index.html`。静态资源、API 与事件流沿用根路径下的 `/assets/`、`/api/v1/`。
 2. 网页登录应使用浏览器信任的 HTTPS 入口。若另有 HTTP 入口，可在构建命令的环境变量或 `apps/web/.env.production.local` 中设置 `VITE_VACP_MOBILE_HTTPS_ORIGIN=https://console.example.org`。服务端设置 `WEB_ORIGIN=https://console.example.org` 并通过该来源反向代理网页和 API。服务端只接受配置的 Web 来源发起的写操作。保留 Android 原来的连接地址时，单独配置 `VACP_PUBLIC_ORIGIN`。
-3. 仅提供 HTTP 时，移动入口不提交登录信息。支持 [Android Intent](https://developer.chrome.com/docs/android/intents) 的浏览器可打开已安装的 VACP，使用 App 自己保存的服务和指纹。未安装新版 APK 时，可手动打开已有 App。请通过可信渠道核对管理员提供的 HTTPS 地址或配对信息。
+3. 仅提供 HTTP 时，生产环境需将 `WEB_ORIGIN` 明确设为浏览器访问的 HTTP 来源（含端口，不含路径和末尾斜线）。移动入口点击「仍使用 HTTP 继续」后可登录，刷新后需再次确认。该来源的 Web 会话 Cookie 不带 Secure，密码、会话凭据和消息可能被截获或篡改。建议使用 HTTPS 或打开已配对的 Android App。
 
 Android 打包、连接配置和模拟器联调见 [Android 移动工作台](../../apps/mobile-android/README.md)。
 
@@ -83,7 +83,7 @@ Android 构建使用同一源码版本产出的 React 静态资源，随 APK 分
 
 Android 的加密中继借鉴已有 DSH 加密直连，设计独立的移动端入口和设备鉴权。外层 WebSocket 只承载 TLS 记录，外层路径、参数和头部均不携带账号、令牌或会话数据。配对材料通过已核验的管理端、管理员线下二维码或其他独立可信渠道交付，绑定连接模式、具体服务地址和证书指纹。校验服务身份和证书有效期后才提交登录或续期。指纹不符、证书过期、代理丢弃 Upgrade 时停止连接，无自动明文回退。证书更换通过重新配对或已认证通道下发新的信任材料。首版联调需要一条可用的 WebSocket Upgrade 路径，或可直接连接的 TLS 入口。
 
-浏览器的首个页面、JavaScript 和登录凭据使用浏览器信任的 HTTPS 保护。私有 CA 需由管理员配置到手机系统的信任设置，保持主机名校验。公共明文 HTTP 不提供登录。DSH 插件可使用 WSS 或现有的固定证书 TLS 直连。模型上游的传输与手机、DSH 链路独立配置。
+浏览器的首个页面、JavaScript 和登录凭据需要浏览器信任的 HTTPS 保护。私有 CA 需由管理员配置到手机系统的信任设置，保持主机名校验。HTTP 兼容入口没有这些保护。DSH 插件可使用 WSS 或现有的固定证书 TLS 直连。模型上游的传输与手机、DSH 链路独立配置。
 
 参考 [Android 网络安全配置](https://developer.android.com/privacy-and-security/security-config) 和 [浏览器安全上下文](https://www.w3.org/TR/secure-contexts/)。
 

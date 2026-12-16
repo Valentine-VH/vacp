@@ -263,7 +263,7 @@ function teamTurnError(reason) {
 export async function runTeamPrompt(controller, directory, workspace, job, signal, readMessage, upload, onDraft, prepareSessionModel, permissions, onSession, settings={}) {
   const {id,input,context,files=[],model}=job
   if (!uuid.test(id) || context?.workspaceId!==workspace || !uuid.test(context?.roomId) ||
-    !uuid.test(context?.targetAgentId) || typeof input!=='string' || input.length>2000 ||
+    !uuid.test(context?.targetAgentId) || typeof input!=='string' || input.length>16000 ||
     !Array.isArray(files) || (!input.trim() && !files.length)) throw new Error('Invalid Team task')
   const root=join(directory,'vacp-team')
   const memberDirectory=join(root,workspace,context.roomId,context.targetAgentId)
@@ -353,7 +353,7 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
       JSON.stringify({memberName,duty,roles,instructions,sender,requestedByUserId,delegatedByAgentId,content:input,history,quotedMessages,collaborators,delegationRoles,childResults})+
       (disposeTool?'\n需要点名时，使用 vacp_team_delegate 按 collaborators 中的成员 ID 分工。':'')+
       (disposeRoleTool?'\n需要按业务角色分工时，使用 vacp_team_delegate_role 和 delegationRoles 中的角色 ID。成员由 VACP 匹配。':'')+
-      (context.delegated?'\n子任务已结束。依据 childResults 中各成员的实际结果和状态，在原房间汇总。':'')+
+      (context.delegated?'\n子任务已结束。依据 childResults 中各成员的实际结果和状态，在原房间汇总。expired 表示等待超时、未执行，unknown 表示结果待确认，两者都用中性文字说明，不标 ❌ 或失败。只有 failed 表示执行失败。':'')+
       (capture?.branch?'\n在分配的独立工作树内完成任务。请勿切换分支、合并、推送或删除工作树。':'')+
       '\n需要人工批准的命令会被跳过。继续处理其余内容；若任务必须依赖该命令，请说明跳过的步骤和原因并结束本轮。'+
       (job.outputLimits?.enabled?'\n交付文件时，请保存到本房间工作目录，用 present 发布，再在回复中引用文件名。每轮最多 '+

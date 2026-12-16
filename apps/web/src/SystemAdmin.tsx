@@ -362,8 +362,8 @@ function GlobalSettings({api}:{api:Api}) {
               <InputNumber min={1} max={3} precision={0} />
             </Form.Item>
             <Form.Item label="单条消息附件总大小（KiB）" name="maxTotalKiB"
-              rules={[{required:true,type:'integer',min:1,max:256,message:'请输入 1 至 256 的整数'}]}>
-              <InputNumber min={1} max={256} precision={0} />
+              rules={[{required:true,type:'integer',min:1,max:20480,message:'请输入 1 至 20480 的整数'}]}>
+              <InputNumber min={1} max={20480} precision={0} />
             </Form.Item>
             <Form.Item label="全局并发中转数" name="maxConcurrent"
               rules={[{required:true,type:'integer',min:1,max:16,message:'请输入 1 至 16 的整数'}]}>

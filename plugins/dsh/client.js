@@ -214,6 +214,7 @@ window.__ModuleLoader__.load({
         return () => controller.abort()
       }, [workspaceId, revision, kind === 'plugins'])
 
+      const releaseLabel=release=>release.version+(release.build?' B'+release.build:'')
       async function downloadRelease(plugin,install=false) {
         const key = workspaceId + '/' + plugin.id + '/' + plugin.host
         setDownload({ key, pending: true })
@@ -258,13 +259,14 @@ window.__ModuleLoader__.load({
             h('strong', null, builtin ? plugin.name : plugin.fullName),
             plugin.description && h('p', { className: 'vacp-muted' }, plugin.description),
             plugin.release && h('p', { className: 'vacp-muted' }, builtin
-              ? (plugin.installed?'本机 '+(plugin.installedVersion??'版本未知')+' · ':'')+'仓库 '+plugin.release.version
+              ? (plugin.installed?'本机 '+(plugin.installedVersion??'版本未知')+(plugin.installedBuild?' B'+plugin.installedBuild:'')+' · ':'')+
+                '仓库 '+releaseLabel(plugin.release)
               : plugin.release.tag + ' · ' + plugin.release.filename),
             builtin && plugin.installed && h('span',{className:'vacp-role'},plugin.enabled?'已启用':'已安装 · 可在 DSH 插件页启用'),
-            builtin && plugin.installedVersion && plugin.installedVersion===plugin.release?.version && h('span',{className:'vacp-muted'},' · 已是最新'),
+            builtin && !action && plugin.installedVersion && plugin.installedVersion===plugin.release?.version && h('span',{className:'vacp-muted'},' · 已是最新'),
             builtin && action && plugin.release && plugin.canInstall && h(Button,{
               size:'sm',disabled:download?.pending,onClick:()=>void downloadRelease(plugin,true)},
-              action==='install'?'安装并启用':(action==='update'?'更新至 ':'重新安装 ')+plugin.release.version),
+              action==='install'?'安装并启用':(action==='update'?'更新至 ':'重新安装 ')+releaseLabel(plugin.release)),
             !builtin && h('a', { href: github + '/releases', target: '_blank', rel: 'noopener noreferrer' }, '打开 GitHub 手动安装'),
             plugin.release && h(Button, { variant: 'outline', size: 'sm', disabled: download?.pending,
               onClick: () => void downloadRelease(plugin) }, status?.pending ? '处理中…' : '下载安装包'),
@@ -747,7 +749,7 @@ window.__ModuleLoader__.load({
         h('label', { className:'vacp-startup-row' },
           h('span', null, h('strong', null, 'VACP-Console'),
             h('small', { className:'vacp-muted' }, browser
-              ? '在侧栏显示 Web 控制台。首次打开需在面板内登录，关闭开关后不再复用该会话。'
+              ? '在侧栏显示控制台，使用当前插件账号和加密连接免登录。切换账号或退出时关闭。'
               : '需要支持内置浏览器的 DSH 桌面版。')),
           h('input', { type:'checkbox', role:'switch', 'aria-label':'VACP-Console', className:'vacp-chat-switch',
             checked:enabled, disabled:!browser, onChange:toggle })),
@@ -767,18 +769,30 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         const lifetime = new AbortController()
         const { signal } = lifetime
-        let lease, guest
+        let lease, guest, bridge
+        let origin=target.origin
+        const search=target.sso?consoleSearch+'&sso=1':consoleSearch
+        const closeBridge=()=>{if(bridge) void request('POST',{close:bridge.origin},undefined,path+'/console').catch(()=>{})}
         const release = id => void browser.release(id).catch(() => {})
         const fail = message => { if (!signal.aborted) onFailure(message) }
         const timeout = setTimeout(() => fail('打开控制台超时，请检查 Web 服务和网络。'), 20000)
         function rememberPage(url) {
           // Keep the previous page while authorizing. Never retain an authorization request or setup URL.
-          if (url.origin !== target.origin || url.pathname !== '/' || url.search !== consoleSearch) return
+          if (url.origin !== origin || url.pathname !== '/' || url.search !== search) return
           if (consolePages.has(url.hash.slice(1))) {
             lastConsolePage = { partition:target.partition, hash:url.hash }
           } else if (!url.hash) lastConsolePage = undefined
         }
         async function open() {
+          if (target.sso) {
+            try {
+              bridge=await request('POST',{address:target.origin,email:target.email},signal,path+'/console')
+            } catch(error) {return fail(error.message)}
+            if (signal.aborted) return closeBridge()
+            if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(bridge.origin) || !/^[\w-]{43}$/.test(bridge.launch))
+              return fail('免登录控制台连接无效。')
+            origin=bridge.origin
+          }
           const reservation = await browser.acquire(target.partition)
           if (signal.aborted) return release(reservation.lease)
           lease = reservation.lease
@@ -789,13 +803,14 @@ window.__ModuleLoader__.load({
           guest.setAttribute('aria-label', 'VACP Web 控制台')
           guest.addEventListener('dom-ready', () => {
             const hash = lastConsolePage?.partition === target.partition ? lastConsolePage.hash : ''
-            void guest.loadURL(target.origin + '/' + consoleSearch + hash).catch(error => {
+            const options=bridge?{extraHeaders:'X-VACP-Launch: '+bridge.launch+'\r\n'}:{}
+            void guest.loadURL(origin + '/' + search + hash,options).catch(error => {
               if (error?.code !== 'ERR_ABORTED') fail('无法加载控制台，请检查服务地址和网络。')
             })
           }, { once:true, signal })
           guest.addEventListener('did-navigate', event => {
             if (event.url === 'about:blank#' + lease) return
-            if (!URL.canParse(event.url) || new URL(event.url).origin !== target.origin) {
+            if (!URL.canParse(event.url) || new URL(event.url).origin !== origin) {
               fail('页面已离开当前 VACP 服务，请检查服务地址。')
             } else if (event.httpResponseCode >= 400) {
               fail('Web 控制台返回 HTTP ' + event.httpResponseCode + '。')
@@ -819,6 +834,7 @@ window.__ModuleLoader__.load({
           clearTimeout(timeout)
           lifetime.abort()
           guest?.remove()
+          closeBridge()
           if (lease) release(lease)
         }
       }, [target, onFailure])
@@ -846,7 +862,9 @@ window.__ModuleLoader__.load({
             return setError('当前服务地址无效，请在 VACP 设置中检查。')
           }
           const insecure = url.protocol === 'http:' && !['localhost','127.0.0.1','[::1]'].includes(url.hostname)
-          setTarget({ session, origin:url.origin, insecure,
+          const sso=account.consoleReady===true
+          setTarget({ session, origin:url.origin, insecure:insecure && !sso, sso, email:account.email,
+            legacy:account.consoleReady===false,
             partition:JSON.stringify([consoleId, session, url.origin, account.email]) })
         }).catch(err => { if (!signal.aborted) setError(err.message) })
         return () => controller.abort()
@@ -860,6 +878,10 @@ window.__ModuleLoader__.load({
           h(Button, { variant:'outline', onClick:() => layout.selectPanel(panelId) }, 'VACP 设置')),
         error ? h('div', { className:'vacp-console-state', role:'alert' }, error)
         : !current ? h('div', { className:'vacp-console-state', role:'status' }, '正在读取当前服务…')
+        : current.legacy && confirmed!==current.partition ? h('div',{className:'vacp-console-state'},
+          h('strong',null,'当前登录尚未授权免登录'),
+          h('span',null,'请确认服务端已更新，再到 VACP 设置中退出并重新登录一次。'),
+          !current.insecure && h(Button,{variant:'outline',onClick:()=>confirm(current.partition)},'使用网页登录'))
         : warning ? h('div', { className:'vacp-console-state' },
           h('strong', null, '此服务通过 HTTP 打开网页'),
           h('span', null, 'Web 登录不经过插件加密通道，账号和密码可能以明文传输。建议使用 HTTPS。'),
@@ -1122,6 +1144,7 @@ window.__ModuleLoader__.load({
             field('邮箱', { name: 'email', type: 'email', placeholder: 'name@example.com', autoComplete: 'username' }),
             field('密码', { name: 'password', type: 'password', autoComplete: 'current-password' })),
           messageView,
+          browser && h('small',{className:'vacp-muted'},'开启 VACP-Console 后，可在此设备以当前账号免登录访问控制台，包含已有管理权限。'),
           h(Button, { variant: 'primary', type: 'submit' }, busy ? '正在登录…' : '登录 VACP')))
         content=h(Fragment,null,h('nav',{className:'vacp-resources-nav','aria-label':'本机 VACP'},
           ...[['models','登录'],['settings','配置']].map(([id,label])=>h(Button,{key:id,

@@ -1,9 +1,9 @@
 import { createElement } from 'react'
 
 export type ConversationActivity = 'running' | 'question' | 'error'
-export type ConversationState = ConversationActivity | 'completed' | 'unknown'
+export type ConversationState = ConversationActivity | 'completed' | 'stopped' | 'unknown'
 const labels: Record<ConversationState, string> = {
-  running: '执行中', question: '待处理', error: '异常', completed: '完成', unknown: '状态未知',
+  running: '执行中', question: '待处理', error: '异常', completed: '完成', stopped: '已停止', unknown: '状态未知',
 }
 
 export function conversationStatusLabel(status?: ConversationState | null) {
@@ -17,6 +17,6 @@ export function ConversationStatus({ status, part }: { status?: ConversationStat
   if (part === 'dot') return createElement('i', {
     className: 'vacp-session-dot', 'data-status': status, role: 'status', title: label, 'aria-label': label,
   })
-  if (status === 'completed' || status === 'unknown') return null
+  if (status === 'completed' || status === 'stopped' || status === 'unknown') return null
   return createElement('small', { className: 'vacp-session-state', 'data-status': status, 'aria-hidden': true }, label)
 }

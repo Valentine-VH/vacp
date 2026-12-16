@@ -12,7 +12,7 @@
 
 ### Chat、Team 与项目
 
-- **DSH 内置 Web 控制台。** 在支持内置浏览器的 DSH 桌面版中，打开「VACP → 配置 → VACP-Console」（插件构建 39 起，默认关闭）。点击左侧同名菜单，即可在主面板使用当前服务的 Web 版。内嵌菜单默认只显示图标，点击顶部按钮可展开，独立网页默认展开。首次在面板内单独登录，切换面板可继续使用。切换服务、退出插件或关闭开关后不再复用原 Web 会话。网页直接连接服务，请优先使用 HTTPS。文件下载等能力受 DSH 内置浏览器限制。
+- **DSH 内置 Web 控制台。** 在支持内置浏览器的 DSH 桌面版中打开「VACP → 配置 → VACP-Console」（默认关闭）。插件构建 41 起，配套服务端和 Web 更新后，在插件登录一次即可从侧栏免密进入控制台，沿用当前账号的权限。旧登录需要退出插件后重新登录一次。页面与 API 通过插件的加密连接加载。文件下载等能力受 DSH 内置浏览器限制。
 - **远程续聊。** 先选设备实例，再选该设备上已授权的 DSH 工作区，即可新建会话或继续原对话。支持流式回复、附件、模型与推理等级选择、Token 用量和执行轨迹。兼容的 DSH 插件会把待回答问题和权限审批同步到 Web 与 Android。
 - **团队协作。** 房间成员可以点名 Agent，也可按房间设置由 Leader 响应。Leader 能向同房间的 DSH 成员分派子任务并汇总结果。同一个 DSH 实例可以加入多个会话成员，各成员的 Team 上下文独立于个人 Chat。房间创建者与有权限的管理者可以改名、调整成员和 Agent 角色。[Team 多会话成员](docs/spec/team-session-membership.md) · [协作规则](docs/spec/team-collaboration.md)
 - **项目与交付。** 在「项目」处理审批、交接 Team 任务、切换本轮模型和验收交付。设备所有者可开启 Git 差异或用独立工作树分派并行任务。[任务交接与 Git 工作树](docs/spec/project-execution.md)
@@ -27,7 +27,7 @@
 | MCP | 管理服务地址和认证凭据，按工作空间分配资源。VACP 可代填上游凭据，客户端通过代理调用。 |
 | VACP 宿主插件 | DSH 支持账号密码或一次性授权码登录、按 DSH 工作区配置默认 Skill 和 MCP，也可以通过 `/vacp` 或 CLI 查询和使用资源。OpenCode 插件提供仓库查询与下载工具。[OpenCode 使用说明](plugins/opencode/README.md) |
 | 插件仓库 | 提供内置插件安装包、SHA-256 校验值和安装指南，支持按工作空间管理 GitHub 插件来源。DSH 可从插件仓库检查并安装兼容的更新。 |
-| VAWorkspace+ | 在同一 DSH 宿主上查看 ACP 会话、模型和用量。勾选历史会话即可加入左侧「ACP 会话」分组，点击打开原会话。[VAWorkspace+ 说明](apps/plugin/vacp-workspace-plus/README.md) |
+| VA-Workspace+ | 在同一 DSH 宿主上查看 ACP 会话、模型和用量。勾选历史会话即可加入左侧「ACP 会话」分组，点击打开原会话。[VA-Workspace+ 说明](apps/plugin/vacp-workspace-plus/README.md) |
 
 ### 工作空间与客户端治理
 

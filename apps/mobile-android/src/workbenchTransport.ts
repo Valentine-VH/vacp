@@ -99,6 +99,12 @@ export async function openService(service: Connection) {
   }
   const transport: WorkbenchTransport = {
     platform: 'android',
+    observeService(listener) {
+      const observe=(value:ConnectionStatus)=>listener(value.state==='online')
+      listeners.add(observe)
+      observe(status)
+      return ()=>{listeners.delete(observe)}
+    },
     api: request,
     login: (email,password) => unwrap(bridge.login({...c,email,password})),
     authorization: {

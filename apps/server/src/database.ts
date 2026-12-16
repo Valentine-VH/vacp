@@ -507,6 +507,17 @@ export async function migrateIdentity() {
     ALTER TABLE vacp_plugin_accounts ALTER COLUMN created_at SET DEFAULT now(), ALTER COLUMN created_at SET NOT NULL,
       ALTER COLUMN last_seen SET DEFAULT now(), ALTER COLUMN last_seen SET NOT NULL;
     CREATE INDEX IF NOT EXISTS vacp_plugin_accounts_user ON vacp_plugin_accounts(user_id);
+    ALTER TABLE vacp_client_login_codes ADD COLUMN IF NOT EXISTS console_allowed boolean NOT NULL DEFAULT false;
+    ALTER TABLE vacp_plugin_accounts ADD COLUMN IF NOT EXISTS console_hash text;
+    ALTER TABLE vacp_sessions ADD COLUMN IF NOT EXISTS console_account uuid UNIQUE REFERENCES vacp_plugin_accounts(id) ON DELETE CASCADE;
+    CREATE OR REPLACE FUNCTION vacp_expire_console() RETURNS trigger LANGUAGE plpgsql AS $fn$
+    BEGIN
+      DELETE FROM vacp_sessions WHERE console_account=NEW.id;
+      RETURN NEW;
+    END $fn$;
+    CREATE OR REPLACE TRIGGER vacp_console_revocation AFTER UPDATE OF expires_at,console_hash ON vacp_plugin_accounts
+      FOR EACH ROW WHEN (NEW.expires_at < OLD.expires_at OR NEW.console_hash IS DISTINCT FROM OLD.console_hash)
+      EXECUTE FUNCTION vacp_expire_console();
     CREATE TABLE IF NOT EXISTS vacp_plugin_account_instances (
       account_id uuid NOT NULL REFERENCES vacp_plugin_accounts(id) ON DELETE CASCADE,
       id uuid NOT NULL,
@@ -669,11 +680,28 @@ export async function migrateIdentity() {
       singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
       enabled boolean NOT NULL DEFAULT true,
       max_files integer NOT NULL DEFAULT 3 CHECK(max_files BETWEEN 1 AND 3),
-      max_total_kib integer NOT NULL DEFAULT 256 CHECK(max_total_kib BETWEEN 1 AND 256),
+      max_total_kib integer NOT NULL DEFAULT 20480,
       max_concurrent integer NOT NULL DEFAULT 4 CHECK(max_concurrent BETWEEN 1 AND 16)
     );
     INSERT INTO vacp_file_relay_settings(singleton) VALUES(true) ON CONFLICT DO NOTHING;
-    ALTER TABLE vacp_file_relay_settings ADD COLUMN IF NOT EXISTS download_kib integer NOT NULL DEFAULT 256 CHECK(download_kib BETWEEN 1 AND 262144);
+    ALTER TABLE vacp_file_relay_settings ADD COLUMN IF NOT EXISTS download_kib integer NOT NULL DEFAULT 20480 CHECK(download_kib BETWEEN 1 AND 262144);
+    ALTER TABLE vacp_file_relay_settings ALTER COLUMN download_kib SET DEFAULT 20480,
+      ALTER COLUMN max_total_kib SET DEFAULT 20480,
+      DROP CONSTRAINT IF EXISTS vacp_file_relay_settings_max_total_kib_check;
+    DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='vacp_file_relay_settings'::regclass AND conname='relay_upload_limit') THEN
+        ALTER TABLE vacp_file_relay_settings ADD CONSTRAINT relay_upload_limit CHECK(max_total_kib BETWEEN 1 AND 20480);
+      END IF;
+    END $$;
+    CREATE TABLE IF NOT EXISTS vacp_upload_parts (
+      workspace_id uuid REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
+      user_id uuid NOT NULL REFERENCES vacp_users(id) ON DELETE CASCADE,
+      target text NOT NULL, upload_id uuid NOT NULL, part integer NOT NULL, payload bytea NOT NULL,
+      expires_at timestamptz NOT NULL DEFAULT now()+interval '30 minutes',
+      PRIMARY KEY(user_id,upload_id,part)
+    );
+    CREATE INDEX IF NOT EXISTS vacp_upload_parts_expiry ON vacp_upload_parts(expires_at);
+    CREATE INDEX IF NOT EXISTS vacp_upload_parts_workspace ON vacp_upload_parts(workspace_id);
     CREATE TABLE IF NOT EXISTS vacp_android_update_settings (
       singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
       enabled boolean NOT NULL DEFAULT false

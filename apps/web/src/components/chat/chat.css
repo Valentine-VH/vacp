@@ -109,6 +109,7 @@
 .vacp-session-dot[data-status="unknown"] {border:1px solid var(--ant-color-text-tertiary,#888);}
 .vacp-session-dot[data-status="running"] {background:var(--ant-color-primary,#1677ff);}
 .vacp-session-dot[data-status="question"] {background:var(--ant-color-warning,#faad14);}
+.vacp-session-dot[data-status="stopped"] {background:#929aa6;}
 .vacp-session-dot[data-status="error"] {background:#e5484d;}
 .vacp-session-dot[data-status="completed"] {background:var(--ant-color-success,#52c41a);}
 .vacp-chat-conversation-button.vacp-session-row { display:flex; align-items:center; gap:6px; }

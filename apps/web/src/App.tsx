@@ -50,6 +50,7 @@ const api=webApi
 
 // This query flag controls layout only. Embedded and standalone consoles have separate preferences.
 const embeddedConsole = new URLSearchParams(window.location.search).get('view') === 'dsh-console'
+const pluginSession = embeddedConsole && new URLSearchParams(window.location.search).get('sso') === '1'
 const navPreference = embeddedConsole ? 'vacp.navigation.dsh' : 'vacp.navigation.web'
 function initialNavCollapsed() {
   try {
@@ -283,7 +284,9 @@ export default function App() {
       <Space orientation="vertical" size="large" className="console-page-stack">
         {error && <Alert type="error" title={error} showIcon />}
         {notice && <Alert type="success" title={notice} showIcon />}
-        {!user ? <Card title={bootstrapToken === null ? '登录控制台' : '创建首个超管'} className="console-login">
+        {!user && pluginSession ? <div role="status">{busy ? '正在连接 VACP-Console…' :
+          '控制台会话已结束。点击上方「重新加载」使用插件账号重新进入。'}</div>
+        : !user ? <Card title={bootstrapToken === null ? '登录控制台' : '创建首个超管'} className="console-login">
           <Form form={authForm} layout="vertical" disabled={busy} onFinish={values => void authenticate(values, bootstrapToken !== null)}>
             <Form.Item name="email" label="邮箱" rules={[{ required: true, type: 'email' }]}>
               <Input type="email" autoComplete="username" />

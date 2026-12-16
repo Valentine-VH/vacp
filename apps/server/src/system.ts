@@ -162,8 +162,8 @@ export class SystemController {
       SELECT w.id,w.name,COALESCE(p.quota_mib,$1) AS "quotaMiB",COALESCE(p.ttl_hours,$2) AS "ttlHours",
         COALESCE(c.used,0)::float8 AS "usedBytes",COALESCE(c.files,0)::int AS files
       FROM vacp_workspaces w LEFT JOIN vacp_workspace_cache_policy p ON p.workspace_id=w.id
-      LEFT JOIN (SELECT workspace_id,sum(GREATEST(4096,octet_length(payload))) AS used,count(*) AS files
-        FROM vacp_team_file_cache WHERE expires_at>now() GROUP BY workspace_id) c ON c.workspace_id=w.id
+      LEFT JOIN (SELECT workspace_id,sum(GREATEST(4096,octet_length(payload))) AS used,count(DISTINCT id) AS files
+        FROM (SELECT workspace_id,payload,expires_at,file_id AS id FROM vacp_team_file_cache UNION ALL SELECT workspace_id,payload,expires_at,upload_id FROM vacp_upload_parts) cached WHERE expires_at>now() GROUP BY workspace_id) c ON c.workspace_id=w.id
       ORDER BY w.name,w.id`,[defaultQuotaMiB,defaultTTLHours])
     return rows
   }

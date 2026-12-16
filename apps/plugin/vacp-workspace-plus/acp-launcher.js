@@ -53,7 +53,7 @@ function publish() {
         }), { mode: 0o600 })
         await replaceStatus()
       } catch {
-        if (!warned) console.error('VAWorkspace+: cannot write local ACP status')
+        if (!warned) console.error('VA-Workspace+: cannot write local ACP status')
         warned = true
       }
     }
@@ -139,7 +139,7 @@ child.stdout.pipe(process.stdout, { end: false })
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal))
 const interval = setInterval(publish, heartbeatMs).unref()
 child.on('spawn', publish)
-child.on('error', error => console.error(`VAWorkspace+: cannot start ACP (${error.code ?? 'unknown error'})`))
+child.on('error', error => console.error(`VA-Workspace+: cannot start ACP (${error.code ?? 'unknown error'})`))
 child.on('close', async (code, signal) => {
   closed = true
   clearInterval(interval)

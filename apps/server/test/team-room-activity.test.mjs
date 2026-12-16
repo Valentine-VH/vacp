@@ -8,13 +8,12 @@ test('running work takes precedence over failures from another task or sibling',
   }
 })
 
-test('idle, human-only and queued work are neutral; only a current task problem is red', () => {
-  for (const latestProblems of [[], [null], [null, null]]) {
+test('only confirmed failures turn a room red, including partial failures', () => {
+  for (const latestProblems of [[], [null], [null, null], ['expired'], ['unknown'], [null, 'expired', 'unknown']]) {
     assert.equal(activityStatus({ activeTask: false, latestProblems }), null)
   }
-  for (const status of ['failed', 'expired', 'unknown']) {
-    assert.equal(activityStatus({ activeTask: false, latestProblems: [status] }), 'error')
-    assert.equal(activityStatus({ activeTask: false, latestProblems: [null, status] }), 'error')
+  for (const latestProblems of [['failed'], [null,'failed'], ['expired','failed','unknown']]) {
+    assert.equal(activityStatus({ activeTask: false, latestProblems }), 'error')
   }
 })
 
@@ -56,11 +55,11 @@ test('room activity uses only linked tasks, live leases and the latest task-bear
     await db.query(`INSERT INTO vacp_mock_tasks VALUES (21,1,20,'running','{"roomId":"a"}',NULL,now()+interval '1 hour',NULL)`)
     await check('running')
     await db.query("UPDATE vacp_mock_tasks SET lease_until=now()-interval '1 minute' WHERE id=21")
-    await check('error')
+    await check(null)
     await db.query("UPDATE vacp_mock_tasks SET status='succeeded' WHERE id=21")
     await check(null)
     await db.query("UPDATE vacp_mock_tasks SET dispatch_until=now()-interval '1 minute' WHERE id=20")
-    await check('error')
+    await check(null)
   } finally {
     await db.end()
   }

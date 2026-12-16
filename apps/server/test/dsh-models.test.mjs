@@ -46,11 +46,14 @@ test('Web and Android select the same DSH session model and recheck the live gat
   const registry={
     async refresh(){
       refreshes++
+      if (gatewayState==='timeout') throw new DOMException('timeout','TimeoutError')
+      if (gatewayState==='denied') throw Object.assign(new Error('denied'),{status:403})
       if (gatewayState==='down') throw Error('private upstream failure')
       choices=gatewayState==='empty'?[]:[{id:provider,name:'VACP · Shared',models:[{id:'chat',name:'chat',
         reasoning:{efforts:[{id:'high',name:'高'}],defaultEffort:'high'}}]}]
       return choices.length
     },
+    hasModel:(_,id,model)=>id===provider && model==='chat',
     supportsImage:id=>id===provider?true:undefined,
   }
   class TestModule {}
@@ -107,6 +110,13 @@ test('Web and Android select the same DSH session model and recheck the live gat
   assert.doesNotMatch(JSON.stringify(available),/private provider/)
   assert.match((await web(gateway,409)).message,/读取 DSH 模型/)
   partial=false
+  gatewayState='timeout'
+  const delayed=await mobile()
+  assert.equal(delayed.modelIssue,'gateway-unavailable')
+  assert.deepEqual(delayed.groups,live.groups)
+  assert.match((await mobile(gateway,409)).message,/同步/)
+  gatewayState='denied'
+  assert.deepEqual((await web()).groups,first.groups)
   gatewayState='down'
   const degraded=await web()
   assert.equal(degraded.modelIssue,'gateway-unavailable')

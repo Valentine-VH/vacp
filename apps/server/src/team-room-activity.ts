@@ -39,5 +39,5 @@ export type RoomActivity = { activeTask:boolean; latestProblems:('failed'|'unkno
 
 // Queued, offline and waiting for delegation are not user questions.
 export function activityStatus({activeTask,latestProblems}:RoomActivity) {
-  return activeTask ? 'running' : latestProblems.some(Boolean) ? 'error' : null
+  return activeTask ? 'running' : latestProblems.includes('failed') ? 'error' : null
 }

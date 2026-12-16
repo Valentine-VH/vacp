@@ -1,7 +1,7 @@
 /**
  * Workspace+ browser half.
  *
- * One sidebar entry, "VAWorkspace+", opening a panel with several tabs.
+ * One sidebar entry, "VA-Workspace+", opening a panel with several tabs.
  *   ACP        — only ACP-driven sessions; hide, clean blanks, trash, restore
  *              includes the all-sessions view and an expandable primer
  *   辅助增强   — opt-in sidebar menu ordering
@@ -30,6 +30,10 @@ window.__ModuleLoader__.load({
       const style = document.createElement('style')
       style.dataset.pluginCss = 'dsh-vector-workspace-plus/board.css'
       style.textContent = `
+        html[data-wp-enhanced] [data-sidebar-list-area] [data-row-key^="session:"] svg[data-state="ongoing"] {
+          color: #254ad6;
+          color: light-dark(#254ad6, #77edbf);
+        }
         .wp-page { color: var(--dsw-alias-label-primary); font-size: 13px; height: 100%; box-sizing: border-box;
           overflow: auto; padding: 24px clamp(16px, 4vw, 56px) 48px; }
         .wp-inner { max-width: 1120px; margin: 0 auto; display: grid; gap: 14px; }
@@ -432,8 +436,13 @@ window.__ModuleLoader__.load({
     }
 
     function EnhanceTab({ menu }) {
-      const { enabled, labels, busy, ready, error } = useSyncExternalStore(menu.subscribe, menu.snapshot)
+      const { enabled, enhanced, labels, busy, ready, error } = useSyncExternalStore(menu.subscribe, menu.snapshot)
       return h('div', { className:'wp-inner' },
+        h('label', {className:'wp-switch'},
+          h('span',{className:'wp-switch-text'},h('strong',null,'辨识度增强'),
+            h('span',{className:'wp-note'},'左侧运行中的会话使用与 Web、App 状态点一致的加载环颜色。')),
+          h('span',{className:'wp-switch-control'},h('input',{type:'checkbox',checked:enhanced,disabled:busy || !ready,
+            onChange:event=>menu.save({enhancedVisibility:event.target.checked})}),enhanced?'已开启':'已关闭')),
         h('label', {className:'wp-switch'},
           h('strong',null,'插件菜单排序'),
           h('span',{className:'wp-switch-control'},h('input',{type:'checkbox',checked:enabled,disabled:busy || !ready,
@@ -453,7 +462,7 @@ window.__ModuleLoader__.load({
 
     // DSH panel buttons can be nested beside an unpin button. Reorder the nav's direct children.
     function panelRows() {
-      const nav=document.querySelector('nav button[aria-label="VAWorkspace+"]')?.closest('nav')
+      const nav=document.querySelector('nav button[aria-label="VA-Workspace+"]')?.closest('nav')
         ?? document.querySelector('[data-sidebar-scrollport] nav, [data-sidebar-collapsed] nav')
       if (!nav) return []
       return [...nav.children].flatMap(row=>{
@@ -465,7 +474,7 @@ window.__ModuleLoader__.load({
 
     function installMenuSort() {
       let settings={pluginMenuSort:false,menuOrder:null}
-      let view={enabled:false,labels:[],ready:false,busy:false,error:''}
+      let view={enabled:false,enhanced:false,labels:[],ready:false,busy:false,error:''}
       const listeners=new Set(), decorated=new Map()
       let drag, marker, disposed=false, revision=0
       const publish=patch=>{
@@ -501,7 +510,9 @@ window.__ModuleLoader__.load({
           button.draggable=true
           row.style.setProperty('--wp-menu-position',String(labels.indexOf(label)-labels.length))
         }
-        if (view.enabled!==enabled || JSON.stringify(labels)!==JSON.stringify(view.labels)) publish({labels,enabled})
+        const enhanced=settings.enhancedVisibility===true
+        document.documentElement.toggleAttribute('data-wp-enhanced',enhanced)
+        if (view.enabled!==enabled || view.enhanced!==enhanced || JSON.stringify(labels)!==JSON.stringify(view.labels)) publish({labels,enabled,enhanced})
       }
       async function refresh() {
         if (view.busy) return
@@ -514,7 +525,7 @@ window.__ModuleLoader__.load({
           settings=data.settings
           sync()
           publish({ready:true,error:''})
-        } catch(error) { if (!disposed && sequence===revision) publish({error:'读取菜单配置失败：'+error.message}) }
+        } catch(error) { if (!disposed && sequence===revision) publish({error:'读取增强配置失败：'+error.message}) }
       }
       async function save(patch) {
         if (!view.ready || view.busy) return
@@ -528,7 +539,7 @@ window.__ModuleLoader__.load({
           if (!disposed) settings=data.settings
         } catch(error) {
           settings=previous
-          if (!disposed) publish({error:'保存顺序失败：'+error.message})
+          if (!disposed) publish({error:'保存增强配置失败：'+error.message})
         } finally { if (!disposed) {sync();publish({busy:false})} }
       }
       function move(source,target,after) {
@@ -584,6 +595,7 @@ window.__ModuleLoader__.load({
         dispose(){
           disposed=true
           observer.disconnect()
+          document.documentElement.removeAttribute('data-wp-enhanced')
           window.removeEventListener('focus',refresh)
           for (const [type,fn] of bindings) document.removeEventListener(type,fn)
           end()
@@ -628,7 +640,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'wp-inner' },
           h('div', { className: 'wp-head' },
             h('div', { className: 'wp-mark' }, h(IconLinkOutlineRegular, { size: 18 })),
-            h('div', null, h('h1', null, 'VAWorkspace+'), h('p', null, '一个 host 两个客户端 · ACP 会话与工作区视图'))),
+            h('div', null, h('h1', null, 'VA-Workspace+'), h('p', null, '一个 host 两个客户端 · ACP 会话与工作区视图'))),
           h('div', { className: 'wp-tabbar' }, tabs.map(([key, label]) => h('button', {
             key, className: 'wp-tab', 'data-active': tab === key ? 'true' : 'false',
             onClick: () => setTab(key),
@@ -651,7 +663,7 @@ window.__ModuleLoader__.load({
           return () => style.remove()
         })
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-          name: 'sidebar.panellist', id: PANEL_ID, order: 21, label: 'VAWorkspace+',
+          name: 'sidebar.panellist', id: PANEL_ID, order: 21, label: 'VA-Workspace+',
         }, () => h(IconLinkOutlineRegular, { size: 16, 'aria-hidden': true })))
         ctx.slots.inject('main', () => ctx.slots.register({
           name: 'main', key: PANEL_ID,

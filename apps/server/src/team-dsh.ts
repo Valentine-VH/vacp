@@ -313,7 +313,7 @@ export async function claimTeamDshTask(node:string) {
     await db.query('COMMIT')
     teamChanged(task.context.roomId)
     return {releaseFiles,packet:{id:task.id,lease:task.lease,input:task.input,model,
-      outputLimits:{enabled:settings.enabled,maxFiles:settings.maxFiles,maxTotalKiB:settings.maxTotalKiB},context:{...task.context,history,
+      outputLimits:{enabled:settings.enabled,maxFiles:settings.maxFiles,maxTotalKiB:Math.min(256,settings.maxTotalKiB)},context:{...task.context,history,
       ...(roster && {roleDelegation:true,delegationRoles:roster.roles}),
       collaborators:roster?.peers.map(({id,name,duty,roles,online})=>({id,name,duty,roles,online}))??[],childResults},files:files.map(file=>({
       name:file.name,data:file.content.toString('base64'),

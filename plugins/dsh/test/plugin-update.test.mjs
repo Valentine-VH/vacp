@@ -39,6 +39,25 @@ test('repository compares the installed manifest, preserves disabled plugins and
   assert.equal(installs,2)
 })
 
+test('Workspace+ migrates legacy versions and compares identical versions by build',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'vacp-wp-build-'))
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  const name='@vacp/dsh-va-workspace-plus',pkgDir=join(dir,'node_modules',name)
+  await mkdir(pkgDir,{recursive:true})
+  const check=async(version,vacpBuild,build)=>{
+    await writeFile(join(pkgDir,'package.json'),JSON.stringify({name,version,vacpBuild}))
+    return (await workspacePlusInstallation({profileContext:{dir}},{installed:true,version},{version:'0.0.1',build})).action
+  }
+  for(let i=0;i<=8;i++) assert.equal(await check('0.1.'+i,undefined,1),'update')
+  assert.equal(await check('0.1.8',undefined,undefined),null)
+  assert.equal(await check('0.2.0',undefined,1),null)
+  assert.equal(await check('0.0.1',undefined,1),'update')
+  assert.equal(await check('0.0.1',1,2),'update')
+  assert.equal(await check('0.0.1',2,2),null)
+  assert.equal(await check('0.0.1',3,2),null)
+  assert.equal((await workspacePlusInstallation({profileContext:{dir}},{installed:true,version:'0.0.1'},{version:'0.1.8'})).action,null)
+})
+
 async function fixture(t) {
   const dir=await mkdtemp(join(tmpdir(),'vacp-build-'))
   t.after(()=>rm(dir,{recursive:true,force:true}))

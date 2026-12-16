@@ -2,7 +2,7 @@ import type { TeamChildTask, TeamMessage } from '../../mobile/team-room-feed'
 
 const labels: Record<string,string> = {
   running:'执行中', queued:'等待派发', offline:'等待设备上线', waiting:'等待分工结果',
-  succeeded:'已完成', expired:'等待已超时', failed:'执行失败', unknown:'执行结果待核对',
+  succeeded:'已完成', expired:'等待超时，未执行', failed:'执行失败', unknown:'执行结果待核对',
 }
 
 export function teamTaskState(status:string|null, waitReason?:'host_busy'|null) {
@@ -13,7 +13,8 @@ export function teamTaskState(status:string|null, waitReason?:'host_busy'|null) 
 export function teamTaskProgress(children:readonly TeamChildTask[]) {
   const succeeded=children.filter(task=>task.status==='succeeded').length
   // Put a result requiring attention ahead of a routine wait.
-  const blocker=children.find(task=>['unknown','failed','expired'].includes(task.status)) ??
+  const blocker=children.find(task=>task.status==='failed') ??
+    children.find(task=>['unknown','expired'].includes(task.status)) ??
     children.find(task=>task.status==='offline' || (task.status==='queued' && task.waitReason==='host_busy'))
   return {
     count:children.length ? `分工完成 ${succeeded}/${children.length}` : '',

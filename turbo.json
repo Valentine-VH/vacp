@@ -23,8 +23,8 @@
       ]
     },
     "@vacp/server#build": {
-      "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/plugin/vacp-workspace-plus/**", "$TURBO_ROOT$/scripts/pack-workspace-plus.mjs"],
+      "dependsOn": ["^build","@vacp/web#build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/plugin/vacp-workspace-plus/**", "$TURBO_ROOT$/scripts/pack-workspace-plus.mjs","$TURBO_ROOT$/scripts/pack-console.mjs"],
       "outputs": ["dist/**"]
     },
     "@vacp/web#build": {

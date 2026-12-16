@@ -11,10 +11,12 @@ type WatchOptions = {
   onForeground?: () => void
 }
 
-export function watch(transport: Pick<WorkbenchTransport, 'subscribe'>, path: string, data: (text: string) => void,
+export function watch(transport: Pick<WorkbenchTransport, 'subscribe'|'observeService'>, path: string, data: (text: string) => void,
   lost: (attempt: number) => void, { backgroundGraceMs = 0, requestPath, onForeground }: WatchOptions = {}) {
   let epoch = 0
   let failures = 0
+  let serviceOnline = true
+  const offlineHint = () => !transport.observeService && navigator.onLine === false
   let waitingForNetwork = false
   let close: (() => void) | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
@@ -25,12 +27,14 @@ export function watch(transport: Pick<WorkbenchTransport, 'subscribe'>, path: st
   function disconnect() {
     ++epoch
     clearTimeout(retryTimer)
+    retryTimer=undefined
     clearTimeout(networkTimer)
     close?.()
     close = undefined
   }
 
   function offline() {
+    if (transport.observeService) return
     if (failures > maxStreamRetries || waitingForNetwork) return
     disconnect()
     waitingForNetwork = true
@@ -38,8 +42,8 @@ export function watch(transport: Pick<WorkbenchTransport, 'subscribe'>, path: st
   }
 
   function connect() {
-    if (failures > maxStreamRetries) return
-    if (navigator.onLine === false) return offline()
+    if (!serviceOnline || failures > maxStreamRetries) return
+    if (offlineHint()) return offline()
     disconnect()
     if (deadline !== undefined && Date.now() >= deadline) return
     if (waitingForNetwork) {
@@ -53,7 +57,7 @@ export function watch(transport: Pick<WorkbenchTransport, 'subscribe'>, path: st
       data(text)
     }, () => {
       if (current !== epoch) return
-      if (navigator.onLine === false) return offline()
+      if (offlineHint()) return offline()
       // Retire this subscription immediately. Native clients may report a close twice.
       disconnect()
       if (++failures <= maxStreamRetries) retryTimer = setTimeout(connect, 1000 * 2 ** (failures - 1))
@@ -64,7 +68,7 @@ export function watch(transport: Pick<WorkbenchTransport, 'subscribe'>, path: st
   }
 
   function resume() {
-    if (failures > maxStreamRetries || navigator.onLine === false) return
+    if (!serviceOnline || failures > maxStreamRetries || offlineHint()) return
     if (!waitingForNetwork && !failures) lost(0)
     connect()
   }
@@ -80,16 +84,24 @@ export function watch(transport: Pick<WorkbenchTransport, 'subscribe'>, path: st
       const expired = Date.now() >= deadline
       deadline = undefined
       clearTimeout(backgroundTimer)
-      if (expired || !close) resume()
+      if (expired || (!close && (!transport.observeService || !retryTimer))) resume()
       else onForeground?.()
     }
   }
 
   const restart = (event: Event) => {
+    if (transport.observeService) return
     if (failures > maxStreamRetries || (event.type === 'online' && close)) return
     clearTimeout(networkTimer)
     networkTimer = setTimeout(resume, 750)
   }
+  // Android owns connectivity. WebView network events can be stale on wake.
+  const unobserve=transport.observeService?.(online=>{
+    if (online===serviceOnline) return
+    serviceOnline=online
+    disconnect()
+    if (online) resume()
+  })
   visibilityChanged()
   connect()
   document.addEventListener('visibilitychange', visibilityChanged)
@@ -97,6 +109,7 @@ export function watch(transport: Pick<WorkbenchTransport, 'subscribe'>, path: st
   window.addEventListener('online', restart)
   window.addEventListener('offline', offline)
   return () => {
+    unobserve?.()
     clearTimeout(backgroundTimer)
     clearTimeout(networkTimer)
     disconnect()

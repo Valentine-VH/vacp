@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import {agentChatEditable,agentOnline,closeConnections} from './agent-presence.js'
 import { field, uuid } from './identity.js'
 import { digest } from './crypto.js'
+import { publicOrigin } from './deployment-pairing.js'
 import { lockClientSlots, requireClientSlot } from './client-limits.js'
 import { withClientLogin } from './client-login-codes.js'
 import { pool, inTransaction } from './database.js'
@@ -383,11 +384,34 @@ export class AgentPluginAccountController {
     const version=field(body,'version',1,40)
     return withClientLogin(plugin,body,async (db,user)=>{
       const accountToken=token('vacp_account_')
+      const consoleGrant=plugin==='dsh' && (body as {console?:boolean}).console===true ? token('') : undefined
       const {rows:[account]}=await db.query(`
-        INSERT INTO vacp_plugin_accounts(id,user_id,plugin,device,plugin_version,token_hash)
-        VALUES($1,$2,$3,$4,$5,$6) RETURNING expires_at AS "expiresAt"
-      `,[randomUUID(),user.id,plugin,device,version,digest(accountToken)])
-      return {user:{id:user.id,email:user.email},accountToken,expiresAt:account.expiresAt}
+        INSERT INTO vacp_plugin_accounts(id,user_id,plugin,device,plugin_version,token_hash,console_hash)
+        VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING expires_at AS "expiresAt"
+      `,[randomUUID(),user.id,plugin,device,version,digest(accountToken),consoleGrant?digest(consoleGrant):null])
+      return {user:{id:user.id,email:user.email},accountToken,expiresAt:account.expiresAt,...(consoleGrant && {consoleGrant})}
+    })
+  }
+
+  @Post('console')
+  @HttpCode(200)
+  @Header('Cache-Control','no-store')
+  async consoleSession(@Req() req:PluginRequest,@Body() body:unknown) {
+    const grant=field(body,'grant',43,43)
+    const session=token('')
+    return inTransaction(async db=>{
+      const {rows:[active]}=await db.query(`
+        SELECT id,user_id,expires_at FROM vacp_plugin_accounts
+        WHERE token_hash=$1 AND console_hash=$2 AND plugin='dsh' AND expires_at>now() FOR UPDATE
+      `,[accountHash(req),digest(grant)])
+      if (!active) throw new UnauthorizedException()
+      await db.query('DELETE FROM vacp_sessions WHERE console_account=$1',[active.id])
+      const {rows:[entry]}=await db.query(`
+        INSERT INTO vacp_sessions(token,user_id,expires_at,console_account)
+        VALUES($1,$2,LEAST($3::timestamptz,now()+interval '8 hours'),$4)
+        RETURNING expires_at AS "expiresAt"
+      `,[digest(session),active.user_id,active.expires_at,active.id])
+      return {session,expiresAt:entry.expiresAt,origin:process.env.WEB_ORIGIN??publicOrigin()??'http://127.0.0.1:5176'}
     })
   }
 

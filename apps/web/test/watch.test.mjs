@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mobileBackgroundGraceMs, offlineAttempt, watch } from '../src/mobile/watch.ts'
 
-function setup(t, grace = mobileBackgroundGraceMs) {
+function setup(t, grace = mobileBackgroundGraceMs, observeService) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
   const document = Object.assign(new EventTarget(), { visibilityState: 'visible' })
   const window = new EventTarget()
@@ -14,7 +14,7 @@ function setup(t, grace = mobileBackgroundGraceMs) {
   }
   const streams = [], frames = [], attempts = []
   let foregrounds = 0
-  const stop = watch({ subscribe(path, frame, lost) {
+  const stop = watch({ observeService, subscribe(path, frame, lost) {
     const stream = { path, frame, lost, closes: 0 }
     streams.push(stream)
     return () => stream.closes++
@@ -31,6 +31,52 @@ function setup(t, grace = mobileBackgroundGraceMs) {
   }
   return { streams, frames, attempts, stop, visibility, window, foregrounds: () => foregrounds }
 }
+
+test('Android ignores WebView network flaps and resumes once after service recovery', t => {
+  let service
+  const s=setup(t,mobileBackgroundGraceMs,listener=>{
+    service=listener
+    listener(true)
+    return ()=>{service=undefined}
+  })
+  s.visibility('hidden')
+  navigator.onLine=false
+  s.window.dispatchEvent(new Event('offline'))
+  s.visibility('visible')
+  assert.equal(s.streams[0].closes,0)
+  service(false)
+  s.streams[0].lost()
+  t.mock.timers.tick(30000)
+  assert.equal(s.streams.length,1)
+  assert.deepEqual(s.attempts,[])
+  service(true)
+  service(true)
+  s.window.dispatchEvent(new Event('vacp-reconnected'))
+  s.window.dispatchEvent(new Event('online'))
+  t.mock.timers.tick(5000)
+  assert.equal(s.streams.length,2)
+  s.stop()
+  assert.equal(service,undefined)
+})
+
+test('Android waits for service verification before subscribing after long sleep',t=>{
+  let service
+  const s=setup(t,mobileBackgroundGraceMs,listener=>{
+    service=listener
+    listener(false)
+    return ()=>{}
+  })
+  assert.equal(s.streams.length,0)
+  service(true)
+  s.visibility('hidden')
+  t.mock.timers.tick(mobileBackgroundGraceMs)
+  service(false)
+  s.visibility('visible')
+  assert.equal(s.streams.length,1)
+  service(true)
+  assert.equal(s.streams.length,2)
+  assert.equal(s.streams[0].closes,1)
+})
 
 test('short hides keep receiving on the original stream and each return cancels its deadline', t => {
   const s = setup(t)

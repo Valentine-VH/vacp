@@ -1,3 +1,5 @@
+import { Readable } from 'node:stream'
+import { StreamableFile } from '@nestjs/common'
 import { previewMaxBytes, previewAttachment, downloadAttachment } from './file-preview.js'
 import { Body, Controller, Delete, GoneException, ForbiddenException, Get, Header, HttpCode, NotFoundException, Query, Param, Patch, Post, Put, Req, Res, BadRequestException, ConflictException } from '@nestjs/common'
 import {agentOnline} from './agent-presence.js'
@@ -11,7 +13,8 @@ import { revokeRoomAccess, watchRoomAccess } from './team-stream-access.js'
 import { actor, field, uuid } from './identity.js'
 import { boardProjects, checkProject, checkRevision, closeUnconfirmedRound, executionOptions, getTask, readBoard, readBoardCounts, taskFields, taskPrompt, trackDelivery } from './project-board.js'
 import type { WorkspaceRequest } from './workspace-access.js'
-import { promptFiles, readFileRelaySettings } from './file-relay-settings.js'
+import {resolveFiles,stagePart} from './upload-parts.js'
+import { readFileRelaySettings } from './file-relay-settings.js'
 import { cacheTeamFiles } from './team-file-cache.js'
 import { activityStatus, roomActivityFields, rootProblemCases, childProblemCases, type RoomActivity } from './team-room-activity.js'
 import { deleteChatRoom, teamChanged, watchTeam, watchTeamCompletions } from './team-updates.js'
@@ -788,8 +791,20 @@ export class AgentTeamsController {
   @Header('Cache-Control','no-store')
   @Header('X-Content-Type-Options','nosniff')
   async download(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('id') id:string,@Param('fileId') fileId:string) {
-    const file=await this.roomFile(req,workspace,id,fileId)
-    return downloadAttachment(file)
+    const size=256*1024
+    const page=(offset:number)=>this.roomFile(req,workspace,id,fileId,size-1,offset)
+    const file=await page(0)
+    if(file.bytes<=size)return downloadAttachment(file)
+    const stream=Readable.from((async function*(){
+      yield file.content
+      for(let offset=size;offset<file.bytes;offset+=size) {
+        const next=await page(offset)
+        if(next.content.length!==Math.min(size,file.bytes-offset))throw new Error('附件读取不完整')
+        yield next.content
+      }
+    })())
+    return new StreamableFile(stream,{type:'application/octet-stream',length:file.bytes,
+      disposition:"attachment; filename*=UTF-8''"+encodeURIComponent(file.name).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16))})
   }
 
   @Get('rooms/:id/files/:fileId/preview')
@@ -799,22 +814,21 @@ export class AgentTeamsController {
     return previewAttachment({name,content,bytes})
   }
 
-  private async roomFile(req:Request,workspace:string,id:string,fileId:string,headBytes?:number) {
+  private async roomFile(req:Request,workspace:string,id:string,fileId:string,headBytes:number,offset=0) {
     checkId(workspace)
     checkId(id)
     checkId(fileId)
     const user = await actor(req)
     const {rows:[file]} = await pool.query<{name:string;bytes:number;content:Buffer}>(`
       SELECT f.name,COALESCE(f.cached_bytes,octet_length(f.content)) AS bytes,
-        ${headBytes === undefined ? `CASE WHEN f.cached_bytes IS NULL THEN f.content ELSE c.payload END AS content` :
-          `substring(CASE WHEN f.cached_bytes IS NULL THEN f.content ELSE c.payload END from 1 for ${headBytes + 1}) AS content`}
+        substring(CASE WHEN f.cached_bytes IS NULL THEN f.content ELSE c.payload END from $5 for $6) AS content
       FROM vacp_team_files f
       LEFT JOIN vacp_team_file_cache c ON c.file_id=f.id AND c.expires_at>now() JOIN vacp_chat_messages msg ON msg.id=f.message_id
       JOIN vacp_chat_rooms r ON r.id=msg.room_id
       JOIN vacp_chat_people p ON p.room_id=r.id AND p.user_id=$4
       JOIN vacp_effective_members m ON m.workspace_id=r.workspace_id AND m.user_id=p.user_id
       WHERE r.workspace_id=$1 AND r.id=$2 AND f.id=$3
-    `,[workspace,id,fileId,user.id])
+    `,[workspace,id,fileId,user.id,offset+1,headBytes+1])
     if (!file) throw new NotFoundException('附件不存在或无权访问')
     if (!file.content) throw new GoneException('附件缓存已过期，请重新上传')
     return file
@@ -829,13 +843,22 @@ export class AgentTeamsController {
     return {enabled,maxFiles,maxTotalKiB}
   }
 
+  @Post('rooms/:id/uploads')
+  async upload(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('id') id:string,@Body() body:unknown) {
+    checkId(workspace);checkId(id)
+    const user=await actor(req)
+    await member(pool,workspace,user.id)
+    await room(pool,workspace,id,user.id)
+    return stagePart([workspace,user.id,'team:'+id],body)
+  }
+
   @Post('rooms/:id/messages')
   async send(@Req() req:Request,@Param('workspaceId') workspace:string,@Param('id') id:string,@Body() body:unknown) {
     checkId(workspace)
     const user = await actor(req)
     const input=(body ?? {}) as Record<string,unknown>
     const hasFiles = input.files!==undefined && !(Array.isArray(input.files) && input.files.length===0)
-    let content = hasFiles && typeof input.content==='string' && !input.content.trim() ? '' : field(body,'content',1,2000)
+    let content = hasFiles && typeof input.content==='string' && !input.content.trim() ? '' : field(body,'content',1,16000)
     const selected=optionalId(input,'agentId')
     const clientMessageId=optionalId(input,'clientMessageId')
     let replyId=optionalId(input,'replyToMessageId')
@@ -861,7 +884,7 @@ export class AgentTeamsController {
           return {id:prior.id,taskId:prior.taskId}
         }
       }
-      const files = hasFiles ? promptFiles(input.files,await readFileRelaySettings(db)) : []
+      const files = hasFiles ? await resolveFiles(db,[workspace,user.id,'team:'+id],input.files,await readFileRelaySettings(db),true) : []
       const requested=current.kind==='direct' ? null : selected ?? (current.replyMode==='leader' ? current.leaderId : null)
       const {rows:[targetAgent]} = await db.query(`
         SELECT roster.*,${memberRoles('roster')} AS roles,n.dsh_account_id IS NOT NULL AS is_dsh,n.dsh_team_files AS accepts_files,

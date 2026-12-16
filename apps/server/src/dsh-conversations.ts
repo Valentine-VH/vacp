@@ -9,12 +9,13 @@ import { WebSocket, WebSocketServer } from 'ws'
 import { accountHash, readInstance, rememberInstance } from './agent-plugin-sessions.js'
 import {devices,deviceKey} from './agent-presence.js'
 import { readCatalogues } from './dsh-catalogue.js'
-import { pool } from './database.js'
+import { inTransaction, pool } from './database.js'
+import {resolveFiles,stagePart,type UploadScope} from './upload-parts.js'
 import { digest } from './crypto.js'
 import { previewAttachment, downloadAttachment } from './file-preview.js'
 import { actor, uuid } from './identity.js'
 import type { WorkspaceRequest } from './workspace-access.js'
-import { readFileRelaySettings, promptFiles, reserveFileRelay, validFilename } from './file-relay-settings.js'
+import { readFileRelaySettings, reserveFileRelay, validFilename } from './file-relay-settings.js'
 import { bindTeamDevice,disableTeamDevice,claimTeamDshTask,delegateTeamDshTask,finishTeamDshTask,missingTeamImages,restoreTeamImages,updateTeamDshDraft,type TeamProcess } from './team-dsh.js'
 import { defaultScope, memberAccess, canCreateIn, canOperateSession, canSeeSession, canChangePermissions, canConfigureChat, canRenameChat, sessionView,
   visibleGroups, traceTypes, statFields,
@@ -211,7 +212,7 @@ function readFrame(value: unknown): Frame | undefined {
   if (frame.type === 'queue' && Array.isArray(frame.items) && frame.items.length <= 32) {
     const items = frame.items.flatMap(value => {
       const { id, text, placement } = object(value)
-      if (typeof id !== 'string' || id.length > 200 || typeof text !== 'string' || text.length > 8000 ||
+      if (typeof id !== 'string' || id.length > 200 || typeof text !== 'string' || text.length > 32000 ||
         (placement !== 'queued' && placement !== 'steering' && placement !== 'context')) return []
       return [{ id, text, placement: placement as QueuedItem['placement'] }]
     })
@@ -263,6 +264,27 @@ function tell(device: Device, msg: object) {
   if (device.ws.readyState !== WebSocket.OPEN || device.ws.bufferedAmount > wireLimit) return false
   device.ws.send(JSON.stringify(msg))
   return true
+}
+
+// Keep each inner WebSocket message below the connector's wire limit as well
+// as bounding the outer TLS carrier. Only the final command starts a turn.
+export async function sendWithFiles(device:Device, message:{files?:{name:string;data:string}[];[key:string]:unknown},valid:()=>boolean) {
+  const files=message.files??[]
+  if (!files.length || !device.largeFiles || files.reduce((n,f)=>n+f.data.length,0)<=128*1024)
+    return tell(device,message)
+  const transfer=randomUUID()
+  const step=192*1024
+  let sequence=0
+  try {
+    for(const [index,file] of files.entries()) {
+      for(let start=0;start<file.data.length;start+=step) {
+        if (!valid() || device.ws.readyState!==WebSocket.OPEN) return false
+        const part={type:'upload-part',transfer,sequence:sequence++,index,data:file.data.slice(start,start+step)}
+        await new Promise<void>((resolve,reject)=>device.ws.send(JSON.stringify(part),e=>e?reject(e):resolve()))
+      }
+    }
+    return valid() && tell(device,{...message,transfer,sequence,files:files.map(f=>({name:f.name,length:f.data.length}))})
+  } catch {return false}
 }
 
 async function recoverMissingImages(device:Device,node:string) {
@@ -336,7 +358,7 @@ function receive(device: Device, msg: Record<string, unknown>) {
             replySeqs:Array.isArray(item.replySeqs) ? item.replySeqs.slice(-8).filter((seq:unknown)=>Number.isSafeInteger(seq) && Number(seq)>=0 && Number(seq)<=item.lastSeq) : [],
           } : {}),
           updatedAt: Number.isSafeInteger(item.updatedAt) ? item.updatedAt : 0,
-          ...(item.outcome==='completed' || item.outcome==='error' ? {outcome:item.outcome} : {}),
+          ...(item.outcome==='completed' || item.outcome==='stopped' || item.outcome==='error' ? {outcome:item.outcome} : {}),
           ...(item.running===true ? {running:true} : {}),
           ...(item.question===true ? {question:true} : {}),
           ...(item.question===true && ['owner','operate','desktop'].includes(item.questionAccess) ? {questionAccess:item.questionAccess} : {}),
@@ -544,7 +566,7 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
                 return
               }
               if (releaseFiles) {
-                const timer=setTimeout(()=>release(),25_000)
+                const timer=setTimeout(()=>release(),120_000)
                 function release(lease?:unknown) {
                   if (lease!==undefined && lease!==packet.lease) return
                   clearTimeout(timer)
@@ -553,7 +575,12 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
                 }
                 device.teamFiles.set(packet.id,release)
               }
-              if (!tell(device,{type:'team-prompt',...packet})) {
+              if (!device.largeFiles && packet.files.reduce((n,f)=>n+f.data.length,0)>350000) {
+                device.teamFiles.get(packet.id)?.()
+                await finishTeamDshTask(device.teamNode,packet.id,null,'请更新 DSH 插件以接收大附件。',null,packet.lease)
+                return
+              }
+              if (!await sendWithFiles(device,{type:'team-prompt',...packet},()=>Boolean(device?.teamFiles.has(packet.id)))) {
                 device.teamFiles.get(packet.id)?.()
                 device.ws.terminate()
                 break
@@ -612,7 +639,7 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
           recoverImages:msg.teamImageRecovery===true,
           teamCapabilities:{files:msg.teamFiles===true,members:msg.teamMembers===true,delegation:msg.teamDelegation===true,nativeTeamwork:msg.nativeTeamwork===true,git:msg.teamGit===true},
           instanceId: instance?.id, hostName: instance?.hostName, pluginVersion: instance?.pluginVersion,
-          lastSeen: Date.now(), teamNode, workspace: msg.workspace, ws, ready: false, files: msg.files === true,
+          lastSeen: Date.now(), teamNode, workspace: msg.workspace, ws, ready: false, files: msg.files === true,largeFiles:msg.largeFiles===true,
           sessions: new Map(), watches: new Map(), prompts: new Map(), teamFiles:new Map(), canCreate: false,
           modelRouting: msg.modelRouting===true,modelPicker:msg.modelPicker===true,modelQueries:new Map(),
           statusAck:msg.statusAck===true,statusQueries:new Map(),historyQueries:new Map(),history:msg.history===true,historyRounds:msg.historyRounds===true,
@@ -1326,8 +1353,8 @@ export class DshConversationsController {
     if (typeof body?.itemId !== 'string' || !body.itemId.trim() || body.itemId.length > 200)
       throw new BadRequestException('排队消息无效')
     const text = body?.text
-    if (mode==='edit' && (typeof text!=='string' || text.length<1 || text.length>8000 || !text.trim()))
-      throw new BadRequestException('请输入 1 至 8000 个字符的新消息内容')
+    if (mode==='edit' && (typeof text!=='string' || text.length<1 || text.length>32000 || !text.trim()))
+      throw new BadRequestException('请输入 1 至 32000 个字符的新消息内容')
     const delivery = await new Promise<Delivery>(resolve => {
       const wireId = randomUUID()
       const timer = setTimeout(() => settle('unknown'), 8000)
@@ -1444,6 +1471,15 @@ export class DshConversationsController {
     return {status:rows[0]?.status??'unknown'}
   }
 
+  @Post(':device/:session/uploads')
+  async upload(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
+    @Param('device') id:string,@Param('session') session:string,@Body() body:unknown) {
+    const {device,userId}=await getDevice(req,workspace,id,session)
+    if(!canOperateSession(device,userId,device.sessions.get(session))) throw new ForbiddenException('该会话仅供查看')
+    if(!device.files || !device.largeFiles)throw new BadRequestException('请升级 DSH 插件以发送大附件')
+    return stagePart([workspace===defaultScope?null:workspace,userId,JSON.stringify([id,session])],body)
+  }
+
   @Post(':device/:session/messages')
   @HttpCode(200)
   async prompt(@Req() req: WorkspaceRequest, @Param('workspace') workspace = defaultScope,
@@ -1451,10 +1487,13 @@ export class DshConversationsController {
     const {device,userId} = await getDevice(req, workspace, id, session)
     if (!canOperateSession(device,userId,device.sessions.get(session))) throw new ForbiddenException('该会话仅供查看')
     if (typeof body?.id !== 'string' || !uuid.test(body.id) || typeof body.text !== 'string' ||
-      body.text.length > 8000) throw new BadRequestException('请输入有效消息，正文最多 8000 字符')
+      body.text.length > 32000) throw new BadRequestException('请输入有效消息，正文最多 32000 字符')
     const hasFiles = body.files !== undefined && !(Array.isArray(body.files) && !body.files.length)
     const settings = hasFiles ? await readFileRelaySettings() : undefined
-    const files = settings ? promptFiles(body.files, settings) : []
+    const scope:UploadScope=[workspace===defaultScope?null:workspace,userId,JSON.stringify([id,session])]
+    const files = settings ? await inTransaction(db=>resolveFiles(db,scope,body.files,settings,false)) : []
+    const large=files.reduce((sum,file)=>sum+file.data.length,0)>349532
+    if(!device.largeFiles && large) throw new BadRequestException('请升级 DSH 插件以发送大附件')
     if (!body.text.trim() && !files.length) throw new BadRequestException('请输入消息或添加文件')
     if (files.length && !device.files) throw new BadRequestException('该 DSH 插件版本暂不支持文件，请升级')
     if (body.mode!==undefined && body.mode!=='queue' && body.mode!=='steer') throw new BadRequestException('消息发送方式无效')
@@ -1488,15 +1527,17 @@ export class DshConversationsController {
       const current = await getDevice(req,workspace,id,session).catch(()=>undefined)
       delivery = current?.device!==device || !canOperateSession(device,current.userId,device.sessions.get(session))
         ? 'rejected' : await new Promise<Delivery>(resolve => {
-        const timer = setTimeout(() => settle('unknown'), 8000)
+        const timer = setTimeout(() => settle('unknown'), large?120_000:8000)
         function settle(status: Delivery) {
           clearTimeout(timer)
           device.prompts.delete(wireId)
           resolve(status)
         }
         device.prompts.set(wireId, settle)
-        if (!tell(device, { type: 'prompt', id:wireId, session, text: body.text,
-          ...(steering ? {mode:'steer'} : {}), ...(files.length ? {files} : {}) })) settle('rejected')
+        void sendWithFiles(device, { type: 'prompt', id:wireId, session, text: body.text,
+          ...(steering ? {mode:'steer'} : {}), ...(files.length ? {files} : {}) },
+          ()=>device.prompts.has(wireId) && canOperateSession(device,userId,device.sessions.get(session)))
+          .then(sent=>{if(!sent)settle('rejected')},()=>settle('rejected'))
       })
     } finally {
       releaseFiles?.()

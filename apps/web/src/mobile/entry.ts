@@ -10,12 +10,12 @@ export function fixedMobileEntry(address: Omit<Address, 'hash'>) {
   return entryView(address) === 'mobile'
 }
 
-export function webEntry(address: Address, mobile: boolean, secure: boolean, directory: readonly {key: string}[]) {
+export function webEntry(address: Address, mobile: boolean, secure: boolean, directory: readonly {key: string}[], httpAccepted = false) {
   const key = routeKey(address.hash)
   if (key === 'authorize') return 'authorization'
   const view = entryView(address)
   if (!mobile && view !== 'mobile') return 'console'
-  if (!secure) return 'access'
+  if (!secure && !httpAccepted) return 'access'
   if (view === 'desktop' || view === 'dsh-console' || key.startsWith('setup=')) return 'console'
   // Keep unknown bookmarks on the workbench's chat fallback. More links use the Web directory.
   if (!mobilePage(key) && directory.some(page => page.key === key)) return 'console'

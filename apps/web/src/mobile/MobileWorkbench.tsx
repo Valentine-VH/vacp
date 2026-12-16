@@ -11,6 +11,7 @@ export type { NotificationTarget } from './conversation-index'
 const WorkbenchPages = lazyPage(() => import('./WorkbenchPages'))
 
 export type WorkbenchProps = WorkbenchClient & {
+  httpAccepted?: boolean
   accountActions?: boolean
   WebDirectory?: ComponentType<{isSuper: boolean; permissions?: string[]}>
   CertificateLoginNotice?: ComponentType<{api: Api}>

@@ -13,7 +13,7 @@ import { downloadGitHubPlugin, listPluginSources } from './agent-plugin-github.j
 import { androidUpdatesEnabled } from './android-update-settings.js'
 import { isMobileRequest, type MobileRequest } from './mobile-access.js'
 
-const workspacePlus = {id:'workspace-plus', name:'VAWorkspace+', packageName:'@vacp/dsh-va-workspace-plus', host:'dsh',
+const workspacePlus = {id:'workspace-plus', name:'VA-Workspace+', packageName:'@vacp/dsh-va-workspace-plus', host:'dsh',
   kind:'builtin', description:'在 DSH 侧栏查看 ACP 会话状态、模型和用量，管理工作区会话。'} as const
 const builtinDirectory = fileURLToPath(new URL('../dist/builtin-plugins/',import.meta.url))
 const plugins = [
@@ -68,6 +68,15 @@ async function releaseInfo(filename: string, version: string) {
     const hash = createHash('sha256')
     for await (const chunk of file.createReadStream({autoClose:false})) hash.update(chunk)
     const sha256 = hash.digest('hex')
+    if (filename === versionedFilename(workspacePlus.id,version)) {
+      try {
+        const receipt = JSON.parse(await readFile(join(folder,filename+'.build.json'),'utf8'))
+        if (receipt?.sha256===sha256 && Number.isSafeInteger(receipt.build) && receipt.build>0)
+          return {version,filename,bytes:info.size,sha256,build:receipt.build as number,presetOrigin:undefined}
+      } catch (error) {
+        if (!missing(error) && !(error instanceof SyntaxError)) throw error
+      }
+    }
     const metadata = filename === versionedFilename('dsh',version) ? await packageMetadata(folder,filename,sha256) : undefined
     return {version,filename,bytes:info.size,sha256,...metadata}
   } finally {
@@ -152,6 +161,7 @@ async function catalog(onlyBuiltin=false) {
     }
     const releases = (await Promise.all(versions.map(version=>releaseInfo(prefix+version+'.tgz',version))))
       .filter(release=>release!==null)
+    if (plugin.id===workspacePlus.id) releases.sort((a,b)=>(b.build??0)-(a.build??0))
     const previous = releases.length || plugin.id===workspacePlus.id ? null : await stat(join(directory,filename)).catch(error => {
       if (!missing(error)) throw error
       return null

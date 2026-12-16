@@ -29,8 +29,8 @@ export async function updateFileRelaySettings(input: unknown, userId: string) {
   const { enabled, maxFiles, maxTotalKiB, maxConcurrent } = body ?? {}
   const integer = (value: unknown, max: number): value is number =>
     typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= max
-  if (typeof enabled !== 'boolean' || !integer(maxFiles, 3) || !integer(maxTotalKiB, 256) || !integer(maxConcurrent, 16)) {
-    throw new BadRequestException('请输入有效设置，文件数 1–3，单条大小 1–256 KiB，并发数 1–16')
+  if (typeof enabled !== 'boolean' || !integer(maxFiles, 3) || !integer(maxTotalKiB, 20480) || !integer(maxConcurrent, 16)) {
+    throw new BadRequestException('请输入有效设置，文件数 1–3，单条大小 1–20480 KiB，并发数 1–16')
   }
   const { rows: [settings] } = await pool.query<FileRelaySettings>(`
     UPDATE vacp_file_relay_settings

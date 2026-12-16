@@ -64,7 +64,9 @@ test('Web and DSH deliver the same built-in bundle and DSH installs only the ver
   const manager={listBundles:async()=>bundles,installBundle:async(path,options)=>{
     assert.deepEqual(await readFile(path),bytes)
     assert.deepEqual(options,{enabled:true,saveExact:true,expected:{name:entry.packageName,version:release.version}})
-    bundles.splice(0,bundles.length,{name:entry.packageName,installed:true,version:release.version,enabled:true})
+    assert.equal(release.version,'0.0.1')
+    assert.ok(release.build>0)
+    bundles.splice(0,bundles.length,{name:entry.packageName,installed:true,version:release.version,vacpBuild:release.build,enabled:true})
     return {application:'restart-required'}
   }}
   const ctx={profileContext:{dir},get:()=>manager}
@@ -73,7 +75,8 @@ test('Web and DSH deliver the same built-in bundle and DSH installs only the ver
   await assert.rejects(installWorkspacePlus(ctx,corrupt,token,workspace,release),/校验失败/)
   assert.deepEqual(await installWorkspacePlus(ctx,client,token,workspace,release),{restartRequired:true})
   assert.deepEqual(await installWorkspacePlus(ctx,client,token,workspace,release),{alreadyInstalled:true})
-  bundles[0].version='0.0.0'
+  bundles[0].version='0.1.8'
+  delete bundles[0].vacpBuild
   assert.deepEqual(await installWorkspacePlus(ctx,client,token,workspace,release),{restartRequired:true})
   assert.equal(bundles[0].version,release.version)
 })

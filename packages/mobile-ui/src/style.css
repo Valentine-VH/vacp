@@ -32,4 +32,4 @@
 @keyframes vacp-wait-spin {to {transform:rotate(1turn)}}
 @media(prefers-reduced-motion:reduce){.vacp-connection-wait i {animation:none}}
 
-.vacp-connection-wait[data-visible="false"], .vacp-connection-wait[data-visible="false"]::backdrop {opacity:0}
+.vacp-connection-progress {position:fixed;top:calc(env(safe-area-inset-top,0px) + 12px);left:50%;transform:translateX(-50%);z-index:2100;pointer-events:none;padding:10px 16px;white-space:nowrap}

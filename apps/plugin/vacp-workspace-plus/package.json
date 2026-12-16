@@ -1,9 +1,10 @@
 {
   "name": "@vacp/dsh-va-workspace-plus",
-  "version": "0.1.8",
+  "version": "0.0.1",
+  "vacpBuild": 1,
   "private": true,
   "type": "module",
-  "description": "VAWorkspace+ — ACP board and workspace views inside DeepSeek Harness.",
+  "description": "VA-Workspace+ — ACP board and workspace views inside DeepSeek Harness.",
   "exports": {
     ".": "./host.js",
     "./client": "./client.js"
@@ -30,7 +31,7 @@
       ]
     },
     "meta": {
-      "title": "VAWorkspace+",
+      "title": "VA-Workspace+",
       "description": "ACP 状态看板与工作区视图。"
     }
   }

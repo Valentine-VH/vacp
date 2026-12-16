@@ -133,7 +133,7 @@ test('queue-update supports edit and remove and rejects invalid actions', async 
   await new Promise(resolve=>setTimeout(resolve,50))
   socket.receive({type:'queue-update',id:'edit1',session:'shared',itemId:'item-1',action:'edit',text:'改后内容'})
   socket.receive({type:'queue-update',id:'edit2',session:'shared',itemId:'item-1',action:'edit',text:'   '})
-  socket.receive({type:'queue-update',id:'edit3',session:'shared',itemId:'item-1',action:'edit',text:'x'.repeat(8001)})
+  socket.receive({type:'queue-update',id:'edit3',session:'shared',itemId:'item-1',action:'edit',text:'x'.repeat(32001)})
   socket.receive({type:'queue-update',id:'remove1',session:'shared',itemId:'item-1',action:'remove'})
   socket.receive({type:'queue-update',id:'bogus',session:'shared',itemId:'item-1',action:'destroy'})
   socket.receive({type:'queue-update',id:'private1',session:'private',itemId:'item-1',action:'remove'})

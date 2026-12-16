@@ -144,7 +144,7 @@ test('v2 relay: capability bits, frame validation, queue edit/remove, command an
   await assert.rejects(api.steerQueued(req(ownerCookie),undefined,'device','session',
     {itemId:'q1',action:'edit',text:'   '}),{status:400})
   await assert.rejects(api.steerQueued(req(ownerCookie),undefined,'device','session',
-    {itemId:'q1',action:'edit',text:'x'.repeat(8001)}),{status:400})
+    {itemId:'q1',action:'edit',text:'x'.repeat(32001)}),{status:400})
 
   // ---- POST cancel：终止当前回合 ----
   v2.respond=msg=>({type:'receipt',id:msg.id,status:'accepted'})

@@ -8,7 +8,7 @@ import {consoleDirectory} from '../../../apps/server/src/console-directory.ts'
 const client=readFileSync(new URL('../client.js',import.meta.url),'utf8')
 
 // Model DSH's module loader and slot disposal without starting Electron or a VACP server.
-function desktop({enabled=false,protocolVersion=1,unavailable=false,react={},webview}={}) {
+function desktop({enabled=false,protocolVersion=1,unavailable=false,react={},webview,fetch}={}) {
   const slots=new Map(),renders=new Map(),cleanups=[]
   let plugin,opens=0
   runInNewContext(client,{
@@ -24,7 +24,7 @@ function desktop({enabled=false,protocolVersion=1,unavailable=false,react={},web
       async acquire(partition){return {lease:'lease-'+(++opens),partition}},async release(){},
     }},
     AbortController,AbortSignal,URL,setTimeout,clearTimeout,
-    fetch:async()=>Response.json({account:{email:'user@example.test',address:'https://example.test'}}),
+    fetch:fetch??(async()=>Response.json({account:{email:'user@example.test',address:'https://example.test'}})),
   })
   const ctx={
     effect(start){cleanups.push(start())},
@@ -65,7 +65,7 @@ test('enabled console restores a matching menu and panel, without opening a gues
   assert.equal(app.slots.has('main/vacp-console'),false)
 })
 
-test('reopening a guest restores the last console page and skips temporary authorization links',async t=>{
+for (const sso of [false,true]) test('reopening a guest restores the last console page and skips temporary authorization links, sso='+sso,async t=>{
   const state=[]
   let hook=0,effect,view,loaded
   const react={
@@ -82,10 +82,21 @@ test('reopening a guest restores the last console page and skips temporary autho
   function emit(type,url){
     view.dispatchEvent(Object.assign(new Event(type),{url,isMainFrame:true,httpResponseCode:200}))
   }
-  const app=desktop({enabled:true,react,webview(){
+  const launches=[]
+  const app=desktop({enabled:true,react,fetch:async(url,options)=>{
+    if(url.endsWith('/console')){
+      const data=JSON.parse(options.body)
+      launches.push(data)
+      return Response.json({origin:'http://127.0.0.1:12345',launch:'a'.repeat(43)})
+    }
+    return Response.json({account:{email:'user@example.test',address:'https://example.test',consoleReady:sso||undefined}})
+  },webview(){
     view=Object.assign(new EventTarget(),{
       setAttribute(){},remove(){},
-      async loadURL(url){loaded=url;emit('did-navigate',url)},
+      async loadURL(url,options){
+        if (sso) assert.equal(options.extraHeaders,'X-VACP-Launch: '+'a'.repeat(43)+'\r\n')
+        loaded=url;emit('did-navigate',url)
+      },
     })
     return view
   }})
@@ -96,7 +107,7 @@ test('reopening a guest restores the last console page and skips temporary autho
   await nextTurn()
   hook=0
   const guest=panel.type(panel.props).children.at(-1)
-  const base='https://example.test/?view=dsh-console'
+  const base=sso?'http://127.0.0.1:12345/?view=dsh-console&sso=1':'https://example.test/?view=dsh-console'
   let expected=base
   for(const {key} of [...consoleDirectory,{key:'more'}, {key:'agent'}]){
     loaded=undefined
@@ -112,4 +123,8 @@ test('reopening a guest restores the last console page and skips temporary autho
       }
     } finally { close() }
   }
+  if (sso) {
+    assert.deepEqual(launches[0],{address:'https://example.test',email:'user@example.test'})
+    assert.deepEqual(launches[1],{close:'http://127.0.0.1:12345'})
+  } else assert.equal(launches.length,0)
 })

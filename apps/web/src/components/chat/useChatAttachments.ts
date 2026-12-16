@@ -1,5 +1,6 @@
 import { createElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { saveDraft, useWorkbench } from '../../mobile/transport'
+import { chatRequestId, saveDraft, useWorkbench, type Api } from '../../mobile/transport'
+import { uploadParts } from './upload-parts'
 import { Upload } from 'antd'
 import type { AttachmentsProps } from '@ant-design/x'
 import { isTextPreviewFile, LocalTextPreview } from './LocalTextPreview'
@@ -150,14 +151,23 @@ export function useChatAttachments(limits:ChatFileLimits|undefined,disabled:bool
       saveDraft(drafts,draftKey,{files:selected})
     },
   } : undefined
-  async function encode() {
+  const [upload,setUpload]=useState<{key:string;percent:number}>()
+  async function encode(api:Api,path:string) {
     if (!items.length) return undefined
     if (!limits?.enabled) throw new Error('附件中转已停用或当前设备不支持。')
     if (overLimit) throw new Error('附件超过当前限制，请移除部分文件后再发送。')
     if(items.some(item=>!item.originFileObj)) throw new Error('请重新选择或移除上次的附件。')
     const batch=preparation.current
     if (!batch || batch.items!==items || batch.budget!==maxBytes) throw new Error('正在准备附件，请稍后重试。')
-    return Promise.all((await batch.files).map(readFile))
+    const files=await batch.files
+    if(files.reduce((sum,file)=>sum+file.size,0)<=256*1024) return Promise.all(files.map(readFile))
+    const progress=(percent:number)=>setUpload({key:draftKey,percent})
+    progress(0)
+    try {
+      return await uploadParts(files,api,path+'/uploads',chatRequestId,
+        async blob=>(await readFile(new File([blob],'附件'))).data,progress)
+    } finally {setUpload(undefined)}
   }
-  return {props,encode,clear,hasFiles:items.length>0,hasImages:items.some(item=>item.type?.startsWith('image/'))}
+  const progress=upload?.key===draftKey ? (upload.percent===100?'正在提交附件…':'附件上传中 '+upload.percent+'%') : undefined
+  return {props,encode,clear,progress,hasFiles:items.length>0,hasImages:items.some(item=>item.type?.startsWith('image/'))}
 }

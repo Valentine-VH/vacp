@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { serviceOrigin } from './service-origin'
 import { Alert, Button, Card, Empty, Modal, Space, Spin, Tabs, Tag, Typography } from 'antd'
 import { GitHubPluginSources } from './GitHubPluginSources'
 import { ServicePairing } from './ServicePairing'
@@ -57,7 +58,7 @@ export function PluginMarketplace({ workspaceId, writable, api }: { workspaceId:
   const [currentGuide,setGuide] = useState<Guide>()
   const guide = currentGuide?.workspaceId === workspaceId ? currentGuide : undefined
   const base = 'workspaces/' + workspaceId + '/agent-plugins'
-  const origin = window.location.origin
+  const origin = serviceOrigin()
   const downloadPath = (id: string, version?: string) => '/api/v1/' + base + '/' + id
     + (version ? '/versions/' + encodeURIComponent(version) : '') + '/download'
   const guideOrigin = guide?.status === 'ready' ? new URL(guide.url).origin : origin

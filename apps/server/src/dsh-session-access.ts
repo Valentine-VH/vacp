@@ -4,7 +4,7 @@ import type { WebSocket } from 'ws'
 // 这里不持有运行状态：所有函数只依赖入参（device/access/session）。
 
 export type Scope = { id: string; userId: string; name: string; email: string; serviceAlias?: string|null; joinedAt?:Date|null }
-export type SharedSession = { id: string; title: string; updatedAt: number; groups: string[]; outcome?: 'completed'|'error'; running?: boolean; question?: boolean; questionAccess?:'owner'|'operate'|'desktop'
+export type SharedSession = { id: string; title: string; updatedAt: number; groups: string[]; outcome?: 'completed'|'stopped'|'error'; running?: boolean; question?: boolean; questionAccess?:'owner'|'operate'|'desktop'
   blank?:boolean; preview?:string; lastSeq?:number; replySeqs?:number[] }
 export type LocalGroup = { id: string; name: string; canCreate?: boolean; workspaceShared?: boolean; memberAccess?:'read'|'operate'; membersCanChangePermissions?: boolean }
 export type ChatSettings = {webAllowed:boolean;groups:{id:string;name:string;enabled:boolean}[]}
@@ -57,7 +57,7 @@ export type Device = Scope & {
   chatChange?:{id:string;finish:(ok?:boolean)=>void}
   recoverImages?:boolean; imageRequest?:{id:string;finish:(files?:unknown[])=>void}
   routeId: string; instanceId?: string; hostName?: string; pluginVersion?: string; lastSeen: number; teamNode?:string
-  workspace: string; ws: WebSocket; ready: boolean; files: boolean; canCreate: boolean; sessions: Map<string, SharedSession>
+  workspace: string; ws: WebSocket; ready: boolean; files: boolean; largeFiles?: boolean; canCreate: boolean; sessions: Map<string, SharedSession>
   modelRouting: boolean
   modelPicker: boolean
   steer?: boolean

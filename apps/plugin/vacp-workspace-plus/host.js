@@ -73,11 +73,12 @@ async function loadState() {
       trash: Array.isArray(parsed.trash) ? parsed.trash : [],
       settings: {
         pluginMenuSort: parsed.settings?.pluginMenuSort === true,
+        enhancedVisibility: parsed.settings?.enhancedVisibility === true,
         menuOrder: Array.isArray(parsed.settings?.menuOrder) ? parsed.settings.menuOrder.filter(value => typeof value === 'string') : null,
       },
     }
   } catch {
-    return { version: 1, hidden: [], sidebar: [], trash: [], settings: { pluginMenuSort: false, menuOrder: null } }
+    return { version: 1, hidden: [], sidebar: [], trash: [], settings: { pluginMenuSort: false, enhancedVisibility: false, menuOrder: null } }
   }
 }
 
@@ -296,7 +297,7 @@ export function apply(ctx) {
       const result=pendingWrite.then(()=>handler(req,res))
       pendingWrite=result.catch(()=>{})
       return result
-    } }), `VAWorkspace+ ${routePath}`))
+    } }), `VA-Workspace+ ${routePath}`))
 
   route(`${BASE}/state`, async (req, res) => {
     if (req.method !== 'GET') return send(res, 405, { message: '只支持 GET。' })
@@ -383,6 +384,7 @@ export function apply(ctx) {
     }
     const state = await loadState()
     if (body.pluginMenuSort !== undefined) state.settings.pluginMenuSort = body.pluginMenuSort === true
+    if (body.enhancedVisibility !== undefined) state.settings.enhancedVisibility = body.enhancedVisibility === true
     if (body.menuOrder !== undefined) {
       state.settings.menuOrder = Array.isArray(body.menuOrder)
         ? body.menuOrder.filter(value => typeof value === 'string' && value.length > 0 && value.length < 120)

@@ -52,6 +52,7 @@ export function remoteQuestionPolicy(exec, next) {
 
 function turnOutcome(event) {
   const reason=event.data?.reason
+  if (reason?.kind==='aborted' && reason.reason?.kind==='user') return {result:'stopped'}
   const code=reason?.code ?? reason?.error?.code
   if (['upstream_error','model_not_found','model_gateway_unavailable'].includes(code)) return {result:code}
   return {result:typeof reason?.kind==='string' ? reason.kind.slice(0,40) : 'unknown'}
@@ -211,6 +212,48 @@ export function availableSessions(items,teamRoot) {
     }))
 }
 
+// One inbox per connection. Never submit a partially delivered attachment.
+export function attachmentInbox() {
+  const transfers=new Map()
+  const maxEncoded=4*Math.ceil(20*1024*1024/3)+8
+  let pending=0
+  function remove(key) {
+    const entry=transfers.get(key)
+    if(!entry)return
+    clearTimeout(entry.timer)
+    pending-=entry.size
+    transfers.delete(key)
+  }
+  function receive(msg) {
+    const {transfer:key,sequence,index,data}=msg
+    if(typeof key!=='string'||key.length>64)throw new Error('invalid attachment transfer')
+    let entry=transfers.get(key)
+    if(msg.type==='upload-part') {
+      if(!entry) {
+        if(transfers.size>=16)throw new Error('too many uploads')
+        entry={sequence:0,size:0,parts:[[],[],[]],timer:setTimeout(()=>remove(key),125000)}
+        transfers.set(key,entry)
+      }
+      if(sequence!==entry.sequence++ || !Number.isInteger(index)||index<0||index>2 ||
+        typeof data!=='string'||!data.length||data.length>192*1024||
+        entry.size+data.length>maxEncoded||pending+data.length>4*maxEncoded)throw new Error('invalid attachment part')
+      pending+=data.length
+      entry.size+=data.length
+      entry.parts[index].push(data)
+      return
+    }
+    if(!entry || sequence!==entry.sequence || !Array.isArray(msg.files) || !msg.files.length || msg.files.length>3)
+      throw new Error('incomplete upload')
+    remove(key)
+    msg.files=msg.files.map(({name,length},i)=>{
+      const data=entry.parts[i].join('')
+      if(!data || data.length!==length)throw new Error('incomplete attachment')
+      return {name,data}
+    })
+  }
+  return {receive,clear(){for(const key of transfers.keys())remove(key)}}
+}
+
 async function sessionFiles(fileUploads,sessionId,files,signal,valid) {
   if (files.length>3) throw new Error('too many files')
   let total=0
@@ -219,12 +262,17 @@ async function sessionFiles(fileUploads,sessionId,files,signal,valid) {
     signal.throwIfAborted()
     if (!valid()) throw new Error('session unavailable')
     if (typeof file?.name!=='string' || typeof file.data!=='string' || file.name.length>160 ||
-      file.data.length>4*Math.ceil(fileLimit/3)) throw new Error('invalid file')
+      file.data.length>4*Math.ceil(20*1024*1024/3)) throw new Error('invalid file')
     const bytes=Buffer.from(file.data,'base64')
     total+=bytes.length
-    if (!bytes.length || total>fileLimit || bytes.toString('base64')!==file.data) throw new Error('invalid file')
+    if (!bytes.length || total>20*1024*1024 || bytes.toString('base64')!==file.data) throw new Error('invalid file')
     const {receiptId}=await fileUploads.uploadStream({
-      sessionId,name:file.name,signal,data:(async function*(){yield bytes})(),
+      sessionId,name:file.name,signal,data:(async function*(){
+        for(let offset=0;offset<bytes.length;offset+=fileLimit){
+          signal.throwIfAborted()
+          yield bytes.subarray(offset,offset+fileLimit)
+        }
+      })(),
     })
     content.push({type:'file',receiptId})
   }
@@ -428,7 +476,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           const state=await controller.state({sessionId:session},abort.signal)
           if (!Array.isArray(state?.queue)) return
           publishQueue(state.queue.flatMap(item=>{
-            const text=(item.content ?? []).filter(part=>part?.type==='text').map(part=>part.text).join('').slice(0,8000)
+            const text=(item.content ?? []).filter(part=>part?.type==='text').map(part=>part.text).join('').slice(0,32000)
             return typeof item?.id==='string' ? [{id:item.id,text,
               placement:item.placement==='steering' || item.placement==='context' ? item.placement : 'queued'}] : []
           }))
@@ -635,18 +683,29 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
         // A gateway outage must not prevent picking native models or reading permissions.
         const gatewaySelection=gatewayProvider(selection?.provider)
         const imageCapability=typeof workspaceModels==='function' ? workspaceModels : workspaceModels?.supportsImage
-        let modelIssue
+        let modelIssue, transient=false
         if (workspaceModels?.refresh && (selection===undefined || gatewaySelection)) {
           try {
-            if (await workspaceModels.refresh(account)===0) modelIssue='gateway-empty'
-          } catch { modelIssue='gateway-unavailable' }
+            if (await workspaceModels.refresh(account,gatewaySelection)===0) modelIssue='gateway-empty'
+          } catch (error) {
+            modelIssue='gateway-unavailable'
+            transient=error?.name==='TimeoutError' || error?.status>=500 || error?.status===429 ||
+              (error instanceof TypeError && error.cause?.code?.startsWith?.('E'))
+          }
           if (!valid()) return
         }
         let catalogue
         try { catalogue=await controller.modelCatalog() } catch { modelIssue='catalogue-unavailable' }
         let groups=catalogue?.groups??[]
         if (modelIssue==='gateway-unavailable' || modelIssue==='gateway-empty') {
-          groups=groups.filter(group=>!gatewayProvider(group.id))
+          // A temporary refresh failure must not erase models still registered in DSH.
+          // A write always needs a successful refresh, even for a visible model.
+          groups=groups.flatMap(group=>{
+            if (!gatewayProvider(group.id)) return [group]
+            if (!transient || selection!==undefined || !workspaceModels?.hasModel) return []
+            const models=group.models.filter(model=>workspaceModels.hasModel(account,group.id,model.id))
+            return models.length ? [{...group,models}] : []
+          })
         }
         if (!catalogue || (!groups.length && catalogue.failures?.length)) modelIssue='catalogue-unavailable'
         if (!valid()) return
@@ -714,11 +773,11 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     if (socket === connection) send({ type: 'receipt', id:requestId, status })
   }
 
-  // 队列条操作：引导（steer）、编辑（edit，仅文本 1..8000 且非空白）与移除（remove）。
+  // 队列条操作：引导（steer）、编辑（edit，仅文本 1..32000 且非空白）与移除（remove）。
   async function queueUpdate({ id:requestId, session, itemId, action='steer', text }, connection) {
     let status = 'rejected'
     const target = action==='steer' ? {kind:'steer'}
-      : action==='edit' && typeof text==='string' && text.length>=1 && text.length<=8000 && text.trim()
+      : action==='edit' && typeof text==='string' && text.length>=1 && text.length<=32000 && text.trim()
         ? {kind:'edit',content:[{type:'text',text}]}
       : action==='remove' ? {kind:'remove'} : undefined
     if (target && typeof controller.updateQueue === 'function' && typeof controller.state === 'function' && allowed(session) &&
@@ -905,13 +964,14 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
   function open() {
     if (disposed) return
     const connection = new WebSocket(url)
+    const inbox=attachmentInbox()
     socket = connection
     function renewHeartbeat() {
       clearTimeout(heartbeat)
       heartbeat = setTimeout(() => connection.close(), 17000)
     }
     renewHeartbeat()
-    connection.onopen = () => send({ type: 'hello', v: 1, workspace: id, token: account.token, files: true, instance,
+    connection.onopen = () => send({ type: 'hello', v: 1, workspace: id, token: account.token, files: true, largeFiles:true, instance,
       steer:true,chatFileInfo:true,chatFiles:typeof controller.page==='function',chatImages:typeof controller.page==='function' && typeof controller.attachment==='function',
       history:typeof controller.page==='function',sessionChanges:typeof controller.page==='function',
       statusAck:Boolean(requestOutcome && controller.page),historyRounds:typeof controller.page==='function',
@@ -930,6 +990,10 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       renewHeartbeat()
       let msg
       try { msg = JSON.parse(data) } catch { return }
+      if(msg?.type==='upload-part'||(msg?.transfer && ['prompt','team-prompt'].includes(msg.type))) {
+        try {inbox.receive(msg)} catch {connection.close();return}
+        if(msg.type==='upload-part')return
+      }
       if (msg.type === 'welcome' && msg.v === 1) {
         online = true
         if (msg.teamResultAck!==true) resetOutbox(false)
@@ -995,6 +1059,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     }
     connection.onerror = () => { connection.close() }
     connection.onclose = event => {
+      inbox.clear()
       if (socket !== connection) return
       clearTimeout(heartbeat)
       online = false
@@ -1343,7 +1408,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
         const last=page.records.findLast(record=>['turn/start','turn/end'].includes(record.event?.type))
         if (last?.event.type==='turn/end') {
           const {result}=turnOutcome(last.event)
-          pending.value=['forked','unknown'].includes(result) ? undefined : result==='completed' ? 'completed' : 'error'
+          pending.value=['forked','unknown'].includes(result) ? undefined : ['completed','stopped'].includes(result) ? result : 'error'
         }
         pending.tail=chatPreview(page.records)
         pending.checked=true
@@ -1629,7 +1694,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
         if (cache?.payload?.owner===fingerprint) {
           for (const [id,value,stamp] of cache.payload.entries??[]) {
             const entry=nativeEntries.get(id)
-            if (entry && !entry.running && entry.updatedAt===stamp && ['completed','error'].includes(value)) outcomes.set(id,{value,stamp,restored:true})
+            if (entry && !entry.running && entry.updatedAt===stamp && ['completed','stopped','error'].includes(value)) outcomes.set(id,{value,stamp,restored:true})
           }
         }
       }

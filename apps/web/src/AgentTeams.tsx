@@ -1,4 +1,5 @@
 import { useContext, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { serviceOrigin } from './service-origin'
 import { Alert, Button, Card, Drawer, Dropdown, Form, Input, List, Modal, Popconfirm, Select, Space, Switch, Tag, Typography } from 'antd'
 import { ArrowLeftOutlined, DownOutlined, EllipsisOutlined, InboxOutlined, MessageOutlined, PlusOutlined, TeamOutlined, UsergroupAddOutlined, UserOutlined } from '@ant-design/icons'
 import { agentOption, IdentityOptionRow, IdentitySelect, type IdentityOption } from './components/IdentitySelect'
@@ -38,7 +39,7 @@ type Group = { name:string; userIds?:string[]; agentIds?:string[] }
 type Enrollment = { id:string; name:string; token:string }
 
 const taskStatus:Record<string,string> = {running:'正在处理',queued:'等待回复',offline:'等待 Agent 上线',
-  expired:'等待已超时',waiting:'等待子任务',succeeded:'已完成',unknown:'执行结果待确认',failed:'执行失败'}
+  expired:'等待超时，未执行',waiting:'等待子任务',succeeded:'已完成',unknown:'执行结果待确认',failed:'执行失败'}
 
 function ProcessSteps({steps}:{steps:TeamProcess}) {
   return <ThoughtChain items={steps.map((step,index)=>({
@@ -50,7 +51,8 @@ function agentBubble(id:string,author:string,state:string|null,result:string|nul
   return {id,role:'assistant',author,text:result??draft??taskStatus[state??'']??'等待回复',
     summaryLabel:state==='running'?'执行中 · 思考与工具':'思考与工具',
     summary:process?.length ? <ProcessSteps steps={process}/> : undefined,
-    status:draft?'streaming':state==='running'?'loading':state==='failed'||state==='expired'?'error':'success'}
+    status:draft?'streaming':state==='running'?'loading':state==='failed'?'error':
+      state==='expired'||state==='unknown'?undefined:'success'}
 }
 
 const participantLabel=(item:Participant)=>item.name+(item.kind==='agent'
@@ -220,7 +222,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
   if (busy || jobState === 'queued') petState = 'thinking'
   if (jobState === 'running' || lastTask?.childTasks.some(task => task.status === 'running')) petState = 'working'
   if (jobState === 'unknown') petState = 'notification'
-  if (jobState === 'failed' || jobState === 'expired') petState = 'error'
+  if (jobState === 'failed') petState = 'error'
 
   useEffect(()=>{
     if (!limitsCache.expires) setFileLimits(undefined)
@@ -411,7 +413,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
     const submitted=drafts?.get(draftKey)
     sendingMessage.current=true
     return run(async ()=>{
-      const files=await attachments.encode()
+      const files=await attachments.encode(api,base+'/rooms/'+current.id)
       const payload={content:value.trim(),agentId:targetAgent?.id,replyToMessageId:reply?.id,files}
       const key=JSON.stringify([current.id,payload])
       const latest=drafts?.get(draftKey)
@@ -456,8 +458,8 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
     const mentionText=(before && !/\s$/.test(before) ? ' ' : '')+'@'+(participant?.name ?? '全体')+
       (/^\s/.test(after) ? '' : ' ')
     const draft=before+mentionText+after
-    if (draft.length>2000) {
-      setError('消息已接近 2000 字上限，无法插入点名')
+    if (draft.length>16000) {
+      setError('消息已接近 16000 字上限，无法插入点名')
       return
     }
     setError('')
@@ -543,7 +545,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
   const roster=rooms.find(room=>room.id===managingRoom)
   const invited=Form.useWatch([],inviteForm)
   const connectorCommand=enrollment ? [
-    "$env:VACP_URL='"+window.location.origin+"'",
+    "$env:VACP_URL='"+serviceOrigin()+"'",
     "$env:VACP_NODE_TOKEN='"+enrollment.token+"'",
     'node connectors/mock/worker.mjs',
   ].join('\n') : ''
@@ -622,7 +624,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
       } else if (msg.childTasks?.length) {
         response.summary=<>{response.summary}<ThoughtChain items={msg.childTasks.map(task=>({
           key:task.id, title:task.agentName, description:taskStatus[task.status]??task.status,
-          status:task.status==='succeeded'?'success':task.status==='failed'||task.status==='expired'?'error':
+          status:task.status==='succeeded'?'success':task.status==='failed'?'error':
             task.status==='running'?'loading':undefined,
         }))}/></>
       }
@@ -740,9 +742,9 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
         } : undefined}/>
         : <Typography.Text type="secondary">{current && !messageError && loadedRoom!==draftKey?'正在读取消息…':'暂无消息'}</Typography.Text>}
       petState={petState} assistantAvatarSize={compact ? 26 : undefined}
-      status={!recovering && !streamAttempt && messageError && <Alert type="warning" title={messageError} showIcon/>}
+      status={attachments.progress ? <span role="status">{attachments.progress}</span> : !recovering && !streamAttempt && messageError && <Alert type="warning" title={messageError} showIcon/>}
         composer={current && writable ? { value:text, onChange:edit, onSubmit:value=>void send(value),
-        senderRef:composer, submitting:busy, disabled:busy, maxLength:2000, compact,
+        senderRef:composer, submitting:busy, disabled:busy, maxLength:16000, compact,
         tools:current.kind==='group' && <TeamMentions key={current.id} room={current} leader={leader}
           busy={busy} compact={compact} onMention={mention}/>,
         attachments:attachments.props, context:(reply || targetAgent || fileLimits?.enabled===false) ? <>

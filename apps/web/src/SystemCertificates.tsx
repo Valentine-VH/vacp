@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { serviceOrigin } from './service-origin'
 import { Alert, Button, Card, Checkbox, Descriptions, Form, Input, Modal, Radio, Space, Spin, Tag, Typography } from 'antd'
 import type { Api } from './mobile/transport'
 
@@ -65,7 +66,7 @@ export function SystemCertificates({api}:{api:Api}) {
   const create=status?.state==='missing'
   const action=create?'创建证书':'更换证书'
   function edit() {
-    setOrigin(status?.configuredOrigin ?? status?.origin ?? window.location.origin)
+    setOrigin(status?.configuredOrigin ?? status?.origin ?? serviceOrigin())
     setSource('generate');setDraft(undefined);setInheritTrust(true);setFormError('');setSaved(false);setEditing(true)
   }
   async function submit() {

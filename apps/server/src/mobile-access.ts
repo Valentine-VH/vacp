@@ -21,7 +21,7 @@ const routes: Record<string, RegExp> = {
   GET: new RegExp('^(?:auth/me|workspaces|' + board + '|' + taskPath + '(?:/reports/' + uuid + ')?|' + workspace + 'dsh-conversations/(?:pending|team-hosts)|' + chat + '(?:devices|devices/' + id + '/catalogue|file-relay-settings)|' +
     chat + id + '/' + id + '/(?:stream|history|changes|model|messages/[0-9a-fA-F-]{36}|images/[0-9]{1,16}/[0-9]{1,2}/preview|files/[0-9]{1,16}/(?:[0-9]|1[01])(?:/(?:preview|info))?)|' + workspace + '(?:projects|agent-plugin-sessions|dsh-conversations/' + id + '/chat-settings|agent-teams/(?:directory|file-relay-settings|notifications/updates))|' +
     rooms + '(?:/' + id + '/(?:messages|updates|files/' + id + '(?:/preview)?))?)$'),
-  POST: new RegExp('^(?:workspaces|' + boardItems + '|' + workspace + 'projects|' + chat + 'devices/' + id + '/catalogue|' + chat + id + '/sessions|' + chat + id + '/' + id + '/(?:messages|command|fork|cancel|status-refresh)|' + rooms + '(?:/' + id + '/(?:messages|sync|agent-members|participants))?)$'),
+  POST: new RegExp('^(?:workspaces|' + boardItems + '|' + workspace + 'projects|' + chat + 'devices/' + id + '/catalogue|' + chat + id + '/sessions|' + chat + id + '/' + id + '/(?:uploads|messages|command|fork|cancel|status-refresh)|' + rooms + '(?:/' + id + '/(?:uploads|messages|sync|agent-members|participants))?)$'),
   PUT: new RegExp('^(?:' + chat + id + '/' + id + '/(?:permission|model|question|teamwork|title|archive|queue)|' + workspace + 'dsh-conversations/'+id+'/(?:team-execution|chat-settings)|' +
     rooms + '/' + id + '/(?:title|archive))$'),
   PATCH: new RegExp('^(?:' + boardItems + '/[0-9a-fA-F-]{36}|' + workspace + 'projects/[0-9a-fA-F-]{36}|' + rooms + '/' + id + '/(?:settings|agent-members/[0-9a-fA-F-]{36}))$'),

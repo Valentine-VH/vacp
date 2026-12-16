@@ -39,7 +39,8 @@ export function DshModelPicker({catalogue,selection,loading,disabled,error,onRef
   const defaultName=reasoning?.efforts.find(item=>item.id===reasoning.defaultEffort)?.name
   const issue=catalogue?.modelIssue
   const warning=error || (!loading && (issue==='catalogue-unavailable' ? '无法读取 DSH 模型列表，请刷新重试。'
-    : issue==='gateway-unavailable' ? 'VACP 模型同步失败，请刷新重试。'
+    : issue==='gateway-unavailable' ? (catalogue?.groups.some(group=>group.id.startsWith('vacp-'))
+      ? '部分网关信息暂未同步，切换时将重新核验模型。' : 'VACP 模型同步失败，请刷新重试。')
     : selectionWarning))
   const blocked=disabled || loading
   return <section className="dsh-model-picker" aria-label="会话模型设置" aria-busy={loading}>

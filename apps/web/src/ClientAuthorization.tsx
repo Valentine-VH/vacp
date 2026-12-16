@@ -48,7 +48,7 @@ function AuthorizationRequest({input}: {input:string}) {
   }
   async function approve() {
     if (!request || !user || (!secure && !confirmed)) return
-    const result = await webApi<{code:string;expiresAt:string}>('auth/client-codes','POST',{...request,userId:user.id})
+    const result = await webApi<{code:string;expiresAt:string}>('auth/client-codes','POST',{...request,userId:user.id,console:request.client==='dsh'})
     setExpired(false);setGrant(result)
   }
   const code = grant && !expired ? grant.code : undefined
@@ -83,7 +83,7 @@ function AuthorizationRequest({input}: {input:string}) {
       </section> : <>
         {expired && <Alert type="warning" title="授权码已过期，可以重新生成。" />}
         <p>授权账号 <strong>{user.email}</strong></p>
-        <p>{request.client==='android' ? '允许该 App 以你的身份使用 Chat、Team 和 Agent。' : '允许该插件使用你有权访问的工作空间、模型和工具。'}</p>
+        <p>{request.client==='android' ? '允许该 App 以你的身份使用 Chat、Team 和 Agent。' : '允许此 DSH 插件访问工作空间、模型和工具，并以你的账号免登录打开 VACP-Console，包含你拥有的管理权限。'}</p>
         {!secure && <Alert type="warning" title="当前网页通过 HTTP 连接" description={<>
           请在可信网络中操作，网页授权信息可能被截获或篡改。<br/>
           <Checkbox checked={confirmed} onChange={event=>setConfirmed(event.target.checked)}>我已核对客户端识别码，并信任当前网络</Checkbox>

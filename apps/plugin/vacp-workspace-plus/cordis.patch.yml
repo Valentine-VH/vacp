@@ -1,4 +1,4 @@
-# Insert the VAWorkspace+ plugin (host half + browser half).
+# Insert the VA-Workspace+ plugin (host half + browser half).
 - insert:
     - id: va-workspace-plus
       name: '@vacp/dsh-va-workspace-plus'

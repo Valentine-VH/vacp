@@ -160,14 +160,14 @@ export async function createWorkspaceModels(ctx) {
 
   // Web and mobile can open several pickers at once. Only share the in-flight
   // read, never a completed response: a route may have just been disabled.
-  async function refresh(source) {
+  async function refresh(source, selecting=false) {
     const selected = account
     if (!selected || source.token !== selected.token || source.address !== selected.address) {
       throw new Error('VACP account changed')
     }
     if (!refreshing) {
       // Leave room for DSH to build the native catalogue within the 9s request.
-      const signal = AbortSignal.any([accountLifetime.signal, AbortSignal.timeout(2500)])
+      const signal = AbortSignal.any([accountLifetime.signal, AbortSignal.timeout(selecting ? 6000 : 2500)])
       const pending = createVacpClient(selected.address).listWorkspaces(selected.token, signal)
         .then(spaces => {
           signal.throwIfAborted()
@@ -184,7 +184,9 @@ export async function createWorkspaceModels(ctx) {
   }
 
   const supportsImage = (provider, model) => profiles.get(provider)?.imageModels.has(model)
-  return { sync, rename, refresh, supportsImage, dispose: () => {
+  const hasModel = (source,provider,model) => Boolean(account && account.token===source.token &&
+    account.address===source.address && profiles.get(provider)?.configuredMaxTokens.has(model))
+  return { sync, rename, refresh, supportsImage, hasModel, dispose: () => {
     sync(undefined)
     registration?.()
     registration = undefined

@@ -25,12 +25,12 @@ export class ClientLoginCodesController {
     const code = randomBytes(10).toString('hex').toUpperCase()
     await pool.query('DELETE FROM vacp_client_login_codes WHERE expires_at <= now()')
     const {rows: [entry]} = await pool.query(`
-      INSERT INTO vacp_client_login_codes(code_hash,client,challenge,browser_session,expires_at)
-      SELECT $1,$2,$3,s.token,LEAST(s.expires_at,now()+interval '5 minutes')
+      INSERT INTO vacp_client_login_codes(code_hash,client,challenge,browser_session,expires_at,console_allowed)
+      SELECT $1,$2,$3,s.token,LEAST(s.expires_at,now()+interval '5 minutes'),$6
       FROM vacp_sessions s WHERE s.token=$4 AND s.user_id::text=$5 AND s.expires_at>now()
-      ON CONFLICT(browser_session,client,challenge) DO UPDATE SET code_hash=EXCLUDED.code_hash,expires_at=EXCLUDED.expires_at
+      ON CONFLICT(browser_session,client,challenge) DO UPDATE SET code_hash=EXCLUDED.code_hash,expires_at=EXCLUDED.expires_at,console_allowed=EXCLUDED.console_allowed
       RETURNING expires_at AS "expiresAt"
-    `, [hash(code), client, challenge, session, userId])
+    `, [hash(code), client, challenge, session, userId, client==='dsh' && (body as {console?:boolean}).console===true])
     if (!entry) throw new UnauthorizedException('网页登录状态已变更，请刷新页面再授权。')
     return {code: code.match(/.{4}/g)!.join('-'), expiresAt: entry.expiresAt}
   }
@@ -50,13 +50,16 @@ export async function withClientLogin<T>(client: string, body: unknown, issue: (
   const verifier = field(body, 'verifier', 43, 43)
   if (!/^[0-9A-F]{20}$/.test(code) || !/^[\w-]{43}$/.test(verifier)) throw invalidCode()
   return inTransaction(async db=>{
-    const {rows: [user]} = await db.query<User>(`
+    const {rows: [user]} = await db.query<User & {console_allowed:boolean}>(`
       DELETE FROM vacp_client_login_codes c USING vacp_sessions s, vacp_users u
       WHERE c.code_hash=$1 AND c.client=$2 AND c.challenge=$3 AND c.expires_at>now()
         AND s.token=c.browser_session AND s.expires_at>now() AND u.id=s.user_id
-      RETURNING u.id,u.email,u.nickname,u.platform_role AS "platformRole"
+      RETURNING u.id,u.email,u.nickname,u.platform_role AS "platformRole",c.console_allowed
     `, [hash(code), client, hash(verifier)])
     if (!user) throw invalidCode()
-    return admit(db,user)
+    const {console_allowed,...identity}=user
+    if (client==='dsh' && (body as {console?:boolean}).console===true && !console_allowed)
+      throw new BadRequestException('请在新版网页重新授权 DSH 控制台。')
+    return admit(db,identity)
   })
 }

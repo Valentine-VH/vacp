@@ -236,7 +236,7 @@ export default function WorkbenchPages({user,transport,api:serviceApi,service,ma
           <h2 id="mw-display-settings">体验</h2>
           <div className="mw-block"><AppearanceSettings/></div>
           {notificationSettings}
-          {retryTeamNotifications}
+          {!recovering && retryTeamNotifications}
         </section>
         {updateSettings && <section className="mw-settings-group" aria-labelledby="mw-about-settings">
           <h2 id="mw-about-settings">版本</h2>{updateSettings}

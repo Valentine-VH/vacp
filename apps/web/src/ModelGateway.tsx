@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Alert, Button, Card, Checkbox, Drawer, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Table, Tabs, Tag, Typography } from 'antd'
 import { ModelGatewayUsage } from './ModelGatewayUsage'
+import { serviceOrigin } from './service-origin'
 import { type Api } from './mobile/transport'
 
 type ModelLimits = { contextWindow:number;maxOutputTokens:number;compactionHeadroomTokens:number;reasoningEfforts:string[] }
@@ -203,7 +204,7 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
     } catch(cause) {setError(cause instanceof Error?cause.message:'测试失败')}
     finally {setTesting('')}
   }
-  const baseUrl = window.location.origin + '/v1'
+  const baseUrl = serviceOrigin() + '/v1'
 
   useEffect(()=>{
     let active=true

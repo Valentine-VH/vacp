@@ -45,7 +45,7 @@ import './dsh-conversations.css'
 
 type Session = DshTail & { id: string; title: string; blank?:boolean; updatedAt?:number; lastSentAt?:number; scope:string; files:boolean; modelPicker:boolean; canChangePermissions?:boolean
   steer?:boolean; chatImages?:boolean; sessionChanges?:boolean; canRename?:boolean; canArchive?:boolean; writable?:boolean; queueDock?:boolean; group?:string
-  slashCommands?:boolean; queueEdit?:boolean; forkChat?:boolean; stop?:boolean; outcome?:'completed'|'error'; running?:boolean; question?:boolean }
+  slashCommands?:boolean; queueEdit?:boolean; forkChat?:boolean; stop?:boolean; outcome?:'completed'|'stopped'|'error'; running?:boolean; question?:boolean }
 type Device = {online?:boolean; own?:boolean; catalogueBatch?:boolean; id: string; name: string; hostName?: string; serviceAlias?:string; instanceId?: string }
 type Catalogue = { available:boolean; syncedAt?:number; unavailableReason?:'unauthorized'|'offline'; createScope?:string; sessions:Session[]; availableGroups?:string[] }
 const archiveDetail='将从 DSH 和 VACP 的会话列表移除。聊天记录保留，可在原 DSH 客户端恢复。'
@@ -68,7 +68,7 @@ type Frame = { type: 'snapshot'; retained?:number[]; messages: Message[]; draft:
   | { type: 'commands'; items:DshCommand[] }
 const scopePath = (scope:string) => scope==='default' ? 'dsh-conversations' : 'workspaces/'+scope+'/dsh-conversations'
 function turnNotice(result?:string) {
-  if (!result || result==='completed' || result==='forked') return ''
+  if (!result || result==='completed' || result==='stopped' || result==='forked') return ''
   if (result==='max-tokens') return '已达到输出 token 上限。可发送「继续」接着当前会话。'
   if (result==='upstream_error' || result==='model_gateway_unavailable') return '模型上游暂不可用。请在「模型」中检查网关线路，或选择其他模型。'
   if (result==='model_not_found') return '所选模型已不可用，请在输入框选择其他模型。'
@@ -1258,7 +1258,7 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
     try {
       let files
       try {
-        files = await attachments.encode()
+        files = await attachments.encode(api,channel)
       } catch (error) {
         setNotice(error instanceof Error ? error.message : '附件读取失败')
         return
@@ -1566,7 +1566,8 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
       } : undefined}/>
       : <Typography.Text type="secondary">暂无会话消息</Typography.Text>
       : online && !recovering && !streamRecovering && <Typography.Text type="secondary">正在等待会话记录…</Typography.Text>}
-    status={(repeated || question || waitingMessage || visibleReceipts.length>0 || notice || turnError || modelWarning) && <Flex vertical gap={8}>
+    status={(attachments.progress || repeated || question || waitingMessage || visibleReceipts.length>0 || notice || turnError || modelWarning) && <Flex vertical gap={8}>
+      {attachments.progress && <span role="status">{attachments.progress}</span>}
       {repeated && <Alert type="warning" showIcon title={repeated.name+' 连续失败 '+repeated.streak+' 次'}
         description={repeated.error} action={<Flex wrap gap={4}>
           <Button size="small" onClick={()=>setTraceOpen(true)}>查看诊断</Button>
@@ -1593,7 +1594,7 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
       {queueDock && queuedRows.length>0 && <div className="dsh-queue-dock" role="list" aria-label="排队消息，当前回复完成后执行">
         {queuedRows.map(item=> queueEditing?.id===item.id ? (
           <div key={item.id} className="dsh-queue-row dsh-queue-editing" role="listitem">
-            <Input size="small" aria-label="编辑排队消息" maxLength={8000} value={queueEditing.text}
+            <Input size="small" aria-label="编辑排队消息" maxLength={32000} value={queueEditing.text}
               onChange={event=>setQueueEditing({id:item.id,text:event.target.value})}
               onPressEnter={()=>{ if (queueEditing.text.trim()) void updateQueued(item.id,'edit',queueEditing.text) }}/>
             <Tooltip title="保存编辑">
@@ -1635,7 +1636,7 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
       disabled={!connected || !online || modelSaving} submitting={pending}
       stopping={showStop} onStop={()=>void stopTurn()}
       placeholder={running ? '生成中，发送后排队，当前回复完成后执行…' : compact ? '输入消息…' : '给原会话发消息'}
-      submitLabel={running ? '排队发送' : undefined} maxLength={8000}
+      submitLabel={running ? '排队发送' : undefined} maxLength={32000}
       attachmentNotice={fileRelay?.enabled===false?'附件中转已停用':undefined}
       context={compact && imageWarning && <Tag color="warning">当前模型仅支持文本，请切换视觉模型</Tag>}
       tools={<>

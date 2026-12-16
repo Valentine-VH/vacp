@@ -35,6 +35,20 @@ function previewPage(text) {
   ]}
 }
 
+test('only a user stop is neutral in the catalogue and persisted status',async t=>{
+  const reasons=[{kind:'aborted',reason:{kind:'user'}},{kind:'aborted',reason:{kind:'disposed'}},{kind:'error'},{kind:'completed'}]
+  const host=previewHost(t,reasons.length,async({address})=>{
+    const page=previewPage('partial')
+    page.records[1].event.data.reason=reasons[Number(address.sessionId.slice(4))]
+    return page
+  })
+  const socket=await host.connect()
+  await setImmediate()
+  const rows=socket.catalogues().at(-1)
+  assert.deepEqual(reasons.map((_,i)=>rows.find(row=>row.id==='row-'+i)?.outcome),['stopped','error','error','completed'])
+  assert.ok(host.writes.at(-1).entries.some(([id,status])=>id==='row-0' && status==='stopped'))
+})
+
 function previewHost(t,count,page) {
   const sessions=Array.from({length:count},(_,i)=>({sessionId:'row-'+i,updatedAt:count-i}))
   const original=globalThis.WebSocket
