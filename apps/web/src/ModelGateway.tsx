@@ -5,12 +5,14 @@ import { serviceOrigin } from './service-origin'
 import { type Api } from './mobile/transport'
 
 type ModelLimits = { contextWindow:number;maxOutputTokens:number;compactionHeadroomTokens:number;reasoningEfforts:string[] }
-type Route = ModelLimits & { id:string;alias:string;baseUrl:string;upstreamModel:string;enabled:boolean;isDefault:boolean;supportsImage:boolean }
+type Upstream = {id:string;label:string;baseUrl:string;modelCount:number}
+type Route = ModelLimits & { id:string;alias:string;upstreamId:string;baseUrl:string;upstreamModel:string;enabled:boolean;isDefault:boolean;supportsImage:boolean }
 type Key = { id:string;routeId:string;label:string;useCase:string|null;shared:boolean;prefix:string;rpm:number;createdAt:string;revokedAt:string|null }
-type Dialog = { kind:'route'; source?:Route } | { kind:'issue' } | { kind:'edit'; route:Route } | { kind:'useCase'; key:Key }
+type Dialog = { kind:'route'; upstreamId?:string } | { kind:'upstream'; source?:Upstream } | { kind:'issue' } | { kind:'edit'; route:Route } | { kind:'useCase'; key:Key }
 type TokenField = 'contextWindow' | 'maxOutputTokens' | 'compactionHeadroomTokens'
 type LimitFieldsValue = Record<TokenField,number|string> & Pick<ModelLimits,'reasoningEfforts'> & {supportsImage:boolean}
-type RouteFields = LimitFieldsValue & {alias:string;baseUrl:string;upstreamModel:string;upstreamKey?:string;clearUpstreamAuth?:boolean}
+type RouteFields = LimitFieldsValue & {alias:string;upstreamId:string;upstreamModel:string}
+type UpstreamFields = {label:string;baseUrl:string;upstreamKey?:string;clearUpstreamAuth?:boolean}
 type KeyFields = {routeId:string;label:string;rpm:number;useCase?:string}
 
 const defaultLimits: ModelLimits & { supportsImage:boolean } =
@@ -22,11 +24,14 @@ const thinkingOptions = [
 
 function UpstreamConnectionFields({editing=false}:{editing?:boolean}) {
   return <>
-    <Form.Item name="baseUrl" label="上游 Base URL" rules={[{required:true,whitespace:true}]}
-      extra="支持公网 HTTP / HTTPS 和查询参数。内网地址由部署者授权。">
-      <Input autoComplete="off" maxLength={1000}/>
+    <Form.Item name="label" label="平台 Key 名称" rules={[{required:true,whitespace:true}]}>
+      <Input autoComplete="off" maxLength={80} placeholder="例如：生产环境"/>
     </Form.Item>
-    <Form.Item name="upstreamKey" label="上游 API Key"
+    <Form.Item name="baseUrl" label="平台 Base URL" rules={[{required:true,whitespace:true}]}
+      extra="支持公网 HTTP / HTTPS 和查询参数。内网地址由部署者授权。">
+      <Input autoComplete="off" maxLength={1000} placeholder="https://api.example.com/v1"/>
+    </Form.Item>
+    <Form.Item name="upstreamKey" label="平台 API Key"
       extra={editing?'同源地址留空会保留现有 Key。切换来源时，请填写新 Key、使用 URL Basic 认证或勾选移除认证。':'没有 Bearer Key 或使用 URL Basic 认证时可留空。'}>
       <Input.Password autoComplete="new-password" visibilityToggle={false} maxLength={4096}/>
     </Form.Item>
@@ -36,12 +41,20 @@ function UpstreamConnectionFields({editing=false}:{editing?:boolean}) {
   </>
 }
 
-type BatchFields = LimitFieldsValue & {baseUrl:string;upstreamKey?:string;selected:string[]}
+type BatchFields = LimitFieldsValue & {upstreamId:string;selected:string[]}
 
-function AddModels({path,api,saving,save,source}:{
-  path:string;api:Api;saving:boolean;save:(body:object,count:number)=>void;source?:Route
+function UpstreamChoice({upstreams}:{upstreams:Upstream[]}) {
+  return <Form.Item name="upstreamId" label="平台 Key" rules={[{required:true,message:'请选择平台 Key'}]}>
+    <Select placeholder="选择平台 Key" showSearch optionFilterProp="label"
+      options={upstreams.map(item=>({value:item.id,label:item.label+' · '+item.baseUrl}))}/>
+  </Form.Item>
+}
+
+function AddModels({path,api,saving,save,initialId,upstreams}:{
+  path:string;api:Api;saving:boolean;save:(body:object,count:number)=>void;initialId?:string;upstreams:Upstream[]
 }) {
   const [form]=Form.useForm<BatchFields>()
+  const upstreamId=Form.useWatch('upstreamId',form)
   const selected=Form.useWatch('selected',form) ?? []
   const [options,setOptions]=useState<string[]>([])
   const [aliases,setAliases]=useState<Record<string,string>>({})
@@ -51,27 +64,26 @@ function AddModels({path,api,saving,save,source}:{
   const [loaded,setLoaded]=useState(false)
   const aliasFor=(model:string)=>Object.hasOwn(aliases,model) ? aliases[model] : /^[\w./:-]{1,80}$/.test(model) ? model : ''
 
-  async function discover() {
-    let connection:object
-    try { connection=source ? {sourceRouteId:source.id} : await form.validateFields(['baseUrl','upstreamKey']) }
-    catch { return }
+  const [revision,reload]=useState(0)
+  useEffect(()=>{
+    if (!upstreamId) return
+    let active=true
     setLoading(true)
     setError('')
     setLoaded(false)
-    try {
-      const {models}=await api<{models:string[]}>(path+'/upstream-models','POST',connection)
-      setOptions(models)
-      setLoaded(true)
-    } catch(error) {
-      setOptions([])
-      setError(error instanceof Error ? error.message : '读取上游模型失败')
-    } finally { setLoading(false) }
-  }
+    setOptions([])
+    void api<{models:string[]}>(path+'/upstream-models','POST',{upstreamId}).then(({models})=>{
+      if(active){setOptions(models);setLoaded(true)}
+    }).catch(error=>{
+      if(active)setError(error instanceof Error ? error.message : '读取上游模型失败')
+    }).finally(()=>{if(active)setLoading(false)})
+    return ()=>{active=false}
+  },[api,path,upstreamId,revision])
 
   return <Form<BatchFields> form={form} layout="vertical" disabled={saving||loading}
-    initialValues={{baseUrl:'https://api.openai.com/v1',selected:[],...defaultLimits}}
+    initialValues={{upstreamId:initialId??(upstreams.length===1?upstreams[0].id:undefined),selected:[],...defaultLimits}}
     onValuesChange={change=>{
-      if ('baseUrl' in change || 'upstreamKey' in change) {
+      if ('upstreamId' in change) {
         setOptions([])
         setLoaded(false)
         setError('')
@@ -92,10 +104,10 @@ function AddModels({path,api,saving,save,source}:{
         return
       }
       setError('')
-      save({...values,...tokenCounts(values),sourceRouteId:source?.id,models,defaultAlias:models.find(model=>model.upstreamModel===defaultModel)?.alias},models.length)
+      save({...values,...tokenCounts(values),models,defaultAlias:models.find(model=>model.upstreamModel===defaultModel)?.alias},models.length)
     }}>
-    {source ? <Typography.Paragraph>上游地址 · <code>{source.baseUrl}</code></Typography.Paragraph> : <UpstreamConnectionFields/>}
-    <Button loading={loading} onClick={()=>void discover()}>获取上游模型</Button>
+    <UpstreamChoice upstreams={upstreams}/>
+    <Button loading={loading} disabled={!upstreamId||saving} onClick={()=>reload(n=>n+1)}>重新拉取模型</Button>
     {loaded && <Typography.Paragraph type="secondary" role="status">{options.length ? '找到 '+options.length+' 个模型' : '上游未返回可用的模型名称'}</Typography.Paragraph>}
     {error && <Alert type="error" title={error} showIcon/>}
     <Form.Item name="selected" label="上游模型" rules={[{required:true,type:'array',min:1,max:50}]}
@@ -182,6 +194,7 @@ function dshPolicy(workspaceId: string, route: Route) {
 export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
   const path = 'workspaces/' + workspaceId + '/model-gateway'
   const [routes,setRoutes] = useState<Route[]>([])
+  const [upstreams,setUpstreams] = useState<Upstream[]>([])
   const [keys,setKeys] = useState<Key[]>([])
   const [tab,setTab] = useState('routes')
   const [dialog,setDialog] = useState<Dialog>()
@@ -209,8 +222,8 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
   useEffect(()=>{
     let active=true
     setBusy(true)
-    void api<{routes:Route[];keys:Key[]}>(path)
-      .then(data=>{ if(active){setRoutes(data.routes);setKeys(data.keys)} })
+    void api<{routes:Route[];keys:Key[];upstreams:Upstream[]}>(path)
+      .then(data=>{ if(active){setRoutes(data.routes);setKeys(data.keys);setUpstreams(data.upstreams??[])} })
       .catch(cause=>{ if(active) setError(cause instanceof Error ? cause.message : '读取失败') })
       .finally(()=>{ if(active) setBusy(false) })
     return ()=>{active=false}
@@ -222,13 +235,13 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
     setDialog(next)
   }
 
-  async function action(work:()=>Promise<void>,message:string) {
+  async function action(work:()=>Promise<void|Dialog>,message:string) {
     setError('')
     setNotice('')
     setSaving(true)
     try {
-      await work()
-      setDialog(undefined)
+      const next=await work()
+      setDialog(next||undefined)
       setNotice(message)
       setRevision(value=>value+1)
     } catch (cause) { setError(cause instanceof Error ? cause.message : '操作失败') }
@@ -237,9 +250,10 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
 
   return <Card title="模型网关" extra={<Space wrap>
     <Button disabled={busy||saving} onClick={()=>{setError('');setRevision(value=>value+1)}}>刷新</Button>
-    {tab==='routes'
-      ? <Button type="primary" onClick={()=>open({kind:'route'})}>添加模型</Button>
-      : tab==='keys' && <Button type="primary" disabled={!routes.some(route=>route.enabled)} onClick={()=>open({kind:'issue'})}>签发网关 Key</Button>}
+    {tab==='routes' && upstreams.length>0 && <Button type="primary" disabled={busy} onClick={()=>open({kind:'route'})}>添加模型</Button>}
+    {(tab==='upstreams'||(tab==='routes'&&!upstreams.length)) &&
+      <Button type="primary" disabled={busy} onClick={()=>open({kind:'upstream'})}>添加平台 Key</Button>}
+    {tab==='keys' && <Button type="primary" disabled={!routes.some(route=>route.enabled)} onClick={()=>open({kind:'issue'})}>签发网关 Key</Button>}
   </Space>}>
     <Typography.Paragraph copyable={{text:baseUrl}}>OpenAI 兼容 API 地址 · <code>{baseUrl}</code></Typography.Paragraph>
     {error && !dialog && <Alert type="error" title={error} showIcon />}
@@ -247,16 +261,17 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
     {report && <Alert type={report.plain.ok && report.streaming.ok?'success':'warning'} showIcon title={report.alias+' · 测试结果'}
       description={<>{'普通回复 · '+report.plain.detail+' · '+report.plain.ms+' ms'}<br/>{'流式回复 · '+report.streaming.detail+' · '+report.streaming.ms+' ms'}</>} />}
     <Tabs activeKey={tab} onChange={setTab} items={[
-      {key:'routes',label:'上游模型',children:<Table<Route> rowKey="id" dataSource={routes} loading={busy} scroll={{x:690}} columns={[
+      {key:'routes',label:'模型',children:<Table<Route> rowKey="id" dataSource={routes} loading={busy} scroll={{x:690}}
+        locale={{emptyText:upstreams.length?'选择平台 Key，拉取并添加模型。':'请先添加平台 Key，保存平台地址和认证信息。'}} columns={[
         {title:'网关模型',dataIndex:'alias',render:(alias:string,row)=><Space wrap>
           {alias}{row.isDefault && <Tag color="blue">默认</Tag>}{row.supportsImage && <Tag color="purple">图片</Tag>}
         </Space>},
         {title:'上游模型',dataIndex:'upstreamModel'},
-        {title:'上游地址',dataIndex:'baseUrl',ellipsis:true},
+        {title:'平台 Key',render:(_,row)=><span title={row.baseUrl}>{upstreams.find(item=>item.id===row.upstreamId)?.label??row.baseUrl}</span>},
         {title:'状态',dataIndex:'enabled',render:(enabled:boolean)=><Tag color={enabled?'green':undefined}>{enabled?'启用':'停用'}</Tag>},
         {title:'操作',render:(_,row)=><Space wrap>
           <Button type="link" onClick={()=>open({kind:'edit',route:row})}>编辑模型</Button>
-          <Button type="link" disabled={saving} onClick={()=>open({kind:'route',source:row})}>添加同源模型</Button>
+          <Button type="link" disabled={saving} onClick={()=>open({kind:'route',upstreamId:row.upstreamId})}>添加同源模型</Button>
           <Button type="link" loading={testing===row.id} disabled={Boolean(testing)} onClick={()=>void test(row)}>测试</Button>
           {row.enabled && <Button type="link" disabled={saving} onClick={()=>void action(async()=>{
             await api(path+'/default','PUT',{routeId:row.isDefault?null:row.id})
@@ -264,6 +279,20 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
           <Button type="link" disabled={saving} onClick={()=>void action(async()=>{
             await api(path+'/routes/'+row.id,'PUT',{enabled:!row.enabled})
           },row.enabled?'模型已停用':'模型已启用')}>{row.enabled?'停用':'启用'}</Button>
+        </Space>},
+      ]}/>},
+      {key:'upstreams',label:'平台 Key',children:<Table<Upstream> rowKey="id" dataSource={upstreams} loading={busy} scroll={{x:620}} columns={[
+        {title:'名称',dataIndex:'label'},
+        {title:'平台 Base URL',dataIndex:'baseUrl',ellipsis:true},
+        {title:'绑定模型数',dataIndex:'modelCount'},
+        {title:'操作',render:(_,row)=><Space wrap>
+          <Button type="link" onClick={()=>open({kind:'route',upstreamId:row.id})}>拉取模型</Button>
+          <Button type="link" onClick={()=>open({kind:'upstream',source:row})}>编辑</Button>
+          <Popconfirm title="删除此平台 Key？" disabled={row.modelCount>0} onConfirm={()=>action(async()=>{
+            await api(path+'/upstreams/'+row.id,'DELETE')
+          },'平台 Key 已删除')}>
+            <Button type="link" danger title={row.modelCount?'请先更换所有绑定模型的平台 Key':undefined} disabled={saving||row.modelCount>0}>删除</Button>
+          </Popconfirm>
         </Space>},
       ]}/>},
       {key:'keys',label:'网关 Key',children:<Table<Key> rowKey="id" dataSource={keys} loading={busy} scroll={{x:780}} columns={[
@@ -284,12 +313,28 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
       {key:'usage',label:'用量统计',destroyOnHidden:true,
         children:<ModelGatewayUsage path={path} api={api} revision={revision} models={routes.map(route=>route.alias)}/>},
     ]}/>
-    <Drawer title={dialog?.kind==='route'?(dialog.source?'添加同源模型':'添加模型'):dialog?.kind==='edit'?'编辑模型 · '+dialog.route.alias:dialog?.kind==='issue'?'签发网关 Key':
+    <Drawer title={dialog?.kind==='route'?'添加模型':dialog?.kind==='upstream'?(dialog.source?'编辑平台 Key':'添加平台 Key'):
+      dialog?.kind==='edit'?'编辑模型 · '+dialog.route.alias:dialog?.kind==='issue'?'签发网关 Key':
       dialog?.kind==='useCase'?'编辑用例 · '+dialog.key.label:undefined}
       size="min(560px, 100vw)" open={Boolean(dialog)} destroyOnHidden onClose={()=>{if(!saving){setDialog(undefined);setError('')}}}>
       {error && <Alert type="error" title={error} showIcon />}
-      {dialog?.kind==='route' && <AddModels key={dialog.source?.id ?? 'new-upstream'} path={path} api={api} saving={saving} source={dialog.source}
-        save={(body,count)=>void action(async()=>{await api(path+'/routes/batch','POST',body)},'已添加 '+count+' 个模型')}/>}
+      {dialog?.kind==='upstream' && <Form<UpstreamFields> layout="vertical" initialValues={dialog.source} disabled={saving}
+        onFinish={values=>action(async()=>{
+          if(dialog.source){
+            await api(path+'/upstreams/'+dialog.source.id,'PATCH',values)
+            return
+          }
+          const saved=await api<Pick<Upstream,'id'|'label'|'baseUrl'>>(path+'/upstreams','POST',values)
+          setUpstreams(rows=>[...rows,{...saved,modelCount:0}])
+          return {kind:'route',upstreamId:saved.id} as const
+        },'平台 Key 已保存')}>
+        {!!dialog.source?.modelCount && <Alert type="warning" showIcon title={'修改将同时影响绑定的 '+dialog.source.modelCount+' 个模型。'}/>}
+        <UpstreamConnectionFields editing={!!dialog.source}/>
+        <Button type="primary" htmlType="submit" loading={saving}>{dialog.source?'保存更改':'保存并拉取模型'}</Button>
+      </Form>}
+      {dialog?.kind==='route' && <AddModels key={dialog.upstreamId ?? 'select-upstream'} path={path} api={api} saving={saving}
+        upstreams={upstreams} initialId={dialog.upstreamId}
+        save={(body,count)=>void action(async()=>{await api(path+'/routes/batch','POST',body);setTab('routes')},'已添加 '+count+' 个模型')}/>}
       {dialog?.kind==='edit' && <Form<RouteFields> key={dialog.route.id} layout="vertical"
         disabled={saving} initialValues={dialog.route} onFinish={values=>action(async()=>{
           await api(path+'/routes/'+dialog.route.id,'PATCH',{...values,...tokenCounts(values)})
@@ -298,7 +343,7 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
           extra="改名后，调用方需使用新名称。DSH 可通过「同步模型」更新。">
           <Input placeholder="team-chat" maxLength={80}/>
         </Form.Item>
-        <UpstreamConnectionFields editing />
+        <UpstreamChoice upstreams={upstreams}/>
         <Form.Item name="upstreamModel" label="上游模型名" rules={[{required:true,whitespace:true}]}><Input maxLength={200}/></Form.Item>
         <LimitFields />
         <Card size="small" title="已保存的 DSH 压缩策略" style={{marginBottom:16}}>

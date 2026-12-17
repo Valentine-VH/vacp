@@ -186,7 +186,19 @@ export async function createWorkspaceModels(ctx) {
   const supportsImage = (provider, model) => profiles.get(provider)?.imageModels.has(model)
   const hasModel = (source,provider,model) => Boolean(account && account.token===source.token &&
     account.address===source.address && profiles.get(provider)?.configuredMaxTokens.has(model))
-  return { sync, rename, refresh, supportsImage, hasModel, dispose: () => {
+  // Export only picker metadata from this login. Never forward provider URLs or auth.
+  function pickerGroups(source) {
+    if (!account || account.token!==source.token || account.address!==source.address) return []
+    return [...profiles.values()].map(profile=>({
+      id:profile.provider,name:profile.displayName,
+      models:profile.piProvider.getModels().map(model=>{
+        const efforts=thinkingLevels.filter(level=>model.thinkingLevelMap?.[level]!=null)
+        return {id:model.id,name:model.name,supportsImage:profile.imageModels.has(model.id),
+          ...(efforts.length?{reasoning:{efforts:efforts.map(id=>({id,name:id}))}}:{})}
+      }),
+    }))
+  }
+  return { sync, rename, refresh, supportsImage, hasModel, pickerGroups, dispose: () => {
     sync(undefined)
     registration?.()
     registration = undefined

@@ -16,7 +16,7 @@ test('Web and Android select the same DSH session model and recheck the live gat
   const native={provider:'local',model:'chat'}
   const gateway={provider,model:'chat',reasoningEffort:'high'}
   let mobileUser='owner',gatewayState='empty',catalogueDown=false,partial=false,mismatch
-  let current=null,choices=[],refreshes=0
+  let current=null,choices=[],refreshes=0,blocked=false
   const prompts=[]
   t.mock.method(pool,'query',async sql=>{
     if (sql.includes('FROM vacp_plugin_accounts')) return {rows:[{id:device,userId:'owner',name:'DSH'}]}
@@ -29,12 +29,13 @@ test('Web and Android select the same DSH session model and recheck the live gat
   })
   const controller={
     async modelCatalog(){
+      if (blocked) return new Promise(()=>{})
       if (catalogueDown) throw Error('internal diagnostics must stay local')
       const groups=[{id:'local',name:'Host',models:[{id:'chat',name:'Local'}]}]
       if (partial) return {default:native,groups,failures:[{id:provider,message:'private provider failure'}]}
       return {default:native,groups:[...groups,...choices]}
     },
-    async projections(){return {values:{modelSelection:{next:current},permissions:{currentValue:'read-only'}}}},
+    async projections(){if(blocked)return new Promise(()=>{});return {values:{modelSelection:{next:current},permissions:{currentValue:'read-only'}}}},
     async selectModel({sessionId,...selection}){
       assert.equal(sessionId,'shared')
       if (mismatch) return {selected:mismatch}
@@ -131,6 +132,19 @@ test('Web and Android select the same DSH session model and recheck the live gat
     assert.match((await mobile(gateway,409)).message,/不一致/)
   }
   mismatch=undefined
+  registry.pickerGroups=()=>choices
+  blocked=true
+  const recovered=await mobile()
+  assert.deepEqual(recovered.groups,[live.groups[1]])
+  assert.equal(recovered.modelIssue,'gateway-unavailable')
+  blocked=false
+  catalogueDown=true
+  assert.deepEqual((await web()).groups,[live.groups[1]])
+  assert.deepEqual(await mobile(gateway),gateway)
+  gatewayState='denied'
+  assert.deepEqual((await mobile()).groups,[])
+  catalogueDown=false
+  assert.deepEqual(await mobile(native),native)
   gatewayState='empty'
   assert.match((await web(gateway,409)).message,/已不可用/)
   assert.deepEqual((await mobile()).current,native)

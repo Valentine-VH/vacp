@@ -50,6 +50,34 @@ export function remoteQuestionPolicy(exec, next) {
   return next()
 }
 
+// Optional DSH services can block on a busy agent. Never let them consume
+// the entire model request deadline or discard an otherwise valid catalogue.
+async function boundedRead(read,ms) {
+  let timer
+  try {
+    return await Promise.race([Promise.resolve().then(read),
+      new Promise(resolve=>{timer=setTimeout(resolve,ms)})])
+  } catch { return undefined }
+  finally { clearTimeout(timer) }
+}
+
+async function pickerExtras(controller,session,signal,getPermissions) {
+  const [projection,teamwork]=await Promise.all([
+    boundedRead(()=>controller.projections({sessionId:session},signal),1500),
+    boundedRead(()=>sessionTeamwork(controller,session,undefined,signal),1500),
+  ])
+  const current=projection?.values?.modelSelection?.next??null
+  const permission=projection?.values?.permissions?.currentValue
+  if (!permission) return {current,teamwork}
+  const options=await boundedRead(()=>{
+    const service=getPermissions?.()
+    const canSwitch=typeof service?.setPreset==='function' ||
+      (typeof service?.set==='function' && typeof service?.current==='function')
+    return canSwitch ? service.catalog().options.map(({value,name})=>({id:value,name})) : []
+  },300)
+  return {current,teamwork,permissions:{current:permission,options:options??[]}}
+}
+
 function turnOutcome(event) {
   const reason=event.data?.reason
   if (reason?.kind==='aborted' && reason.reason?.kind==='user') return {result:'stopped'}
@@ -683,8 +711,10 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
         // A gateway outage must not prevent picking native models or reading permissions.
         const gatewaySelection=gatewayProvider(selection?.provider)
         const imageCapability=typeof workspaceModels==='function' ? workspaceModels : workspaceModels?.supportsImage
+        const reading=selection===undefined
+        const extras=reading ? pickerExtras(controller,session,signal,getPermissions) : undefined
         let modelIssue, transient=false
-        if (workspaceModels?.refresh && (selection===undefined || gatewaySelection)) {
+        if (workspaceModels?.refresh && (reading || gatewaySelection)) {
           try {
             if (await workspaceModels.refresh(account,gatewaySelection)===0) modelIssue='gateway-empty'
           } catch (error) {
@@ -694,20 +724,25 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           }
           if (!valid()) return
         }
-        let catalogue
-        try { catalogue=await controller.modelCatalog() } catch { modelIssue='catalogue-unavailable' }
-        let groups=catalogue?.groups??[]
+        const catalogue=await boundedRead(()=>controller.modelCatalog(),reading ? 4000 : gatewaySelection ? 1500 : 5000)
+        let groups=(catalogue?.groups??[]).filter(group=>group && Array.isArray(group.models) && group.models.length)
+        const registered=workspaceModels?.pickerGroups?.(account)??[]
+        const canRecover=(!modelIssue || transient) && (reading || gatewaySelection && !modelIssue)
         if (modelIssue==='gateway-unavailable' || modelIssue==='gateway-empty') {
-          // A temporary refresh failure must not erase models still registered in DSH.
-          // A write always needs a successful refresh, even for a visible model.
           groups=groups.flatMap(group=>{
             if (!gatewayProvider(group.id)) return [group]
-            if (!transient || selection!==undefined || !workspaceModels?.hasModel) return []
+            if (!transient || !reading || !workspaceModels?.hasModel) return []
             const models=group.models.filter(model=>workspaceModels.hasModel(account,group.id,model.id))
             return models.length ? [{...group,models}] : []
           })
         }
-        if (!catalogue || (!groups.length && catalogue.failures?.length)) modelIssue='catalogue-unavailable'
+        // A provider failing metadata resolution can remove an entire DSH group.
+        // Only restore providers belonging to this live account. DSH still validates
+        // the requested model in selectModel after a successful gateway refresh.
+        const recovered=canRecover ? registered.filter(item=>!groups.some(group=>group.id===item.id)) : []
+        groups=[...groups,...recovered]
+        if ((!catalogue || catalogue.failures?.length) && !groups.length && modelIssue!=='gateway-unavailable') modelIssue='catalogue-unavailable'
+        if (reading && recovered.length && !modelIssue) modelIssue='gateway-unavailable'
         if (!valid()) return
         if (selection!==undefined) {
           const provider=groups.find(group=>group.id===selection?.provider)
@@ -715,7 +750,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           const effort=selection?.reasoningEffort
           if (modelIssue==='catalogue-unavailable' || (modelIssue==='gateway-unavailable' && gatewaySelection)) {
             result={modelIssue}
-          } else if (catalogue.failures?.some(item=>item.id===selection?.provider)) {
+          } else if ((!catalogue || catalogue.failures?.some(item=>item.id===selection?.provider)) && !recovered.some(item=>item.id===selection?.provider)) {
             result={modelIssue:'catalogue-unavailable'}
           } else if (!model) {
             result={modelIssue:'model-unavailable'}
@@ -728,21 +763,16 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
         } else {
           // DSH isolates errors by provider. Keep successful groups selectable.
           if (!modelIssue && catalogue?.failures?.some(item=>gatewayProvider(item.id))) modelIssue='gateway-unavailable'
-          const projection=await controller.projections({sessionId:session},signal)
-          const current=projection?.values?.modelSelection?.next
-          const currentPermission=projection?.values?.permissions?.currentValue
-          const service=currentPermission && getPermissions()
-          const canSwitch=typeof service?.setPreset==='function' ||
-            (typeof service?.set==='function' && typeof service?.current==='function')
-          const options=canSwitch ? service.catalog().options : []
-          const teamwork=await sessionTeamwork(controller,session,undefined,signal).catch(()=>undefined)
-          result={teamwork,modelIssue,current:current??null,fallback:catalogue?.default??null,
-            groups:groups.map(group=>({id:group.id,name:group.name,models:group.models.map(model=>({
-              id:model.id,name:model.name,reasoning:model.reasoning,
+          result={...await extras,modelIssue,fallback:catalogue?.default??null,
+            groups:groups.map(group=>({id:group.id,name:group.name || group.id,models:group.models.map(model=>({
+              id:model.id,name:model.name || model.id,
+              reasoning:Array.isArray(model.reasoning?.efforts) ? {
+                defaultEffort:model.reasoning.defaultEffort,
+                efforts:model.reasoning.efforts.map(({id,name})=>({id,name:name||id})),
+              } : undefined,
               supportsImage:imageCapability?.(group.id,model.id) ?? (Array.isArray(model.input)?model.input.includes('image'):undefined),
             }))})),
-            ...(currentPermission?{permissions:{current:currentPermission,
-              options:options.map(({value,name})=>({id:value,name}))}}:{})}
+          }
         }
       }
     } catch {

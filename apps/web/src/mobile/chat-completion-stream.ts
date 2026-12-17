@@ -24,7 +24,7 @@ export function createChatCompletionStream(observe: Observe, notify: (target?:Ch
     }
     entry.stop = observe(path, text => {
       if (streams.get(path) !== entry) return
-      let frame:{type?:unknown;running?:unknown;result?:unknown}
+      let frame:{type?:unknown;running?:unknown;result?:unknown;replay?:boolean}
       try {frame=JSON.parse(text)} catch {return}
       if (typeof frame?.type!=='string')return
       if (frame.type==='state' && typeof frame.result!=='string')return
@@ -34,7 +34,7 @@ export function createChatCompletionStream(observe: Observe, notify: (target?:Ch
       } else if (frame.type === 'state' || frame.type === 'snapshot') {
         const completed = entry.running && frame.result === 'completed'
         entry.running = false
-        if (completed) notify(destination)
+        if (completed && frame.replay!==true) notify(destination)
       }
       if (attached) receive(text)
       else if (!entry.running) release()

@@ -13,7 +13,8 @@ import { inTransaction, pool } from './database.js'
 import {resolveFiles,stagePart,type UploadScope} from './upload-parts.js'
 import { digest } from './crypto.js'
 import { previewAttachment, downloadAttachment } from './file-preview.js'
-import { actor, uuid } from './identity.js'
+import { isMobileRequest, mobileSessionHash } from './mobile-access.js'
+import { actor, browserSessionHash, uuid } from './identity.js'
 import type { WorkspaceRequest } from './workspace-access.js'
 import { readFileRelaySettings, reserveFileRelay, validFilename } from './file-relay-settings.js'
 import { bindTeamDevice,disableTeamDevice,claimTeamDshTask,delegateTeamDshTask,finishTeamDshTask,missingTeamImages,restoreTeamImages,updateTeamDshDraft,type TeamProcess } from './team-dsh.js'
@@ -514,7 +515,7 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
     let device: Device | undefined
     let authorizing = false
     let alive = true
-    let checking = false
+    let checking = false, dispatching = false
     const hello = setTimeout(() => ws.terminate(), 5000)
     ws.on('pong', () => {
       alive = true
@@ -522,75 +523,84 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
     })
     ws.on('error', () => ws.terminate())
     const heartbeat = setInterval(async () => {
-      if (!device || checking) return
+      if (!device) return
+      if (checking) {ws.terminate();return}
       if (!alive) { ws.terminate(); return }
       alive = false
       ws.ping()
       checking = true
       try {
-        if (!await scope(device.workspace, { id: device.id },device.instanceId)) ws.close(1008)
+        const allowed=await scope(device.workspace, { id: device.id },device.instanceId)
+        checking=false
+        if (!allowed) {
+          for (const watch of device.watches.values()) watch.end()
+          ws.close(1008)
+        }
         else {
           tell(device, { type: 'heartbeat' })
-          if (device.teamNode && device.teamSettings?.enabled!==false && device.ws.readyState===WebSocket.OPEN &&
-            devices.get(deviceKey(device.workspace,device.routeId))===device) {
-            // Refresh presence even when there is no work to claim.
-            const {rows:[presence]} = await pool.query<{queued:boolean}>(`
-              UPDATE vacp_mock_nodes SET last_seen=now()
-              WHERE id=$1 AND last_seen IS NOT NULL
-              RETURNING EXISTS(SELECT 1 FROM vacp_mock_tasks WHERE node_id=$1 AND status='queued' AND dispatch_until>now()) AS queued
-            `,[device.teamNode])
-            // Dispatch an isolated batch on the same heartbeat. The database also
-            // enforces the shared physical instance limit across workspaces.
-            for (let i=0;presence?.queued && i<4 && device.ws.readyState===WebSocket.OPEN;i++) {
-              const task=await claimTeamDshTask(device.teamNode)
-              if (!task) break
-              const {packet,releaseFiles}=task
-              if ((packet.context.gitMode || packet.context.parallel) && !device.teamCapabilities?.git) {
-                releaseFiles?.()
-                await finishTeamDshTask(device.teamNode,packet.id,null,'请将设备 VACP 插件更新到构建 38 或更高版本再使用 Git 任务。',null,packet.lease)
-                return
-              }
-              if (packet.context.delegated && !device.teamCapabilities?.delegation) {
-                releaseFiles?.()
-                await finishTeamDshTask(device.teamNode,packet.id,null,'请更新 Leader 的 VACP 插件后重新发起汇总。',null,packet.lease)
-                return
-              }
-              if (packet.context.dshTeamwork && !device.teamCapabilities?.nativeTeamwork) {
-                releaseFiles?.()
-                await finishTeamDshTask(device.teamNode,packet.id,null,'请更新该设备的 VACP 插件，以执行启用了 DSH 团队协作的任务。',null,packet.lease)
-                return
-              }
-              if (packet.model && !device.modelRouting) {
-                releaseFiles?.()
-                await finishTeamDshTask(device.teamNode,packet.id,null,'请更新 DSH 的 VACP 插件，以使用工作空间模型。',null,packet.lease)
-                return
-              }
-              if (releaseFiles) {
-                const timer=setTimeout(()=>release(),120_000)
-                function release(lease?:unknown) {
-                  if (lease!==undefined && lease!==packet.lease) return
-                  clearTimeout(timer)
-                  device?.teamFiles.delete(packet.id)
+          if (dispatching) return
+          dispatching=true
+          try {
+            if (device.teamNode && device.teamSettings?.enabled!==false && device.ws.readyState===WebSocket.OPEN &&
+              devices.get(deviceKey(device.workspace,device.routeId))===device) {
+              // Refresh presence even when there is no work to claim.
+              const {rows:[presence]} = await pool.query<{queued:boolean}>(`
+                UPDATE vacp_mock_nodes SET last_seen=now()
+                WHERE id=$1 AND last_seen IS NOT NULL
+                RETURNING EXISTS(SELECT 1 FROM vacp_mock_tasks WHERE node_id=$1 AND status='queued' AND dispatch_until>now()) AS queued
+              `,[device.teamNode])
+              // Dispatch an isolated batch on the same heartbeat. The database also
+              // enforces the shared physical instance limit across workspaces.
+              for (let i=0;presence?.queued && i<4 && device.ws.readyState===WebSocket.OPEN;i++) {
+                const task=await claimTeamDshTask(device.teamNode)
+                if (!task) break
+                const {packet,releaseFiles}=task
+                if ((packet.context.gitMode || packet.context.parallel) && !device.teamCapabilities?.git) {
                   releaseFiles?.()
+                  await finishTeamDshTask(device.teamNode,packet.id,null,'请将设备 VACP 插件更新到构建 38 或更高版本再使用 Git 任务。',null,packet.lease)
+                  return
                 }
-                device.teamFiles.set(packet.id,release)
+                if (packet.context.delegated && !device.teamCapabilities?.delegation) {
+                  releaseFiles?.()
+                  await finishTeamDshTask(device.teamNode,packet.id,null,'请更新 Leader 的 VACP 插件后重新发起汇总。',null,packet.lease)
+                  return
+                }
+                if (packet.context.dshTeamwork && !device.teamCapabilities?.nativeTeamwork) {
+                  releaseFiles?.()
+                  await finishTeamDshTask(device.teamNode,packet.id,null,'请更新该设备的 VACP 插件，以执行启用了 DSH 团队协作的任务。',null,packet.lease)
+                  return
+                }
+                if (packet.model && !device.modelRouting) {
+                  releaseFiles?.()
+                  await finishTeamDshTask(device.teamNode,packet.id,null,'请更新 DSH 的 VACP 插件，以使用工作空间模型。',null,packet.lease)
+                  return
+                }
+                if (releaseFiles) {
+                  const timer=setTimeout(()=>release(),120_000)
+                  function release(lease?:unknown) {
+                    if (lease!==undefined && lease!==packet.lease) return
+                    clearTimeout(timer)
+                    device?.teamFiles.delete(packet.id)
+                    releaseFiles?.()
+                  }
+                  device.teamFiles.set(packet.id,release)
+                }
+                if (!device.largeFiles && packet.files.reduce((n,f)=>n+f.data.length,0)>350000) {
+                  device.teamFiles.get(packet.id)?.()
+                  await finishTeamDshTask(device.teamNode,packet.id,null,'请更新 DSH 插件以接收大附件。',null,packet.lease)
+                  return
+                }
+                if (!await sendWithFiles(device,{type:'team-prompt',...packet},()=>Boolean(device?.teamFiles.has(packet.id)))) {
+                  device.teamFiles.get(packet.id)?.()
+                  device.ws.terminate()
+                  break
+                }
+                if (packet.context.gitMode!=='worktree') break
               }
-              if (!device.largeFiles && packet.files.reduce((n,f)=>n+f.data.length,0)>350000) {
-                device.teamFiles.get(packet.id)?.()
-                await finishTeamDshTask(device.teamNode,packet.id,null,'请更新 DSH 插件以接收大附件。',null,packet.lease)
-                return
-              }
-              if (!await sendWithFiles(device,{type:'team-prompt',...packet},()=>Boolean(device?.teamFiles.has(packet.id)))) {
-                device.teamFiles.get(packet.id)?.()
-                device.ws.terminate()
-                break
-              }
-              if (packet.context.gitMode!=='worktree') break
             }
-          }
+          } finally {dispatching=false}
         }
       } catch (error) { console.warn('DSH connector heartbeat failed, terminating', error instanceof Error ? error.message : error); ws.terminate() }
-      finally { checking = false }
     }, 5000)
     ws.on('close', () => {
       clearTimeout(hello)
@@ -696,6 +706,71 @@ async function getDevice(req: WorkspaceRequest, workspace: string, id: string, s
     throw new NotFoundException('设备离线或会话授权已失效')
   }
   return {device,userId:access.userId,access}
+}
+
+// Each pass shares only in-flight lookups. Never reuse a successful login across credentials or ticks.
+type Listener = {req:WorkspaceRequest; device:Device; watch:Watch; heartbeat():void; end():void; checking?:boolean}
+const listeners=new Set<Listener>()
+let keepalive:NodeJS.Timeout|undefined, validation:NodeJS.Timeout|undefined
+function validateListeners() {
+  const identities=new Map<string,ReturnType<typeof actor>>()
+  const memberships=new Map<string,Promise<ChatAccess>>()
+  for (const client of [...listeners]) {
+    if (client.checking) {client.end();continue}
+    client.checking=true
+    const {req,device,watch}=client
+    void (async()=>{
+      const key=isMobileRequest(req)?'app:'+mobileSessionHash(req):'web:'+browserSessionHash(req)
+      const identity=identities.get(key)??actor(req)
+      identities.set(key,identity)
+      const {id}=await identity
+      if (id!==watch.userId) return client.end()
+      // Account / instance scope is already checked by the connector every five seconds.
+      if (device.workspace!==defaultScope) {
+        const scopeKey=id+'/'+device.workspace
+        const access=memberships.get(scopeKey)??readChatAccess(id,device.workspace)
+        memberships.set(scopeKey,access)
+        if (!canSeeDevice(device,await access)) return client.end()
+      }
+      const session=device.sessions.get(watch.session)
+      if (devices.get(deviceKey(device.workspace,device.routeId))!==device || !device.ready ||
+          device.ws.readyState!==WebSocket.OPEN || !canSeeSession(device,id,session) ||
+          watch.writable!==canOperateSession(device,id,session)) client.end()
+    })().catch(client.end).finally(()=>{client.checking=false})
+  }
+}
+function registerListener(client:Listener) {
+  listeners.add(client)
+  keepalive??=setInterval(()=>{for(const item of listeners)item.heartbeat()},5000)
+  validation??=setInterval(validateListeners,5000)
+  return ()=>{
+    listeners.delete(client)
+    if (!listeners.size) {
+      clearInterval(keepalive);clearInterval(validation)
+      keepalive=validation=undefined
+    }
+  }
+}
+
+// Frames are private to one user-scoped watch, including during replay.
+const authorsByFrame=new WeakMap<Frame,Promise<{rows:unknown[]}>>()
+function newWatch(session:string,userId:string,writable:boolean):Watch {
+  const watch:Watch={session,userId,writable,clients:new Set(),replay:[],bytes:0,
+    emit(frame) {
+      // Bound the join log. A later join requests a fresh native snapshot on overflow.
+      if (watch.bytes>=0) {
+        watch.bytes+=Buffer.byteLength(JSON.stringify(frame))
+        if (watch.bytes>480*1024 || watch.replay.length>=1024 ||
+            (frame.type==='snapshot' && frame.retained?.length)) {
+          watch.bytes=-1
+          watch.replay=[]
+        } else watch.replay.push(frame)
+      }
+      for (const client of watch.clients) client.emit(frame)
+    },
+    end(){for (const client of watch.clients) client.end()}
+  }
+  return watch
 }
 
 async function onlineDevices(access: ChatAccess, workspace?: string, id?: string) {
@@ -1263,28 +1338,30 @@ export class DshConversationsController {
     const {device,userId} = await getDevice(req, workspace, id, session)
     const cacheScope=digest(JSON.stringify([userId,workspace,id,session]))
     const tag=(message:Message)=>message.cacheTag??digest(JSON.stringify([cacheScope,message])).slice(0,24)
-    if (device.watches.size >= 10) throw new ConflictException('此设备已打开太多对话窗口')
-    const watch = randomUUID()
+    const writable=canOperateSession(device,userId,device.sessions.get(session))
+    const active=[...device.watches].find(([,w])=>w.session===session && w.userId===userId && w.writable===writable)
+    if ((!active && device.watches.size>=10) || (active && active[1].clients.size>=10))
+      throw new ConflictException('此设备已打开太多对话窗口')
+    if (reply.raw.destroyed || reply.raw.writableEnded) return
+    const shared=active?.[1]??newWatch(session,userId,writable)
+    const refresh=shared.bytes<0
+    const watch=active && !refresh ? active[0] : randomUUID()
     reply.hijack()
     const response = reply.raw
     response.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no',
     })
     const end = () => {
-      clearInterval(timer)
-      device.watches.delete(watch)
-      tell(device, { type: 'unwatch', id: watch })
-      response.end()
+      if (!shared.clients.delete(client)) return
+      unregister()
+      if (!shared.clients.size) {
+        for (const [key,value] of device.watches) if (value===shared) {
+          device.watches.delete(key)
+          tell(device,{type:'unwatch',id:key})
+        }
+      }
+      if (!response.destroyed && !response.writableEnded) response.end()
     }
-    let checking=false
-    const timer = setInterval(() => {
-      if(checking)return
-      checking=true
-      void getDevice(req, workspace, id, session).then(() => {
-        if (!response.writableEnded && !response.writableNeedDrain) response.write(': heartbeat\n\n')
-      }).catch(end).finally(()=>{checking=false})
-    }, 5000)
-    response.on('close', () => { if (device.watches.has(watch)) end() })
     // Older hosts report an open ask_user_question in the trace but cannot relay its card.
     // Only the native question frame can authorize or carry an answer.
     const openQuestions=new Set<string>()
@@ -1294,10 +1371,10 @@ export class DshConversationsController {
       if (entry.type==='tool/call' && entry.name==='ask_user_question' && entry.callId) openQuestions.add(entry.callId)
       if (entry.type==='tool/result' && entry.callId) openQuestions.delete(entry.callId)
     }
-    device.watches.set(watch, { session, userId, writable:canOperateSession(device,userId,device.sessions.get(session)), end, emit(frame) {
+    const client={end,emit(frame:Frame,replay=false) {
       if (response.writableEnded) return
       if (response.writableLength>512*1024) return end()
-      let outgoing:unknown=frame
+      let outgoing:unknown=replay && frame.type==='state'?{...frame,replay:true}:frame
       if (frame.type==='snapshot') {
         const retained=(frame.retained??[]).filter(row=>cached.has(row.cacheTag)).map(row=>row.seq)
         const changed=frame.messages.flatMap(message=>{
@@ -1312,11 +1389,12 @@ export class DshConversationsController {
       const ids=messages.flatMap(message=>message.wireId ? [message.wireId] : [])
       if (ids.length) {
         // Resolve server-issued receipts in a batch without blocking the conversation stream.
-        void pool.query(`SELECT p.wire_id AS "wireId",COALESCE(u.nickname,u.email) AS name,p.user_id=$4 AS own
+        const authors=authorsByFrame.get(frame)??pool.query(`SELECT p.wire_id AS "wireId",COALESCE(u.nickname,u.email) AS name,p.user_id=$4 AS own
           FROM vacp_remote_prompts p JOIN vacp_users u ON u.id=p.user_id
           WHERE p.device_route=$1 AND p.native_session=$2 AND p.wire_id=ANY($3::uuid[])`,[id,session,ids,userId])
-          .then(({rows})=>{
-            if (rows.length && device.watches.has(watch) && !response.writableEnded)
+        authorsByFrame.set(frame,authors)
+        void authors.then(({rows})=>{
+            if (rows.length && shared.clients.has(client) && !response.writableEnded)
               response.write('data: '+JSON.stringify({type:'authors',authors:rows})+'\n\n')
           }).catch(()=>{/* Keep the generic user label when attribution is unavailable. */})
       }
@@ -1330,9 +1408,25 @@ export class DshConversationsController {
         response.write('data: '+JSON.stringify(hint?{type:'desktop-action'}:{type:'question',pending:null})+'\n\n')
         desktopHint=hint
       }
-    } })
-    if (!tell(device, { type: 'watch', id: watch, session, owner:userId===device.userId,cacheScope,...(cached.size?{known:[...cached]}:{}) })) end()
-    else response.flushHeaders()
+    }}
+    const unregister=registerListener({req,device,watch:shared,end,heartbeat(){
+      if (response.destroyed || response.writableEnded || response.writableLength>512*1024) return end()
+      if (!response.writableNeedDrain) response.write(': heartbeat\n\n')
+    }})
+    response.once('close',end)
+    shared.clients.add(client)
+    if (active && refresh) {
+      device.watches.delete(active[0])
+      tell(device,{type:'unwatch',id:active[0]})
+      shared.bytes=0
+      shared.answerableQuestion=undefined
+    }
+    response.flushHeaders()
+    if (!active || refresh) {
+      device.watches.set(watch,shared)
+      // Always obtain a full snapshot. Each downstream has its own known tags.
+      if (!tell(device,{type:'watch',id:watch,session,owner:userId===device.userId,cacheScope})) shared.end()
+    } else for (const frame of shared.replay) client.emit(frame,true)
   }
 
   @Put(':device/:session/queue')

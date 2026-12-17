@@ -19,7 +19,7 @@
 
 ### VACP-Console 免登录
 
-先运行根目录的 `pnpm build`，同步发布服务端、Web 和 DSH 插件构建 41 或以上。单独打包时先构建 Web 再构建服务端，保留 `apps/server/dist/console-web`。配置加密入口和服务证书，确认插件已校验指纹。DSH 桌面版在「VACP → 配置」开启 VACP-Console，升级前已登录的用户需在插件退出再登录一次。授权码方式请使用新版网页确认授权。
+先运行根目录的 `pnpm build`，同步发布服务端、Web 和 DSH 插件构建 41 或以上。单独打包时先构建 Web 再构建服务端，保留 `apps/server/dist/console-web`。配置加密入口和服务证书，确认插件已校验指纹。DSH 桌面版在「VACP → 本机配置」开启 VACP-Console，升级前已登录的用户需在插件退出再登录一次。授权码方式请使用新版网页确认授权。
 
 插件宿主通过加密隧道换取当前账号的独立 Web 会话，最多有效 8 小时。内嵌浏览器只接收一次性启动请求头和本机临时 Cookie。关闭面板会关闭本机转发，重新进入会替换旧控制台会话。控制台内退出仅结束这次 Web 会话，重新加载可再次进入。插件退出、账号授权失效或密码变更后，服务端会撤销关联会话。普通浏览器的登录独立管理。
 
@@ -54,7 +54,11 @@ console.log('#setup=' + token)
 
 ## 模型网关
 
-工作空间 Owner / Admin 在「模型网关」添加上游模型，再签发绑定一个模型别名的网关 Key。客户端的 Base URL 使用控制台域名加 `/v1`，模型名填网关别名。网关支持 `GET /v1/models` 和 `POST /v1/chat/completions`，可转发 SSE。每个 Key 按固定分钟窗口限流，撤销 Key 或停用线路从新请求起生效。部署反向代理时将 `/v1` 转发到 Server 并禁用 SSE 缓冲。
+工作空间所有者或管理员可在 Web 或 DSH 的「模型网关 → 平台 Key」保存名称、平台 Base URL 和 API Key。保存后自动请求平台的 `GET /models`，也可以从「模型」中选用已保存的 Key。勾选模型并设置别名，每次最多添加 50 个。不提供模型列表的平台可手动输入模型 ID。
+
+同一工作空间的多个模型可以绑定同一个平台 Key。修改它会影响所有绑定模型。要单独切换某个模型，请在 Web「模型 → 编辑模型」更换平台 Key。仍有模型绑定的 Key 不能删除。升级时每个旧模型的连接会保留为独立的平台 Key，名称沿用原模型别名。同地址下的不同凭据不会自动合并。
+
+向外部客户端提供访问权限时，在 Web「网关 Key」签发绑定一个模型别名的网关 Key。客户端的 Base URL 使用控制台域名加 `/v1`，模型名填网关别名。网关支持 `GET /v1/models` 和 `POST /v1/chat/completions`，可转发 SSE。每个 Key 按固定分钟窗口限流，撤销 Key 或停用线路从新请求起生效。部署反向代理时将 `/v1` 转发到 Server 并禁用 SSE 缓冲。
 
 公网 HTTP / HTTPS 上游可直接添加。部署者可通过 `VACP_GATEWAY_ALLOWED_ORIGINS` 配置逗号分隔的精确 Origin，以接入内网服务或使用服务器配置的出站代理。Base URL 支持查询参数和 URL Basic 认证，使用 Basic 时 Bearer Key 留空。查询参数和上游凭据以 AES-256-GCM 加密，开发密钥保存在被 Git 忽略的 `.gateway-key`，生产设置 `VACP_GATEWAY_ENCRYPTION_KEY`（32 随机字节的 64 位十六进制）。网关 Key 只显示一次，数据库保存哈希。周期和总 Token 额度留待后续实现。
 

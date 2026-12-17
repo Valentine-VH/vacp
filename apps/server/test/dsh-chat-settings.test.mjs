@@ -143,7 +143,9 @@ test('Chat batch reads receipts once and rechecks grants even with a matching ta
   const api=new DshConversationsController()
   const load=async groups=>(await api.catalogueBatch({headers:{cookie:'vacp_session='+'a'.repeat(43)}},
     workspace,account,{groups})).groups
-  const first=await load(groups.map(({id})=>({id})))
+  const request=groups.map(({id})=>({id}))
+  const [first,parallel]=await Promise.all([load(request),load(request)])
+  assert.deepEqual(parallel,first)
   assert.equal(first.length,10)
   assert.equal(lookups,1)
   assert.equal(first[0].sessions[0].lastSentAt,1234)

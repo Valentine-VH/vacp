@@ -437,11 +437,32 @@ export async function migrateIdentity() {
     CREATE INDEX IF NOT EXISTS vacp_team_dispatch_queue ON vacp_mock_tasks(node_id,dispatch_until) WHERE status='queued';
     CREATE UNIQUE INDEX IF NOT EXISTS vacp_team_delegation_key ON vacp_mock_tasks(parent_task_id,delegation_key)
       WHERE parent_task_id IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS vacp_gateway_upstreams (
+      id uuid PRIMARY KEY, workspace_id uuid NOT NULL REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
+      label text NOT NULL, base_url text NOT NULL, secret_cipher text NOT NULL,
+      UNIQUE(workspace_id,id), UNIQUE(workspace_id,label)
+    );
     CREATE TABLE IF NOT EXISTS vacp_gateway_routes (
       id uuid PRIMARY KEY, workspace_id uuid NOT NULL REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
-      alias text NOT NULL, base_url text NOT NULL, upstream_model text NOT NULL, secret_cipher text NOT NULL,
-      enabled boolean NOT NULL DEFAULT true, UNIQUE(workspace_id,alias), UNIQUE(workspace_id,id)
+      alias text NOT NULL, upstream_id uuid NOT NULL, upstream_model text NOT NULL,
+      enabled boolean NOT NULL DEFAULT true, UNIQUE(workspace_id,alias), UNIQUE(workspace_id,id),
+      FOREIGN KEY(workspace_id,upstream_id) REFERENCES vacp_gateway_upstreams(workspace_id,id)
     );
+    DO $upgrade$ BEGIN
+      IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='vacp_gateway_routes'::regclass
+          AND attname='secret_cipher' AND NOT attisdropped) THEN
+        -- The original route UUID is part of the authenticated encryption binding.
+        -- Preserve it, even when distinct credentials have the same public URL.
+        ALTER TABLE vacp_gateway_routes ADD COLUMN upstream_id uuid;
+        INSERT INTO vacp_gateway_upstreams(id,workspace_id,label,base_url,secret_cipher)
+          SELECT id,workspace_id,alias,base_url,secret_cipher FROM vacp_gateway_routes;
+        UPDATE vacp_gateway_routes SET upstream_id=id;
+        ALTER TABLE vacp_gateway_routes ALTER COLUMN upstream_id SET NOT NULL,
+          ADD FOREIGN KEY(workspace_id,upstream_id) REFERENCES vacp_gateway_upstreams(workspace_id,id),
+          DROP COLUMN base_url, DROP COLUMN secret_cipher;
+      END IF;
+    END $upgrade$;
+    CREATE INDEX IF NOT EXISTS vacp_gateway_routes_upstream ON vacp_gateway_routes(workspace_id,upstream_id);
     ALTER TABLE vacp_gateway_routes
       ADD COLUMN IF NOT EXISTS context_window integer NOT NULL DEFAULT 32768,
       ADD COLUMN IF NOT EXISTS max_output_tokens integer NOT NULL DEFAULT 4096,

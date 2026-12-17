@@ -131,6 +131,8 @@ test('picker refresh coalesces concurrent reads, respects newer syncs and cannot
   assert.deepEqual(await Promise.all([web,mobile]),[1,1])
   assert.equal(host.adapter.providerInfo('vacp-a').name,'生产 · 工作空间')
   assert.equal(registry.supportsImage('vacp-a','chat'),true)
+  assert.deepEqual(registry.pickerGroups(account),[{id:'vacp-a',name:'生产 · 工作空间',models:[{id:'chat',name:'chat',supportsImage:true}]}])
+  assert.deepEqual(registry.pickerGroups({...account,token:'other'}),[])
   assert.equal(registry.hasModel(account,'vacp-a','chat'),true)
   assert.equal(registry.hasModel({...account,token:'other'},'vacp-a','chat'),false)
   assert.equal(registry.hasModel(account,'vacp-a','removed'),false)

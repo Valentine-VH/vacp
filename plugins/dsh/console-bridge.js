@@ -30,7 +30,9 @@ export async function openConsoleBridge(address,{session,origin,expiresAt}) {
     const api=name.startsWith('/api/v1/')
     if ((!api && !index && !asset) || (!api && write) || name==='/api/v1/auth/login') return deny(404)
     if (first) launch=null
-    const headers={}
+    // Keep the tunnel open until the HTTP parser has consumed the last chunk.
+    // The single-use agent still retires this connection after the response.
+    const headers={connection:'keep-alive'}
     for (const key of ['accept','content-type','content-length','last-event-id','range']) {
       if (req.headers[key]!==undefined) headers[key]=req.headers[key]
     }

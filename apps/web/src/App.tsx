@@ -1,4 +1,4 @@
-import { backendFetch } from './backendConnection'
+import { backendFetch, BackendPausedError } from './backendConnection'
 import { Suspense, useEffect, useMemo, useState } from 'react'
 import { lazyPage } from '@vacp/mobile-workbench/lazy-page'
 import { Alert, Button, Card, Empty, Form, Input, Layout, Modal, Select, Space, Spin, Table, Tabs, Tag, Typography } from 'antd'
@@ -121,7 +121,7 @@ export default function App() {
       await action()
       if (success) setNotice(success)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '请求失败')
+      if (!(cause instanceof BackendPausedError)) setError(cause instanceof Error ? cause.message : '请求失败')
       if (keepDialogOnError) throw cause
     } finally {
       setBusy(false)

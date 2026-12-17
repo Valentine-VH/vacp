@@ -49,7 +49,8 @@ export type Frame = { type: 'snapshot'; messages: Message[]; retained?: {seq:num
   | { type: 'state'; result: string }
   | { type: 'queue'; items:QueuedItem[] }
   | { type: 'commands'; items:CommandItem[] }
-export type Watch = { session: string; userId: string; writable:boolean; answerableQuestion?:string; emit: (frame: Frame) => void; end: () => void }
+export type StreamClient = { emit(frame: Frame):void; end():void }
+export type Watch = { clients:Set<StreamClient>; replay:Frame[]; bytes:number; session: string; userId: string; writable:boolean; answerableQuestion?:string; emit: (frame: Frame) => void; end: () => void }
 export type Device = Scope & {
   teamSettings?:TeamSettings; teamSync?:Promise<void>; teamCapabilities?:{files:boolean;members:boolean;delegation:boolean;nativeTeamwork:boolean;git:boolean}
   teamChange?:{id:string;finish:(settings?:TeamSettings)=>void}

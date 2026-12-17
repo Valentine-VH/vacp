@@ -65,6 +65,50 @@ test('enabled console restores a matching menu and panel, without opening a gues
   assert.equal(app.slots.has('main/vacp-console'),false)
 })
 
+test('account menu groups resources and device actions, keeping offline recovery visible',async t=>{
+  for (const remote of [true,false]) {
+    const state=[],effects=[]
+    let hook=0
+    const react={
+      createElement:(type,props,...children)=>({type,props,children:children.flat()}),
+      useState(initial){
+        const i=hook++
+        if(!(i in state))state[i]=initial
+        return [state[i],value=>{state[i]=value}]
+      },
+      useEffect(start){effects.push(start)},
+    }
+    const app=desktop({react,fetch:async url=>Response.json(url.endsWith('/services')?{services:[]}:{
+      account:{address:'https://example.test',email:'user@example.test'},
+      connection:{reachable:remote,checkedAt:Date.now()},remoteConversations:remote,workspaces:[],
+    })})
+    t.after(app.unload)
+    const page=app.renders.get('main/vacp-account')()
+    function render(){
+      hook=0
+      return page.type(page.props).children[0].children.filter(Boolean)
+    }
+    render()
+    for(const start of effects)t.after(start())
+    await nextTurn()
+    const elements=render()
+    const toggle=elements[0].children.at(-1)
+    assert.equal(toggle.props['aria-expanded'],!remote)
+    toggle.props.onClick()
+    assert.equal(render()[0].children.at(-1).props['aria-expanded'],remote)
+    const menu=elements.at(-1).children[0]
+    const [resources,devices]=menu.type(menu.props).children
+    assert.equal(resources.props['aria-label'],'空间与资源')
+    assert.equal(devices.props['aria-label'],'设备与接入')
+    const buttons=group=>group.children[1].children
+    assert.deepEqual(buttons(resources).map(btn=>btn.props.key),['models','skills','mcps','plugins'])
+    assert.deepEqual(buttons(devices).map(btn=>btn.props.key),
+      remote?['local','conversations','settings','update']:['local','settings','update'])
+    buttons(devices).find(btn=>btn.props.key==='settings').props.onClick()
+    assert.equal(render().at(-1).children[0].props.section,'settings')
+  }
+})
+
 for (const sso of [false,true]) test('reopening a guest restores the last console page and skips temporary authorization links, sso='+sso,async t=>{
   const state=[]
   let hook=0,effect,view,loaded

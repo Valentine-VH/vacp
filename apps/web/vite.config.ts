@@ -1,5 +1,6 @@
 import { defineConfig, loadEnv, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
+import { ServerResponse } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { mobilePetPacks } from '../../packages/mobile-ui/vite-pets'
 
@@ -31,7 +32,20 @@ export default defineConfig(({ mode }) => {
     server: { proxy: {
       '/api/v1/dsh-connector/': { target: api, ws: true },
       '/api/v1/mobile/secure': { target: api, ws: true },
-      '/health': api, '/api': api, '/v1': api,
+      '/health': api,
+      '/api': {
+        target: api,
+        configure(proxy) {
+          // Vite defaults to 500 on transport errors. Let the client reconnect
+          // without treating actual application errors as outages.
+          proxy.on('error', (_error, _request, response) => {
+            if (response instanceof ServerResponse && !response.headersSent && !response.writableEnded) {
+              response.writeHead(502).end()
+            }
+          })
+        },
+      },
+      '/v1': api,
     } },
   }
 })

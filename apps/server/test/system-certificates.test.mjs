@@ -242,9 +242,16 @@ test('isolated API validates certificate rotation, Android releases and Team mes
       const script=(await index.text()).match(/src="(\/assets\/[^"]+\.js)"/)?.[1]
       assert.ok(script)
       const headers={cookie:index.headers.get('set-cookie').split(';')[0]}
-      const asset=await fetch(bridge.origin+script,{headers})
-      assert.equal(asset.status,200)
-      await asset.arrayBuffer()
+      const original=await fetch(base+'dsh-console/'+script.split('/').at(-1))
+      assert.equal(original.status,200)
+      const expected=digest(Buffer.from(await original.arrayBuffer()))
+      // Each bridge request closes its upstream HTTP connection after the response.
+      // Check the last TLS records too, including concurrent WebView asset loads.
+      await Promise.all(Array.from({length:4},async ()=>{
+        const asset=await fetch(bridge.origin+script,{headers})
+        assert.equal(asset.status,200)
+        assert.equal(digest(Buffer.from(await asset.arrayBuffer())),expected)
+      }))
       const me=()=>fetch(bridge.origin+'/api/v1/auth/me',{headers})
       assert.equal((await (await me()).json()).email,email)
       await client.logout(auth.accountToken)

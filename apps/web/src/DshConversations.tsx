@@ -1,3 +1,4 @@
+import { BackendPausedError } from './backendConnection'
 import { sha256 } from 'js-sha256'
 import type { ChatReceipt } from './mobile/chat-drafts'
 import { refreshVisibleStatuses } from './dsh-status-refresh'
@@ -13,7 +14,7 @@ import type { ConversationsProps } from '@ant-design/x'
 import { ChatComposer, ChatHeading, ChatPanel, ConversationListButton, RecentConversations, useConversationList, useChatAttachments, defaultPromptItems, type ChatMessage, type ChatFileLimits, type ChatSenderRef, type ChatComposerProps } from './components/chat'
 import { agentOption, IdentitySelect } from './components/IdentitySelect'
 import { DeviceSummary } from './mobile/DeviceSummary'
-import { isAccessDenied } from './mobile/access-denied'
+import { httpStatus, isAccessDenied } from './mobile/access-denied'
 import { ListSkeleton, RecentChats } from './mobile/RecentChats'
 import { hasDraft, sessionKey, type ChatTarget, type DshTail } from './mobile/conversation-index'
 import { FormOutlined } from '@ant-design/icons'
@@ -63,7 +64,7 @@ type Frame = { type: 'snapshot'; retained?:number[]; messages: Message[]; draft:
   | { type: 'permission'; current:string }
   | { type: 'telemetry'; stats:SessionStats; trace?:TraceEntry[] }
   | { type: 'trace'; entry:TraceEntry }
-  | { type: 'state'; result: string }
+  | { type: 'state'; result: string; replay?:boolean }
   | { type: 'queue'; items:{id:string;text:string;placement:'queued'|'steering'|'context'}[] }
   | { type: 'commands'; items:DshCommand[] }
 const scopePath = (scope:string) => scope==='default' ? 'dsh-conversations' : 'workspaces/'+scope+'/dsh-conversations'
@@ -158,7 +159,7 @@ export default function DshConversations({ api,initialDevice,initialDeviceView,i
         setDirectoryMenu(undefined)
         if (compact && mobileDevice) leaveDevice()
       }
-      setError(cause instanceof Error ? cause.message : '客户端列表加载失败')
+      if(!(cause instanceof BackendPausedError)) setError(cause instanceof Error ? cause.message : '客户端列表加载失败')
     }
     finally { if (!signal.aborted) setLoading(false) }
   }, { interval: 10000, enabled: pageVisible, restartKey:source+'/'+refreshId+'/'+pullRefresh })
@@ -417,11 +418,14 @@ function ScopedChat({source,groups,workspaceId,deviceHeading,userId,device,devic
     const ids=JSON.parse(groupIds) as string[]
     const path=source+'/devices/'+encodeURIComponent(deviceId)+'/catalogue'
     const cache=deviceCatalogues.open(origin,userId,path)
+    let idle=0
     async function load() {
       const epoch = catalogueEpoch.current
       try {
         const result=await loadCatalogues<Session>(api,path,ids,cache.versions(),batch,controller.signal)
         if (controller.signal.aborted || epoch!==catalogueEpoch.current) return
+        idle=batch && result.length===ids.length && result.every(({data})=>data.available && !data.sessions)
+          ? Math.min(3,idle+1) : 0
         const readings=cache.accept(result)
         if (!readings.length) throw new Error('会话列表加载失败，请重试')
         const available=readings.filter(item=>item.data.available)
@@ -436,16 +440,21 @@ function ScopedChat({source,groups,workspaceId,deviceHeading,userId,device,devic
         })
         setError(readings.length===ids.length?'':'部分工作区暂未同步，可刷新重试')
       } catch (cause) {
+        idle=Math.min(3,idle+1)
         if (!controller.signal.aborted && epoch===catalogueEpoch.current) {
           if (isAccessDenied(cause)) {
             cache.clear()
             setCatalogue({available:false,unavailableReason:'unauthorized',sessions:[]})
             setCreateScopes({})
           }
-          setError(cause instanceof Error ? cause.message : '会话列表加载失败')
+          if(!(cause instanceof BackendPausedError)) setError(cause instanceof Error ? cause.message : '会话列表加载失败')
         }
       } finally {
-        if (!controller.signal.aborted) refresh = setTimeout(load, compact?30000:10000)
+        if (!controller.signal.aborted) {
+          // Keep live messages on SSE. Spread idle directory refreshes across clients.
+          const base=compact?30000:10000
+          refresh=setTimeout(load,base*(idle>=3?2:1)+Math.random()*1000)
+        }
       }
     }
     void load()
@@ -1135,7 +1144,7 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
         case 'state':
           setQuestion(null)
           setWaitingMessage('')
-          if (liveTurn && frame.result === 'completed') playPetCompletion()
+          if (!frame.replay && liveTurn && frame.result === 'completed') playPetCompletion()
           liveTurn = false
           setDraft('')
           setDraftReasoning('')
@@ -1178,8 +1187,9 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
       if (revision===modelRevision.current) setModelCurrent(data.current)
       if (permissionAtStart===permissionRevision.current && data.permissions?.current) setPermissionCurrent(data.permissions.current)
     }).catch(error=>{
-      if (active) {
-        setModels(undefined)
+      if (active && !(error instanceof BackendPausedError)) {
+        const status=httpStatus(error)
+        if (status && status<500 && status!==429) setModels(undefined)
         setCatalogueError(error instanceof Error?error.message:'无法读取 DSH 模型')
       }
     }).finally(()=>{if(active) setModelLoading(false)})

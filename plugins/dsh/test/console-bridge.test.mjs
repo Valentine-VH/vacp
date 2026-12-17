@@ -38,6 +38,7 @@ test('isolated console bootstraps once, streams authenticated requests and rejec
   assert.equal(seen[0].headers.cookie,undefined)
   assert.equal(seen[0].headers['x-vacp-launch'],undefined)
   assert.equal(seen[1].headers.cookie,undefined)
+  assert.equal(seen[1].headers.connection,'keep-alive')
   assert.equal(seen[2].headers.cookie,'vacp_session='+session)
   assert.equal(seen[2].headers.origin,auth.origin)
   assert.equal(seen[2].headers.authorization,undefined)

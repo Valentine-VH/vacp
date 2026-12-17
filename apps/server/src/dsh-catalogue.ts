@@ -6,6 +6,8 @@ import { canCreateIn, defaultScope, sessionView, visibleGroups, type ChatAccess,
 
 type GroupRequest = {id:string; known?:string}
 type Recent = {scope:string|null;native_session:string;sent_at:Date}
+// Only coalesce concurrent reads. Visibility and catalogue tags are evaluated per request.
+const pendingReceipts=new Map<string,Promise<Recent[]>>()
 type Entry = ReturnType<typeof sessionView> & {scope:string;lastSentAt?:number}
 type GroupResult = {
   id:string; available:boolean; unavailableReason?:'unauthorized'|'offline'
@@ -28,12 +30,16 @@ export async function readCatalogues(access:ChatAccess,id:string,online:Device[]
   }
   const sent=new Map<string,number>()
   if (names.size) {
-    const {rows}=await pool.query<Recent>(`
+    const params=[access.userId,id,[...names],scopes.has(defaultScope),[...scopes].filter(key=>key!==defaultScope)]
+    const key=digest(JSON.stringify(params))
+    const pending=pendingReceipts.get(key)??pool.query<Recent>(`
       SELECT workspace_id AS scope,native_session,max(created_at) AS sent_at FROM vacp_remote_prompts
       WHERE user_id=$1 AND device_route=$2 AND status='accepted' AND native_session=ANY($3::text[])
         AND ((workspace_id IS NULL AND $4::boolean) OR workspace_id=ANY($5::uuid[]))
       GROUP BY workspace_id,native_session
-    `,[access.userId,id,[...names],scopes.has(defaultScope),[...scopes].filter(key=>key!==defaultScope)])
+    `,params).then(result=>result.rows).finally(()=>pendingReceipts.delete(key))
+    pendingReceipts.set(key,pending)
+    const rows=await pending
     for (const row of rows) sent.set((row.scope??defaultScope)+'/'+row.native_session,row.sent_at.getTime())
   }
 

@@ -6,13 +6,13 @@
 
 **0.0.1** · React / Ant Design X · NestJS / PostgreSQL · Capacitor Android
 
-[B83 更新说明](docs/releases/b83.md) · [快速启动](#快速启动) · [功能介绍](#功能介绍) · [部署配置](#部署配置) · [Android 安装与构建](apps/mobile-android/README.md)
+[B87 更新说明](docs/releases/b87.md) · [快速启动](#快速启动) · [功能介绍](#功能介绍) · [部署配置](#部署配置) · [Android 安装与构建](apps/mobile-android/README.md)
 
 ## 功能介绍
 
 ### Chat、Team 与项目
 
-- **DSH 内置 Web 控制台。** 在支持内置浏览器的 DSH 桌面版中打开「VACP → 配置 → VACP-Console」（默认关闭）。插件构建 41 起，配套服务端和 Web 更新后，在插件登录一次即可从侧栏免密进入控制台，沿用当前账号的权限。旧登录需要退出插件后重新登录一次。页面与 API 通过插件的加密连接加载。文件下载等能力受 DSH 内置浏览器限制。
+- **DSH 内置 Web 控制台。** 在支持内置浏览器的 DSH 桌面版中打开「VACP → 本机配置 → VACP-Console」（默认关闭）。插件构建 41 起，配套服务端和 Web 更新后，在插件登录一次即可从侧栏免密进入控制台，沿用当前账号的权限。旧登录需要退出插件后重新登录一次。页面与 API 通过插件的加密连接加载。文件下载等能力受 DSH 内置浏览器限制。
 - **远程续聊。** 先选设备实例，再选该设备上已授权的 DSH 工作区，即可新建会话或继续原对话。支持流式回复、附件、模型与推理等级选择、Token 用量和执行轨迹。兼容的 DSH 插件会把待回答问题和权限审批同步到 Web 与 Android。
 - **团队协作。** 房间成员可以点名 Agent，也可按房间设置由 Leader 响应。Leader 能向同房间的 DSH 成员分派子任务并汇总结果。同一个 DSH 实例可以加入多个会话成员，各成员的 Team 上下文独立于个人 Chat。房间创建者与有权限的管理者可以改名、调整成员和 Agent 角色。[Team 多会话成员](docs/spec/team-session-membership.md) · [协作规则](docs/spec/team-collaboration.md)
 - **项目与交付。** 在「项目」处理审批、交接 Team 任务、切换本轮模型和验收交付。设备所有者可开启 Git 差异或用独立工作树分派并行任务。[任务交接与 Git 工作树](docs/spec/project-execution.md)
@@ -22,7 +22,7 @@
 
 | 功能 | 用法 |
 | --- | --- |
-| 模型网关 | 配置上游 URL、凭据和模型别名，设置默认模型、上下文窗口、输出上限与推理等级。通过 OpenAI 兼容接口访问，支持流式请求、按网关 Key 限频及用量统计。 |
+| 模型网关 | 保存平台 URL 与 API Key，拉取并批量添加模型。多个模型可共用同一平台 Key，各自设置别名、上下文窗口、输出上限与推理等级。支持默认模型、OpenAI 兼容接口、流式请求、按网关 Key 限频及用量统计。 |
 | Skill 仓库 | 从 SkillHub、ClawHub 或 ZIP 导入。Cisco Skill Scanner 异步扫描，无需人工复核的版本按策略通过，待复核版本进入审核队列。支持查看扫描结果、检测更新和撤销版本。 |
 | MCP | 管理服务地址和认证凭据，按工作空间分配资源。VACP 可代填上游凭据，客户端通过代理调用。 |
 | VACP 宿主插件 | DSH 支持账号密码或一次性授权码登录、按 DSH 工作区配置默认 Skill 和 MCP，也可以通过 `/vacp` 或 CLI 查询和使用资源。OpenCode 插件提供仓库查询与下载工具。[OpenCode 使用说明](plugins/opencode/README.md) |

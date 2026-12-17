@@ -1,10 +1,10 @@
 import { probeModel } from './gateway-probe.js'
-import { BadGatewayException, BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Header, HttpCode, Logger, NotFoundException, Param, Patch, Post, Put, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common'
+import { BadGatewayException, BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Header, HttpCode, Logger, NotFoundException, Param, Patch, Post, Put, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common'
 import type { FastifyAdapter } from '@nestjs/platform-fastify'
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
-import { pool } from './database.js'
+import { inTransaction, pool } from './database.js'
 import type { PoolClient } from 'pg'
 import { field, uuid } from './identity.js'
 import { requireWorkspaceAccess, type WorkspaceRequest } from './workspace-access.js'
@@ -48,7 +48,9 @@ function upstreamErrorCode(error: unknown): string {
     typeof cause.code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(cause.code)) return cause.code
   return error.name === 'TimeoutError' ? 'TIMEOUT' : 'UNKNOWN'
 }
-const routeColumns = `id,alias,base_url AS "baseUrl",upstream_model AS "upstreamModel",enabled,is_default AS "isDefault",
+const routeColumns = `id,alias,upstream_id AS "upstreamId",
+  (SELECT base_url FROM vacp_gateway_upstreams WHERE id=upstream_id) AS "baseUrl",
+  upstream_model AS "upstreamModel",enabled,is_default AS "isDefault",
   context_window AS "contextWindow",max_output_tokens AS "maxOutputTokens",
   compaction_headroom_tokens AS "compactionHeadroomTokens",reasoning_efforts AS "reasoningEfforts",
   supports_image AS "supportsImage"`
@@ -60,7 +62,9 @@ const activePluginKey = `(k.plugin_session_id IS NULL OR EXISTS (
   WHERE s.id=k.plugin_session_id AND s.workspace_id=k.workspace_id AND s.revoked_at IS NULL
     AND s.expires_at>now() AND (s.account_id IS NOT NULL OR (p.route_id=k.route_id AND p.rpm=k.rpm))
 ))`
-type GatewayRoute = { id:string;workspace_id:string;alias:string;base_url:string;upstream_model:string;secret_cipher:string;max_output_tokens:number }
+type StoredUpstream = { id:string;workspace_id:string;base_url:string;secret_cipher:string }
+type GatewayRoute = { id:string;workspace_id:string;alias:string;upstream_id:string;upstream_model:string;max_output_tokens:number }
+  & Pick<StoredUpstream,'base_url'|'secret_cipher'>
 type GatewayCall = GatewayRoute & { user_id:string|null; use_case:string }
 type GatewayRequest = {headers:{authorization?:string}}
 type GatewayReply = {raw:ServerResponse; code(status:number):GatewayReply; header(name:string,value:string):GatewayReply; send(body:unknown):unknown}
@@ -136,11 +140,11 @@ function seal(secret:UpstreamSecret, workspaceId:string, id:string, baseUrl:stri
   return ['v2',nonce.toString('base64url'),cipher.getAuthTag().toString('base64url'),encrypted.toString('base64url')].join('.')
 }
 
-function openSecret(route: Pick<GatewayRoute,'secret_cipher'|'workspace_id'|'id'|'base_url'>): UpstreamSecret {
+function openSecret(route: StoredUpstream & {upstream_id?:string}): UpstreamSecret {
   const [version,nonce,tag,data] = route.secret_cipher.split('.')
   if ((version !== 'v1' && version !== 'v2') || !nonce || !tag || !data) throw Error('Invalid credential')
   const decipher = createDecipheriv('aes-256-gcm',masterKey(false),Buffer.from(nonce,'base64url'))
-  decipher.setAAD(binding(route.workspace_id,route.id,route.base_url))
+  decipher.setAAD(binding(route.workspace_id,route.upstream_id??route.id,route.base_url))
   decipher.setAuthTag(Buffer.from(tag,'base64url'))
   const value = Buffer.concat([decipher.update(Buffer.from(data,'base64url')),decipher.final()]).toString('utf8')
   return version === 'v1' ? { key: value } : JSON.parse(value) as UpstreamSecret
@@ -152,7 +156,7 @@ function modelAlias(body:unknown) {
   return alias
 }
 
-type StoredRoute = GatewayRoute & {context_window:number;compaction_headroom_tokens:number;supports_image:boolean}
+type StoredRoute = Omit<GatewayRoute,'base_url'|'secret_cipher'> & {context_window:number;compaction_headroom_tokens:number;supports_image:boolean}
 
 async function changeRoute<T>(workspace:string,id:string,user:string,change:(db:PoolClient,route:StoredRoute)=>Promise<T>) {
   if (!uuid.test(id)) throw new NotFoundException()
@@ -178,7 +182,7 @@ async function changeRoute<T>(workspace:string,id:string,user:string,change:(db:
   } finally { db.release() }
 }
 
-function editUpstream(current:StoredRoute,rawUrl:string,key:string|undefined,clear:boolean) {
+function editUpstream(current:StoredUpstream,rawUrl:string,key:string|undefined,clear:boolean) {
   const {baseUrl,secret}=configureUpstream(rawUrl,key)
   if (clear && (key || secret.basic)) throw new BadRequestException('填写新认证与清除认证请选择一种')
   const sameBase=baseUrl===current.base_url
@@ -193,6 +197,9 @@ function editUpstream(current:StoredRoute,rawUrl:string,key:string|undefined,cle
     secret.basic=stored.basic
   }
   if (sameBase && !secret.search) secret.search=stored.search
+  if (sameBase && secret.search===stored.search && secret.key===stored.key && secret.basic===stored.basic) {
+    return {baseUrl,cipher:current.secret_cipher}
+  }
   return {baseUrl,cipher:seal(secret,current.workspace_id,current.id,baseUrl)}
 }
 
@@ -200,47 +207,181 @@ function upstreamFields(body: unknown) {
   return configureUpstream(field(body,'baseUrl',8,1000),secretField((body as {upstreamKey?:unknown})?.upstreamKey))
 }
 
-async function selectedUpstream(workspace: string, body: unknown, db: PoolClient | typeof pool = pool) {
-  const source = (body as {sourceRouteId?: unknown})?.sourceRouteId
-  if (source === undefined) return upstreamFields(body)
-  if (typeof source !== 'string' || !uuid.test(source)) throw new BadRequestException('无效的上游模型来源')
-  const {rows:[route]}=await db.query<GatewayRoute>(
-    'SELECT id,workspace_id,base_url,secret_cipher FROM vacp_gateway_routes WHERE workspace_id=$1 AND id=$2',
-    [workspace,source])
-  if (!route) throw new NotFoundException('找不到指定的上游模型来源')
-  return {baseUrl:route.base_url,secret:openSecret(route)}
+// An old model editor must never rotate credentials used by other routes.
+async function editLegacyConnection(db:PoolClient,route:StoredRoute,url:string|undefined,key:string|undefined,clear:boolean) {
+  const {rows:[current]}=await db.query<StoredUpstream>(
+    'SELECT * FROM vacp_gateway_upstreams WHERE workspace_id=$1 AND id=$2 FOR UPDATE',[route.workspace_id,route.upstream_id])
+  const {baseUrl,cipher}=editUpstream(current,url??current.base_url,key,clear)
+  if (current.secret_cipher===cipher) return
+  const other=await db.query('SELECT 1 FROM vacp_gateway_routes WHERE upstream_id=$1 AND id<>$2 LIMIT 1',[current.id,route.id])
+  if (other.rowCount) throw new ConflictException('多个模型共用此连接，请在「平台 Key」中修改')
+  await db.query('UPDATE vacp_gateway_upstreams SET base_url=$2,secret_cipher=$3 WHERE id=$1',[current.id,baseUrl,cipher])
 }
 
-async function addRoute(workspaceId: string, userId: string, body: unknown, accountId: string | null = null,
-  db: PoolClient | typeof pool = pool, upstream = upstreamFields(body)) {
-  const alias = modelAlias(body)
-  const { baseUrl, secret } = upstream
-  const upstreamModel = field(body,'upstreamModel',1,200)
-  const limits = modelLimits(body,true)
-  const efforts = reasoningEfforts(body) ?? []
-  const image = imageInput(body)
-  const id = randomUUID()
-  const encrypted = seal(secret,workspaceId,id,baseUrl)
-  const {rows:[route]} = await db.query(`
-    INSERT INTO vacp_gateway_routes(id,workspace_id,alias,base_url,upstream_model,secret_cipher,
-      context_window,max_output_tokens,compaction_headroom_tokens,reasoning_efforts,supports_image)
-    SELECT $1,$2,$3,$4,$5,$6,$9,$10,$11,$12,$13 WHERE vacp_can_manage_workspace($2,$7)
-    AND ($8::uuid IS NULL OR EXISTS (
-      SELECT 1 FROM vacp_plugin_accounts a WHERE a.id=$8 AND a.user_id=$7 AND a.expires_at>now()
-      AND NOT EXISTS (
-        SELECT 1 FROM vacp_plugin_workspace_revocations r WHERE r.account_id=a.id AND r.workspace_id=$2
-      )
-    )) ON CONFLICT(workspace_id,alias) DO NOTHING RETURNING ${routeColumns}
-  `,[id,workspaceId,alias,baseUrl,upstreamModel,encrypted,userId,accountId,...limits,efforts,image])
-  if (!route) throw new ConflictException('无法添加模型「'+alias+'」，别名已存在或工作空间权限已变更')
-  return route
+type Manager = {userId:string;accountId?:string}
+
+// Serialize imports and key changes per workspace, rechecking DSH revocation at write time.
+async function manage<T>(workspace:string, manager:Manager, action:(db:PoolClient)=>Promise<T>) {
+  return inTransaction(async db=>{
+    const access=await db.query(`
+      SELECT id FROM vacp_workspaces WHERE id=$1 AND vacp_can_manage_workspace($1,$2)
+        AND ($3::uuid IS NULL OR EXISTS (
+          SELECT 1 FROM vacp_plugin_accounts a JOIN vacp_members m ON m.user_id=a.user_id AND m.workspace_id=$1
+          WHERE a.id=$3 AND a.user_id=$2 AND a.plugin='dsh' AND a.expires_at>now() AND m.role IN ('owner','admin')
+            AND NOT EXISTS (SELECT 1 FROM vacp_plugin_workspace_revocations r WHERE r.account_id=a.id AND r.workspace_id=$1)
+        )) FOR NO KEY UPDATE
+    `,[workspace,manager.userId,manager.accountId??null])
+    if (!access.rowCount) throw new ForbiddenException()
+    return action(db)
+  })
+}
+
+async function listUpstreams(workspace:string) {
+  const {rows}=await pool.query(`
+    SELECT u.id,u.label,u.base_url AS "baseUrl",count(r.id)::int AS "modelCount",
+      COALESCE(array_agg(r.alias ORDER BY r.alias) FILTER (WHERE r.id IS NOT NULL),'{}') AS aliases
+    FROM vacp_gateway_upstreams u LEFT JOIN vacp_gateway_routes r ON r.workspace_id=u.workspace_id AND r.upstream_id=u.id
+    WHERE u.workspace_id=$1 GROUP BY u.id ORDER BY u.label,u.id
+  `,[workspace])
+  return rows
+}
+
+async function getUpstream(workspace:string,id:string,db:PoolClient|typeof pool=pool) {
+  if (!uuid.test(id)) throw new BadRequestException('请选择平台 Key')
+  const {rows:[upstream]}=await db.query<StoredUpstream>(
+    'SELECT id,workspace_id,base_url,secret_cipher FROM vacp_gateway_upstreams WHERE workspace_id=$1 AND id=$2',[workspace,id])
+  if (!upstream) throw new NotFoundException('找不到该工作空间的平台 Key')
+  return upstream
+}
+
+async function selectedUpstream(workspace:string,body:unknown,db:PoolClient|typeof pool=pool) {
+  const input=body as {upstreamId?:unknown;sourceRouteId?:unknown}
+  if (input?.upstreamId!==undefined) return getUpstream(workspace,field(body,'upstreamId',36,36),db)
+  if (input?.sourceRouteId===undefined) return
+  const source=field(body,'sourceRouteId',36,36)
+  if (!uuid.test(source)) throw new BadRequestException('无效的上游模型来源')
+  const {rows:[route]}=await db.query('SELECT upstream_id FROM vacp_gateway_routes WHERE workspace_id=$1 AND id=$2',[workspace,source])
+  if (!route) throw new NotFoundException('找不到指定的上游模型来源')
+  return getUpstream(workspace,route.upstream_id,db)
+}
+
+async function insertUpstream(db:PoolClient,workspace:string,label:string,body:unknown) {
+  const id=randomUUID()
+  const {baseUrl,secret}=upstreamFields(body)
+  const {rowCount}=await db.query(`
+    INSERT INTO vacp_gateway_upstreams(id,workspace_id,label,base_url,secret_cipher)
+    VALUES($1,$2,$3,$4,$5) ON CONFLICT(workspace_id,label) DO NOTHING
+  `,[id,workspace,label,baseUrl,seal(secret,workspace,id,baseUrl)])
+  if (!rowCount) throw new ConflictException('平台 Key 名称已存在')
+  return {id,label,baseUrl}
+}
+
+async function saveUpstream(workspace:string,manager:Manager,body:unknown,id?:string) {
+  const label=field(body,'label',1,80)
+  return manage(workspace,manager,async db=>{
+    if (!id) return insertUpstream(db,workspace,label,body)
+    const current=await getUpstream(workspace,id,db)
+    const input=body as {upstreamKey?:unknown;clearUpstreamAuth?:unknown}
+    const {baseUrl,cipher}=editUpstream(current,field(body,'baseUrl',8,1000),secretField(input.upstreamKey),input.clearUpstreamAuth===true)
+    try {
+      await db.query('UPDATE vacp_gateway_upstreams SET label=$3,base_url=$4,secret_cipher=$5 WHERE workspace_id=$1 AND id=$2',
+        [workspace,id,label,baseUrl,cipher])
+    } catch(error) {
+      if ((error as {code?:string}).code==='23505') throw new ConflictException('平台 Key 名称已存在')
+      throw error
+    }
+    return {id,label,baseUrl}
+  })
+}
+
+async function removeUpstream(workspace:string,manager:Manager,id:string) {
+  return manage(workspace,manager,async db=>{
+    await getUpstream(workspace,id,db)
+    try {
+      await db.query('DELETE FROM vacp_gateway_upstreams WHERE workspace_id=$1 AND id=$2',[workspace,id])
+    } catch(error) {
+      if ((error as {code?:string}).code==='23503') throw new ConflictException('仍有模型使用此平台 Key，请先更换绑定')
+      throw error
+    }
+    return {id}
+  })
+}
+
+async function importRoutes(workspace:string,manager:Manager,body:unknown,batch:boolean) {
+  const input=body as {models?:unknown;defaultAlias?:unknown} | null
+  const models=batch ? input?.models : [body]
+  if (!Array.isArray(models) || models.length<1 || models.length>50) throw new BadRequestException('每次可添加 1 至 50 个模型')
+  const aliases=models.map(modelAlias)
+  if (new Set(aliases).size!==aliases.length) throw new BadRequestException('网关模型名称不能重复')
+  const defaultAlias=batch ? input?.defaultAlias : undefined
+  if (defaultAlias!==undefined && (typeof defaultAlias!=='string'||!aliases.includes(defaultAlias))) {
+    throw new BadRequestException('默认模型必须是本次添加的模型')
+  }
+  const limits=modelLimits(body,true)
+  const efforts=reasoningEfforts(body)??[]
+  const image=imageInput(body)
+  return manage(workspace,manager,async db=>{
+    // Older clients submit the connection inline. Store it once for the whole batch.
+    const upstream=await selectedUpstream(workspace,body,db) ??
+      await insertUpstream(db,workspace,aliases[0],body)
+    const routes=[]
+    for(const [index,model] of models.entries()) {
+      const alias=aliases[index]
+      const {rows:[route]}=await db.query(`
+        INSERT INTO vacp_gateway_routes(id,workspace_id,alias,upstream_id,upstream_model,
+          context_window,max_output_tokens,compaction_headroom_tokens,reasoning_efforts,supports_image)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+        ON CONFLICT(workspace_id,alias) DO NOTHING RETURNING ${routeColumns}
+      `,[randomUUID(),workspace,alias,upstream.id,field(model,'upstreamModel',1,200),...limits,efforts,image])
+      if (!route) throw new ConflictException('无法添加模型「'+alias+'」，别名已存在')
+      routes.push(route)
+    }
+    if (defaultAlias!==undefined) {
+      await db.query('UPDATE vacp_gateway_routes SET is_default=false WHERE workspace_id=$1 AND is_default',[workspace])
+      await db.query('UPDATE vacp_gateway_routes SET is_default=true WHERE workspace_id=$1 AND alias=$2',[workspace,defaultAlias])
+    }
+    return routes
+  })
+}
+
+async function discoverModels(workspace:string,body:unknown) {
+  const upstream=await selectedUpstream(workspace,body)
+  const {baseUrl,secret}=upstream ? {baseUrl:upstream.base_url,secret:openSecret(upstream)} : upstreamFields(body)
+  const {url,headers,dispatcher} = upstreamRequest(baseUrl,secret,'models')
+  const stop = new AbortController()
+  try {
+    const request={headers,dispatcher,redirect:'error',
+      signal:AbortSignal.any([stop.signal,AbortSignal.timeout(12000)])} as const
+    const response = await fetch(url,request)
+    if (!response.ok) throw new BadGatewayException('上游模型列表返回 HTTP '+response.status)
+    if (!response.body) throw new BadGatewayException('上游模型列表为空')
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let json = '', bytes = 0
+    for (;;) {
+      const {done,value} = await reader.read()
+      if (done) break
+      bytes += value.byteLength
+      if (bytes > 1024*1024) throw new BadGatewayException('上游模型列表超过 1 MB')
+      json += decoder.decode(value,{stream:true})
+    }
+    const data: unknown = JSON.parse(json+decoder.decode())?.data
+    if (!Array.isArray(data)) throw new BadGatewayException('上游模型列表格式无效')
+    const models = data.map((entry: {id?:unknown} | null) => entry?.id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 200 &&
+        id === id.trim() && !/[\u0000-\u001f\u007f]/u.test(id))
+    return { models: [...new Set(models)].sort() }
+  } catch (error) {
+    if (error instanceof BadGatewayException) throw error
+    throw new BadGatewayException(error instanceof SyntaxError ? '上游模型列表格式无效' : '无法读取上游模型列表，请检查地址、认证和网络')
+  } finally {
+    stop.abort()
+  }
 }
 
 @Controller('api/v1/agent-plugin-auth/account/workspaces/:workspaceId/model-gateway')
 export class AgentPluginModelsController {
-  @Post('routes')
-  @Header('Cache-Control','no-store')
-  async create(@Req() req:PluginRequest,@Param('workspaceId') workspaceId:string,@Body() body:unknown) {
+  private async manager(req:PluginRequest,workspaceId:string) {
     const hash = accountHash(req)
     if (!uuid.test(workspaceId)) throw new NotFoundException()
     const {rows:[account]} = await pool.query<{id:string;userId:string}>(`
@@ -252,98 +393,95 @@ export class AgentPluginModelsController {
         )
     `,[workspaceId,hash])
     if (!account) throw new ForbiddenException('仅工作空间所有者或管理员可以配置网关模型')
-    const { id, alias } = await addRoute(workspaceId, account.userId, body, account.id)
-    return { id, alias }
+    return {accountId:account.id,userId:account.userId}
+  }
+
+  @Get('upstreams')
+  @Header('Cache-Control','no-store')
+  async upstreams(@Req() req:PluginRequest,@Param('workspaceId') workspace:string) {
+    await this.manager(req,workspace)
+    return {upstreams:await listUpstreams(workspace)}
+  }
+
+  @Post('routes')
+  @Header('Cache-Control','no-store')
+  async create(@Req() req:PluginRequest,@Param('workspaceId') workspace:string,@Body() body:unknown) {
+    const [{id,alias}]=await importRoutes(workspace,await this.manager(req,workspace),body,false)
+    return {id,alias}
+  }
+
+  @Post('upstreams')
+  async addUpstream(@Req() req:PluginRequest,@Param('workspaceId') workspace:string,@Body() body:unknown) {
+    return saveUpstream(workspace,await this.manager(req,workspace),body)
+  }
+
+  @Patch('upstreams/:id')
+  async editUpstream(@Req() req:PluginRequest,@Param('workspaceId') workspace:string,@Param('id') id:string,@Body() body:unknown) {
+    return saveUpstream(workspace,await this.manager(req,workspace),body,id)
+  }
+
+  @Delete('upstreams/:id')
+  async deleteUpstream(@Req() req:PluginRequest,@Param('workspaceId') workspace:string,@Param('id') id:string) {
+    return removeUpstream(workspace,await this.manager(req,workspace),id)
+  }
+
+  @Post('upstream-models')
+  @HttpCode(200)
+  @Header('Cache-Control','no-store')
+  async discover(@Req() req:PluginRequest,@Param('workspaceId') workspace:string,@Body() body:unknown) {
+    await this.manager(req,workspace)
+    field(body,'upstreamId',36,36)
+    return discoverModels(workspace,body)
+  }
+
+  @Post('routes/batch')
+  async createBatch(@Req() req:PluginRequest,@Param('workspaceId') workspace:string,@Body() body:unknown) {
+    const routes=await importRoutes(workspace,await this.manager(req,workspace),body,true)
+    return {count:routes.length}
   }
 }
 
 @Controller('api/v1/workspaces/:workspaceId/model-gateway')
 export class ModelGatewayAdminController {
+  @Post('upstreams')
+  async addUpstream(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Body() body:unknown) {
+    return saveUpstream(workspace,{userId:(await requireWorkspaceAccess(req,workspace,true)).id},body)
+  }
+
+  @Patch('upstreams/:id')
+  async editUpstream(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Param('id') id:string,@Body() body:unknown) {
+    return saveUpstream(workspace,{userId:(await requireWorkspaceAccess(req,workspace,true)).id},body,id)
+  }
+
+  @Delete('upstreams/:id')
+  async deleteUpstream(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Param('id') id:string) {
+    return removeUpstream(workspace,{userId:(await requireWorkspaceAccess(req,workspace,true)).id},id)
+  }
+
   @Post('upstream-models')
   @HttpCode(200)
   @Header('Cache-Control','no-store')
   async discover(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Body() body:unknown) {
     await requireWorkspaceAccess(req,workspace,true)
-    const {baseUrl,secret} = await selectedUpstream(workspace,body)
-    const {url,headers,dispatcher} = upstreamRequest(baseUrl,secret,'models')
-    const stop = new AbortController()
-    try {
-      const request={headers,dispatcher,redirect:'error',
-        signal:AbortSignal.any([stop.signal,AbortSignal.timeout(12000)])} as const
-      const response = await fetch(url,request)
-      if (!response.ok) throw new BadGatewayException('上游模型列表返回 HTTP '+response.status)
-      if (!response.body) throw new BadGatewayException('上游模型列表为空')
-      const reader = response.body.getReader()
-      const decoder = new TextDecoder()
-      let json = '', bytes = 0
-      for (;;) {
-        const {done,value} = await reader.read()
-        if (done) break
-        bytes += value.byteLength
-        if (bytes > 1024*1024) throw new BadGatewayException('上游模型列表超过 1 MB')
-        json += decoder.decode(value,{stream:true})
-      }
-      const data: unknown = JSON.parse(json+decoder.decode())?.data
-      if (!Array.isArray(data)) throw new BadGatewayException('上游模型列表格式无效')
-      const models = data.map((entry: {id?:unknown} | null) => entry?.id)
-        .filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 200 &&
-          id === id.trim() && !/[\u0000-\u001f\u007f]/u.test(id))
-      return { models: [...new Set(models)].sort() }
-    } catch (error) {
-      if (error instanceof BadGatewayException) throw error
-      throw new BadGatewayException(error instanceof SyntaxError ? '上游模型列表格式无效' : '无法读取上游模型列表，请检查地址、认证和网络')
-    } finally {
-      stop.abort()
-    }
+    return discoverModels(workspace,body)
   }
 
   @Post('routes/batch')
   async createBatch(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Body() body:unknown) {
-    const user=await requireWorkspaceAccess(req,workspace,true)
-    const input=body as {models?:unknown;defaultAlias?:unknown} | null
-    const models=input?.models
-    if (!Array.isArray(models) || models.length < 1 || models.length > 50) {
-      throw new BadRequestException('每次可添加 1 至 50 个模型')
-    }
-    const aliases=models.map(modelAlias)
-    if (new Set(aliases).size !== aliases.length) throw new BadRequestException('网关模型名称不能重复')
-    const defaultAlias=input?.defaultAlias
-    if (defaultAlias !== undefined && (typeof defaultAlias !== 'string' || !aliases.includes(defaultAlias))) {
-      throw new BadRequestException('默认模型必须是本次添加的模型')
-    }
-    const db=await pool.connect()
-    try {
-      await db.query('BEGIN')
-      const access=await db.query('SELECT id FROM vacp_workspaces WHERE id=$1 AND vacp_can_manage_workspace($1,$2) FOR NO KEY UPDATE',
-        [workspace,user.id])
-      if (!access.rowCount) throw new ForbiddenException()
-      const upstream=await selectedUpstream(workspace,body,db)
-      for (const model of models) {
-        await addRoute(workspace,user.id,{...body as object,
-          alias: field(model,'alias',1,80),upstreamModel: field(model,'upstreamModel',1,200)},null,db,upstream)
-      }
-      if (defaultAlias !== undefined) {
-        await db.query('UPDATE vacp_gateway_routes SET is_default=false WHERE workspace_id=$1 AND is_default',[workspace])
-        await db.query('UPDATE vacp_gateway_routes SET is_default=true WHERE workspace_id=$1 AND alias=$2',[workspace,defaultAlias])
-      }
-      await db.query('COMMIT')
-      return { count:models.length }
-    } catch (error) {
-      await db.query('ROLLBACK')
-      throw error
-    } finally {
-      db.release()
-    }
+    const routes=await importRoutes(workspace,{userId:(await requireWorkspaceAccess(req,workspace,true)).id},body,true)
+    return {count:routes.length}
   }
 
   @Get()
+  @Header('Cache-Control','no-store')
   async list(@Req() req:WorkspaceRequest,@Param('workspaceId') workspaceId:string) {
     await requireWorkspaceAccess(req,workspaceId,true)
-    const [routes,keys] = await Promise.all([
+    const [routes,keys,upstreams] = await Promise.all([
       pool.query(`SELECT ${routeColumns} FROM vacp_gateway_routes WHERE workspace_id=$1 ORDER BY alias`,[workspaceId]),
       pool.query(`SELECT ${keyColumns} FROM vacp_gateway_keys WHERE workspace_id=$1 ORDER BY created_at DESC,id`,[workspaceId]),
+      listUpstreams(workspaceId),
     ])
-    return {routes:routes.rows,keys:keys.rows}
+    return {routes:routes.rows,keys:keys.rows,upstreams}
   }
 
   @Put('default')
@@ -391,7 +529,7 @@ export class ModelGatewayAdminController {
   @Post('routes')
   async create(@Req() req:WorkspaceRequest,@Param('workspaceId') workspaceId:string,@Body() body:unknown) {
     const user = await requireWorkspaceAccess(req,workspaceId,true)
-    return addRoute(workspaceId,user.id,body)
+    return (await importRoutes(workspaceId,{userId:user.id},body,false))[0]
   }
 
   @Post('routes/:id/test')
@@ -399,7 +537,10 @@ export class ModelGatewayAdminController {
   async testRoute(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Param('id') id:string) {
     await requireWorkspaceAccess(req,workspace,true)
     if (!uuid.test(id)) throw new NotFoundException()
-    const {rows:[route]}=await pool.query<GatewayRoute>('SELECT * FROM vacp_gateway_routes WHERE workspace_id=$1 AND id=$2',[workspace,id])
+    const {rows:[route]}=await pool.query<GatewayRoute>(`
+      SELECT r.*,u.base_url,u.secret_cipher FROM vacp_gateway_routes r
+      JOIN vacp_gateway_upstreams u ON u.id=r.upstream_id AND u.workspace_id=r.workspace_id
+      WHERE r.workspace_id=$1 AND r.id=$2`,[workspace,id])
     if (!route) throw new NotFoundException()
     const secret=openSecret(route)
     const run=(stream:boolean)=>probeModel(route.base_url,secret,route.upstream_model,route.max_output_tokens,stream)
@@ -428,7 +569,6 @@ export class ModelGatewayAdminController {
   async edit(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Param('id') id:string,@Body() body:unknown) {
     const user=await requireWorkspaceAccess(req,workspace,true)
     const alias=modelAlias(body)
-    const rawUrl=field(body,'baseUrl',8,1000)
     const model=field(body,'upstreamModel',1,200)
     const input=body as Record<string,unknown>
     const key=secretField(input.upstreamKey)
@@ -438,13 +578,18 @@ export class ModelGatewayAdminController {
     return changeRoute(workspace,id,user.id,async(db,current)=>{
       const limits=modelLimits({contextWindow:current.context_window,maxOutputTokens:current.max_output_tokens,
         compactionHeadroomTokens:current.compaction_headroom_tokens,...input})
-      const {baseUrl,cipher}=editUpstream(current,rawUrl,key,clear)
+      let upstreamId=current.upstream_id
+      if (input.upstreamId!==undefined) {
+        upstreamId=(await getUpstream(workspace,field(body,'upstreamId',36,36),db)).id
+      } else if (input.baseUrl!==undefined) {
+        await editLegacyConnection(db,current,field(body,'baseUrl',8,1000),key,clear)
+      }
       const {rows:[route]}=await db.query(`
-        UPDATE vacp_gateway_routes SET alias=$3,base_url=$4,upstream_model=$5,secret_cipher=$6,
-          context_window=$7,max_output_tokens=$8,compaction_headroom_tokens=$9,
-          reasoning_efforts=COALESCE($10::text[],reasoning_efforts),supports_image=$11
+        UPDATE vacp_gateway_routes SET alias=$3,upstream_id=$4,upstream_model=$5,
+          context_window=$6,max_output_tokens=$7,compaction_headroom_tokens=$8,
+          reasoning_efforts=COALESCE($9::text[],reasoning_efforts),supports_image=$10
         WHERE workspace_id=$1 AND id=$2 RETURNING ${routeColumns}
-      `,[workspace,id,alias,baseUrl,model,cipher,...limits,efforts,imageInput(body,current.supports_image)])
+      `,[workspace,id,alias,upstreamId,model,...limits,efforts,imageInput(body,current.supports_image)])
       return route
     })
   }
@@ -455,17 +600,15 @@ export class ModelGatewayAdminController {
     const input = body as {enabled?:unknown;upstreamKey?:unknown} | null
     if (typeof input?.enabled !== 'boolean') throw new BadRequestException('无效启用状态')
     return changeRoute(workspaceId,id,user.id,async(db,current)=>{
-      let encrypted=current.secret_cipher
       if (input.upstreamKey!==undefined) {
-        const existing=openSecret(current)
         const key=secretField(input.upstreamKey)
         if (!key) throw new BadRequestException('请输入新的上游 Key')
-        encrypted=seal({key,search:existing.search},workspaceId,id,current.base_url)
+        await editLegacyConnection(db,current,undefined,key,false)
       }
       const {rows:[route]}=await db.query(`
-        UPDATE vacp_gateway_routes SET enabled=$3,secret_cipher=$4,is_default=is_default AND $3
+        UPDATE vacp_gateway_routes SET enabled=$3,is_default=is_default AND $3
         WHERE workspace_id=$1 AND id=$2 RETURNING ${routeColumns}
-      `,[workspaceId,id,input.enabled,encrypted])
+      `,[workspaceId,id,input.enabled])
       return route
     })
   }
@@ -580,9 +723,10 @@ export class ModelGatewayController {
     if (auth.plugin) {
       const {rows:[result]} = await pool.query<{valid:boolean;available:boolean;route:GatewayCall|null}>(`
         WITH session AS (${workspaceSession}), candidate AS (
-          SELECT r.id,r.workspace_id,r.alias,r.base_url,r.upstream_model,r.secret_cipher,r.max_output_tokens,s.user_id,
+          SELECT r.id,r.workspace_id,r.alias,r.upstream_id,u.base_url,r.upstream_model,u.secret_cipher,r.max_output_tokens,s.user_id,
             CASE s.plugin WHEN 'dsh' THEN 'DeepSeek Harness' ELSE 'OpenCode' END AS use_case
           FROM session s JOIN vacp_gateway_routes r ON r.workspace_id=s.workspace_id
+          JOIN vacp_gateway_upstreams u ON u.id=r.upstream_id AND u.workspace_id=r.workspace_id
           WHERE r.enabled AND r.alias=$2
         ), admitted AS (
           INSERT INTO vacp_gateway_plugin_rate AS rate(workspace_id,user_id,minute_bucket,minute_count)
@@ -605,11 +749,11 @@ export class ModelGatewayController {
       const {rows:[keyRoute]} = await pool.query<GatewayCall>(`
         UPDATE vacp_gateway_keys k SET minute_bucket=date_trunc('minute',now()),
           minute_count=CASE WHEN k.minute_bucket=date_trunc('minute',now()) THEN k.minute_count+1 ELSE 1 END
-        FROM vacp_gateway_routes r
+        FROM vacp_gateway_routes r JOIN vacp_gateway_upstreams u ON u.id=r.upstream_id AND u.workspace_id=r.workspace_id
         WHERE r.id=k.route_id AND k.token_hash=$1 AND k.revoked_at IS NULL AND r.enabled AND r.alias=$2
           AND ${activePluginKey}
           AND (k.minute_bucket IS DISTINCT FROM date_trunc('minute',now()) OR k.minute_count<k.rpm)
-        RETURNING r.id,r.workspace_id,r.alias,r.base_url,r.upstream_model,r.secret_cipher,r.max_output_tokens,
+        RETURNING r.id,r.workspace_id,r.alias,r.upstream_id,u.base_url,r.upstream_model,u.secret_cipher,r.max_output_tokens,
           (SELECT s.user_id FROM vacp_plugin_sessions s WHERE s.id=k.plugin_session_id) AS user_id,
           CASE (SELECT s.plugin FROM vacp_plugin_sessions s WHERE s.id=k.plugin_session_id)
             WHEN 'dsh' THEN 'DeepSeek Harness' WHEN 'opencode' THEN 'OpenCode'

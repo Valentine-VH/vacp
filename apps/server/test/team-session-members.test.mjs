@@ -171,8 +171,10 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
     }
     const [primary,next]=workers
     const route=randomUUID()
-    await pool.query(`INSERT INTO vacp_gateway_routes(id,workspace_id,alias,base_url,upstream_model,secret_cipher)
-      VALUES($1,$2,'test-dev','http://localhost','model','test')`,[route,space])
+    await pool.query(`INSERT INTO vacp_gateway_upstreams(id,workspace_id,label,base_url,secret_cipher)
+      VALUES($1,$2,'test-dev','http://localhost','test')`,[route,space])
+    await pool.query(`INSERT INTO vacp_gateway_routes(id,workspace_id,alias,upstream_model,upstream_id)
+      VALUES($1,$2,'test-dev','model',$1)`,[route,space])
     const create=async()=>api.addTask(request,space,{roomId:group,agentId:primary,title:'重构',goal:'并行重构',criteria:'保留行为'})
     const {id}=await create()
     const read=()=>api.boardTask(request,space,id)

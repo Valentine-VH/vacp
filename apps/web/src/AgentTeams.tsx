@@ -1,3 +1,4 @@
+import { BackendPausedError } from './backendConnection'
 import { useContext, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { serviceOrigin } from './service-origin'
 import { Alert, Button, Card, Drawer, Dropdown, Form, Input, List, Modal, Popconfirm, Select, Space, Switch, Tag, Typography } from 'antd'
@@ -305,7 +306,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
       }
       return 30_000
     } catch (cause) {
-      if (active() && epoch===listEpoch.current) {
+      if (active() && epoch===listEpoch.current && !(cause instanceof BackendPausedError)) {
         if(isAccessDenied(cause))dismissUnavailable()
         setRefreshError('无法刷新会话列表，正在重试')
       }
@@ -351,6 +352,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
         setMessageError('')
       },
       error(cause) {
+        if(cause instanceof BackendPausedError)return
         if(isAccessDenied(cause)){
           dismissUnavailable(selected,httpStatus(cause)===404)
           setError('会话已移除或无权访问')
@@ -365,7 +367,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
     setBusy(true)
     setError('')
     try { await action() }
-    catch (cause) { setError(cause instanceof Error ? cause.message : '操作失败') }
+    catch (cause) { if(!(cause instanceof BackendPausedError)) setError(cause instanceof Error ? cause.message : '操作失败') }
     finally { setBusy(false) }
   }
 

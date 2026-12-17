@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {backendFetch, backendAttempt, reconnectBackend, observeBackend} from '../src/backendConnection.ts'
+import {BackendPausedError, backendFetch, backendAttempt, reconnectBackend, observeBackend} from '../src/backendConnection.ts'
 
 test('concurrent Web requests share three reconnect attempts and never replay a write',async t=>{
   const events=[]
@@ -20,12 +20,19 @@ test('concurrent Web requests share three reconnect attempts and never replay a 
   })
   const read=backendFetch('/api/v1/workspaces',{method:'GET'})
   await assert.rejects(backendFetch('/api/v1/workspaces',{method:'POST'}))
-  await assert.rejects(read)
+  await assert.rejects(read,BackendPausedError)
   assert.deepEqual(events,[1,2,3,4])
-  await assert.rejects(backendFetch('/api/v1/workspaces',{method:'GET'}))
+  await assert.rejects(backendFetch('/api/v1/workspaces',{method:'GET'}),BackendPausedError)
+  await assert.rejects(backendFetch('/api/v1/workspaces',{method:'POST'}),/操作未发送/)
   assert.equal(probes,3)
   online=true
-  assert.equal(await reconnectBackend(),true)
+  const manual=reconnectBackend()
+  assert.equal(backendAttempt(),1)
+  const waiting=backendFetch('/api/v1/workspaces',{})
+  await Promise.resolve()
+  assert.equal(probes,4)
+  assert.equal(await manual,true)
+  assert.equal((await waiting).status,200)
   assert.equal(backendAttempt(),0)
   assert.equal(writes,1)
   assert.equal((await backendFetch('/api/v1/workspaces',{method:'GET'})).status,200)

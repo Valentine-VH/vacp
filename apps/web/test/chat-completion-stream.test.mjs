@@ -113,3 +113,14 @@ test('malformed or stale frames cannot complete a different session or reach a r
   assert.deepEqual(lost,[])
   assert.deepEqual(alerts,[next])
 })
+
+test('joining a shared stream skips historical completions but not the next live one',()=>{
+  const {open,send,count}=fixture()
+  open('chat')
+  send('chat',{type:'snapshot',running:true})
+  send('chat',{type:'state',result:'completed',replay:true})
+  assert.equal(count(),0)
+  send('chat',{type:'activity'})
+  send('chat',{type:'state',result:'completed'})
+  assert.equal(count(),1)
+})

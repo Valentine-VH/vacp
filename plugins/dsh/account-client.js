@@ -40,6 +40,16 @@ export function createVacpClient(serverAddress) {
     addWorkspaceModel: (accountToken, workspaceId, body) => send(
       '/account/workspaces/' + encodeURIComponent(workspaceId) + '/model-gateway/routes',
       { method: 'POST', token: accountToken, body }),
+    modelUpstreams: (token, workspace) => send('/account/workspaces/'+encodeURIComponent(workspace)+'/model-gateway/upstreams',{token}),
+    saveModelUpstream: (token, workspace, {id,...body}) => send(
+      '/account/workspaces/'+encodeURIComponent(workspace)+'/model-gateway/upstreams'+(id?'/'+encodeURIComponent(id):''),
+      {method:id?'PATCH':'POST',token,body}),
+    removeModelUpstream: (token, workspace, id) => send(
+      '/account/workspaces/'+encodeURIComponent(workspace)+'/model-gateway/upstreams/'+encodeURIComponent(id),{method:'DELETE',token}),
+    discoverModels: (token, workspace, upstreamId) => send(
+      '/account/workspaces/'+encodeURIComponent(workspace)+'/model-gateway/upstream-models',{method:'POST',token,body:{upstreamId}}),
+    importModels: (token, workspace, body) => send(
+      '/account/workspaces/'+encodeURIComponent(workspace)+'/model-gateway/routes/batch',{method:'POST',token,body}),
     listWorkspaceResources: (accountToken, workspaceId) =>
       send('/account/workspaces/' + encodeURIComponent(workspaceId) + '/resources', { token: accountToken }),
     listPlugins: (accountToken, workspaceId) =>

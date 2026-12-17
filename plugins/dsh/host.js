@@ -444,21 +444,32 @@ async function mountDesktop(ctx,runtime) {
     kind: 'exact', path: '/api/vacp-plugin/models', auth: 'required',
     async handler(req, res, peer) {
       if (!isDshOwner(ctx.connection, req, peer)) return send(res, 403, { message: '请在 DSH 所有者会话中配置模型。' })
-      if (req.method !== 'POST') return send(res, 405, { message: '请求方式无效。' })
+      if (!['GET','POST'].includes(req.method)) return send(res, 405, { message: '请求方式无效。' })
       if (req.headers['x-vacp-account-action'] !== '1') return send(res, 403, { message: '请求来源无效。' })
       const id = new URL(req.url, 'http://localhost').searchParams.get('workspace')
       if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id ?? '')) {
         return send(res, 400, { message: '请选择有效的工作空间。' })
       }
       let body
-      try { body = await readJson(req, 16384) }
+      try { if (req.method==='POST') body = await readJson(req, 65536) }
       catch { return send(res, 400, { message: '模型配置格式无效。' }) }
       return run(async () => {
         try {
           const account = await readAccount()
           if (!account) return send(res, 401, { message: '请先登录 VACP。' })
           const client = createVacpClient(account.address)
-          const route = await client.addWorkspaceModel(account.token, id, body)
+          if (req.method==='GET') return send(res,200,await client.modelUpstreams(account.token,id))
+          if (body?.action==='save' || body?.action==='remove') {
+            if ((body.action==='remove'||body.id!==undefined) && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(body.id)) {
+              return send(res,400,{message:'平台 Key 无效。'})
+            }
+            const result=body.action==='remove' ? await client.removeModelUpstream(account.token,id,body.id)
+              : await client.saveModelUpstream(account.token,id,body)
+            return send(res,200,result)
+          }
+          if (body?.action==='discover') return send(res,200,await client.discoverModels(account.token,id,body.upstreamId))
+          const route = body?.models ? await client.importModels(account.token,id,body)
+            : await client.addWorkspaceModel(account.token, id, body)
           try {
             const workspaces = await client.listWorkspaces(account.token)
             await sync(account, workspaces)
@@ -467,7 +478,10 @@ async function mountDesktop(ctx,runtime) {
             return send(res, 201, { ...route, message: '模型已保存到 VACP，请点击「同步模型」刷新。' })
           }
         } catch (error) {
-          if ([400, 401, 403, 409].includes(error?.status)) return send(res, error.status, { message: error.message })
+          if ([400, 401, 403, 404, 409].includes(error?.status) || (body?.action==='discover' && error?.status===502)) {
+            return send(res, error.status, { message: error.message })
+          }
+          if (req.method==='GET'||body?.action==='discover') return send(res,502,{message:'无法读取平台或模型，请检查服务连接。'})
           return send(res, 502, { message: '无法确认配置结果，请先同步模型再重试。' })
         }
       })

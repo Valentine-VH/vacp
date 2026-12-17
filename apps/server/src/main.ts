@@ -82,7 +82,7 @@ adapter.getInstance().addHook('onRequest', async (request, reply) => {
       request.url === '/api/v1/agent-plugin-auth/account/session' ||
       request.url === '/api/v1/agent-plugin-auth/account/instance' ||
       /^\/api\/v1\/agent-plugin-auth\/account\/workspaces\/[\da-f-]+\/session$/i.test(request.url) ||
-      /^\/api\/v1\/agent-plugin-auth\/account\/workspaces\/[\da-f-]+\/model-gateway\/routes$/i.test(request.url) ||
+      /^\/api\/v1\/agent-plugin-auth\/account\/workspaces\/[\da-f-]+\/model-gateway\/(routes(\/batch)?|upstream-models|upstreams(\/[\da-f-]+)?)$/i.test(request.url) ||
       /^\/api\/v1\/agent-plugin-auth\/account\/workspaces\/[\da-f-]+\/instances\/[\da-f-]+\/tags$/i.test(request.url) ||
       /^\/api\/v1\/agent-plugin-auth\/mcps\/[\da-f-]+$/i.test(request.url) ||
       ['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return

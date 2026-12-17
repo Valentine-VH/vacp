@@ -1,3 +1,4 @@
+import { BackendPausedError } from '../backendConnection'
 import { useNativeBack, useServiceRecovering, AppearanceSettings } from '@vacp/mobile-ui'
 import { Suspense, useCallback, useContext, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Form, Input, Modal } from 'antd'
@@ -121,6 +122,7 @@ export default function WorkbenchPages({user,transport,api:serviceApi,service,ma
       setError('')
     }).catch(e=>{
       if(!live)return
+      if(e instanceof BackendPausedError)return
       if(isAccessDenied(e))applySpaces([])
       setError(reason(e))
     }).finally(()=>{if(live)setLoading(false)})

@@ -2,7 +2,8 @@ window.__ModuleLoader__.load({
   id: '@vacp/dsh-vacp',
   factory(require) {
     const { createElement: h, Fragment, useEffect, useRef, useState, useSyncExternalStore } = require('react')
-    const { Button, Input, IconLinkOutlineRegular } = require('@deepseek-ai/dsh-client-ui-primitives')
+    const ui = require('@deepseek-ai/dsh-client-ui-primitives')
+    const { Button, Input, IconLinkOutlineRegular } = ui
     const path = '/api/vacp-plugin/account'
     const panelId = 'vacp-account'
     const consoleId = 'vacp-console'
@@ -287,6 +288,7 @@ window.__ModuleLoader__.load({
       }
 
       return h('section', { className: 'vacp-resource-list', 'aria-label': label },
+        h('h2', null, label),
         h('div', { className: 'vacp-resource-toolbar' },
           h('label', { className: 'vacp-field' },
             h('span', null, '工作空间'),
@@ -467,6 +469,7 @@ window.__ModuleLoader__.load({
         } }, '复制识别号'),
         copyStatus && h('span', { role: 'status', className: 'vacp-muted' }, copyStatus))
       return h('section', { className: 'vacp-resource-list', 'aria-label': 'Chat / Team 授权' },
+        h('h2', null, 'Chat / Team 授权'),
         instanceView,
         confirmation?.id===id && h('dialog',{ref:dialog,'aria-labelledby':'vacp-share-confirm',onCancel:()=>setConfirmation(null),
           className:'vacp-share-confirm'},
@@ -571,62 +574,187 @@ window.__ModuleLoader__.load({
         error && h('p', { role: 'alert', className: 'vacp-notice' }, error))
     }
 
-    function WorkspaceModels({ workspaces, navigation, syncing, refresh, updated }) {
-      const [selected, setSelected] = useState('')
-      const [editing, setEditing] = useState(false)
-      const [saving, setSaving] = useState(false)
-      const [notice, setNotice] = useState('')
-      const [error, setError] = useState('')
-      const workspace = workspaces.find(item => item.id === selected) ?? workspaces[0]
-      if (!workspace) return h('p', { className: 'vacp-card vacp-muted' }, '此账号暂时没有可用的工作空间。')
-      const canManage = ['owner', 'admin'].includes(workspace.role)
-      async function save(event) {
-        event.preventDefault()
-        const form = event.currentTarget
-        const body = Object.fromEntries(new FormData(form))
-        form.elements.upstreamKey.value = ''
-        setSaving(true)
-        setError('')
-        setNotice('')
-        try {
-          const result = await request('POST', body, undefined,
-            '/api/vacp-plugin/models?workspace=' + encodeURIComponent(workspace.id))
-          if (result.workspaces) updated(result)
-          setEditing(false)
-          setNotice(result.message ?? ('已添加 ' + result.alias + '。请在 DSH 模型选择器中选择它。'))
-        } catch (error) { setError(error.message) }
-        finally { setSaving(false) }
+    function ModelPicker({ url, upstream, saving, save, cancel }) {
+      const [models,setModels]=useState([])
+      const [selected,setSelected]=useState([])
+      const [search,setSearch]=useState('')
+      const [revision,reload]=useState(0)
+      const [loading,setLoading]=useState(true)
+      const [error,setError]=useState('')
+      useEffect(()=>{
+        const controller=new AbortController()
+        setLoading(true);setError('');setModels([])
+        request('POST',{action:'discover',upstreamId:upstream.id},controller.signal,url)
+          .then(data=>{if(!controller.signal.aborted)setModels(data.models)})
+          .catch(cause=>{if(!controller.signal.aborted)setError(cause.message)})
+          .finally(()=>{if(!controller.signal.aborted)setLoading(false)})
+        return ()=>controller.abort()
+      },[url,upstream.id,revision])
+      const query=search.trim()
+      const filtered=models.filter(id=>id.toLowerCase().includes(query.toLowerCase()))
+      const selectedIds=new Set(selected.map(row=>row.upstreamModel))
+      function toggle(id) {
+        setSelected(rows=>rows.some(row=>row.upstreamModel===id) ? rows.filter(row=>row.upstreamModel!==id)
+          : [...rows,{upstreamModel:id,alias:/^[\w./:-]{1,80}$/.test(id)?id:''}])
       }
-      const modelField = (label, props) => h('label', { className: 'vacp-field' },
-        h('span', null, label), h(Input, { className:'vacp-text-input', required: true, ...props }))
-      return h('section', { className: 'vacp-resource-list', 'aria-label': '工作空间模型' },
-        h('div', { className: 'vacp-section-heading' },
-          h('h2', null, '工作空间模型'),
-          h(Button, { variant: 'ghost', size: 'sm', disabled: saving || syncing, onClick: refresh }, '同步模型')),
-        h('label', { className: 'vacp-field' },
-          h('span', null, '工作空间'),
-          h('select', { value: workspace.id, disabled: saving, onChange: event => {
-            setSelected(event.target.value); setEditing(false); setNotice(''); setError('')
-          } }, workspaces.map(item => h('option', { key: item.id, value: item.id }, item.name)))),
-        h('p', { className: 'vacp-muted' }, '从 DSH 模型选择器的「VACP · ' + workspace.name + '」分组使用这些模型，请求经 VACP 网关转发。'),
-        h(PagedResourceList, { key: workspace.id, label: '工作空间模型', items: workspace.models,
-          renderItem: model => h('li', { key: model }, h('strong', { className: 'vacp-workspace-name' }, model)) },
-          h('p', { className: 'vacp-muted' }, canManage ? '当前工作空间还没有启用的模型。' : '当前工作空间还没有启用的模型，请联系空间管理员添加。')),
-        h('div', { className: 'vacp-resource-toolbar' },
-          canManage && !editing && h(Button, { variant: 'primary', disabled: syncing, onClick: () => { setEditing(true); setNotice('') } }, '添加网关模型'),
-          workspace.models.length > 0 && h(Button, { variant: 'outline', disabled: saving, onClick: () => navigation.startSession() }, '新建 DSH 会话')),
-        notice && h('p', { role: 'status', className: 'vacp-muted' }, notice),
-        error && h('p', { role: 'alert', className: 'vacp-notice' }, error),
-        canManage && editing && h('form', { key: workspace.id, className: 'vacp-card vacp-form', onSubmit: save },
-          h('fieldset', { disabled: saving },
-            modelField('网关模型别名', { name: 'alias', placeholder: 'team-chat', maxLength: 80 }),
-            modelField('上游 Base URL', { name: 'baseUrl', type: 'url', placeholder: 'https://api.deepseek.com/v1', maxLength: 1000 }),
-            modelField('上游模型名', { name: 'upstreamModel', placeholder: '填写上游提供的模型 ID', maxLength: 200 }),
-            modelField('上游 API Key（可选）', { name: 'upstreamKey', type: 'password', required: false, autoComplete: 'new-password', maxLength: 4096 }),
-            h('p', { className: 'vacp-muted' }, '支持公网 HTTP / HTTPS 和查询参数。使用 URL Basic 认证时，API Key 留空。'),
-            h('div', { className: 'vacp-resource-toolbar' },
-              h(Button, { variant: 'primary', type: 'submit' }, saving ? '正在保存…' : '保存到 VACP'),
-              h(Button, { variant: 'ghost', type: 'button', onClick: () => { setEditing(false); setError('') } }, '取消')))))
+      return h('form',{className:'vacp-resource-list',onSubmit:event=>{
+        event.preventDefault()
+        if (selected.length) void save({upstreamId:upstream.id,models:selected})
+      }},
+        h('div',{className:'vacp-section-heading'},
+          h('strong',null,loading?'正在拉取模型…':'可用模型 · '+models.length),
+          h(Button,{size:'sm',variant:'outline',disabled:saving||loading,onClick:()=>reload(n=>n+1)},'重新拉取')),
+        error && h('p',{className:'vacp-notice',role:'alert'},error+' 也可手动输入模型 ID。'),
+        h(Input,{className:'vacp-text-input',value:search,disabled:saving,maxLength:200,'aria-label':'搜索或输入模型 ID',
+          placeholder:'搜索或输入模型 ID',onChange:e=>setSearch(e.target.value),
+          onKeyDown:e=>{if(e.key==='Enter')e.preventDefault()}}),
+        filtered.length>0 && h('div',{className:'vacp-model-options',role:'group','aria-label':'可用模型'},
+          filtered.map(id=>h('label',{key:id},h('input',{type:'checkbox',checked:selectedIds.has(id),
+            disabled:saving||(!selectedIds.has(id)&&selected.length>=50),onChange:()=>toggle(id)}),id))),
+        !loading && !filtered.length && !query && !error && h('p',{className:'vacp-muted'},'该平台未返回模型，可手动输入模型 ID。'),
+        query && !models.includes(query) && !selectedIds.has(query) && h('div',null,
+          h(Button,{variant:'outline',disabled:saving||selected.length>=50,onClick:()=>{toggle(query);setSearch('')}},'手动添加「'+query+'」')),
+        selected.length>0 && h('strong',null,'网关模型别名 · 已选 '+selected.length+' / 50'),
+        selected.map(({upstreamModel,alias})=>h('div',{className:'vacp-resource-toolbar',key:upstreamModel},
+          h('label',{className:'vacp-field'},upstreamModel,
+            h(Input,{className:'vacp-text-input',value:alias,required:true,maxLength:80,disabled:saving,
+              placeholder:'输入网关模型别名',onChange:e=>{
+                const value=e.target.value
+                setSelected(rows=>rows.map(row=>row.upstreamModel===upstreamModel?{...row,alias:value}:row))
+              }})),
+          h(Button,{disabled:saving,onClick:()=>toggle(upstreamModel)},'移除'))),
+        h('div',{className:'vacp-resource-toolbar'},
+          h(Button,{type:'submit',variant:'primary',disabled:saving||!selected.length},saving?'保存中…':'添加所选模型'),
+          h(Button,{disabled:saving,onClick:cancel},'取消')))
+    }
+
+    function UpstreamEditor({ upstream, saving, save, cancel }) {
+      return h('form',{className:'vacp-card vacp-form',onSubmit:event=>{
+        event.preventDefault()
+        const form=event.currentTarget
+        const data=Object.fromEntries(new FormData(form))
+        form.elements.upstreamKey.value=''
+        void save({action:'save',id:upstream.id,...data,clearUpstreamAuth:data.clearUpstreamAuth==='on'})
+      }},h('fieldset',{disabled:saving},
+        h('label',{className:'vacp-field'},'平台 Key 名称',
+          h(Input,{className:'vacp-text-input',required:true,name:'label',defaultValue:upstream.label,maxLength:80,placeholder:'例如：生产环境'})),
+        h('label',{className:'vacp-field'},'平台 Base URL',
+          h(Input,{className:'vacp-text-input',required:true,name:'baseUrl',defaultValue:upstream.baseUrl,maxLength:1000,
+            type:'url',autoComplete:'off',placeholder:'https://api.example.com/v1'})),
+        h('label',{className:'vacp-field'},'平台 API Key',
+          h(Input,{className:'vacp-text-input',type:'password',autoComplete:'new-password',name:'upstreamKey',maxLength:4096,
+            placeholder:upstream.id?'同源地址留空保留原 Key':'无需认证或使用 URL Basic 认证时可留空'})),
+        upstream.id && h('label',null,h('input',{type:'checkbox',name:'clearUpstreamAuth'}),' 移除现有 Key / Basic 认证'),
+        h('p',{className:'vacp-muted'},upstream.modelCount?'修改后将同时影响绑定的 '+upstream.modelCount+' 个模型。'
+          :'由 VACP 服务端加密保存凭据。同一工作空间的多个模型可共用此 Key。'),
+        h('div',{className:'vacp-card-actions'},
+          h(Button,{variant:'primary',type:'submit'},upstream.id?'保存更改':'保存并拉取模型'),
+          h(Button,{type:'button',onClick:cancel},'取消'))))
+    }
+
+    function WorkspaceModels({ workspaces, navigation, syncing, refresh, updated }) {
+      const [selected,setSelected]=useState('')
+      const [saving,setSaving]=useState(false)
+      const workspace=workspaces.find(item=>item.id===selected)??workspaces[0]
+      if (!workspace) return h('p',{className:'vacp-card vacp-muted'},'此账号暂时没有可用的工作空间。')
+      return h('section',{className:'vacp-resource-list','aria-label':'工作空间模型'},
+        h('div',{className:'vacp-section-heading'},
+          h('h2',null,'模型网关'),
+          h(Button,{size:'sm',disabled:saving||syncing,onClick:refresh},'同步模型')),
+        h('label',{className:'vacp-field'},'工作空间',
+          h('select',{value:workspace.id,disabled:saving,onChange:event=>setSelected(event.target.value)},
+            workspaces.map(item=>h('option',{key:item.id,value:item.id},item.name)))),
+        h(WorkspaceGateway,{key:workspace.id,workspace,navigation,saving,setSaving,syncing,updated}))
+    }
+
+    function WorkspaceGateway({ workspace, navigation, saving, setSaving, syncing, updated }) {
+      const canManage=['owner','admin'].includes(workspace.role)
+      const url='/api/vacp-plugin/models?workspace='+encodeURIComponent(workspace.id)
+      const [tab,setTab]=useState('models')
+      const [upstreams,setUpstreams]=useState()
+      const [revision,refresh]=useState(0)
+      const [editor,setEditor]=useState(null)
+      const [removing,setRemoving]=useState('')
+      const [source,setSource]=useState('')
+      const [error,setError]=useState('')
+      const [notice,setNotice]=useState('')
+      const [loadError,setLoadError]=useState('')
+      const upstream=upstreams?.find(item=>item.id===source)
+      const platformFor=new Map()
+      if (canManage) for (const item of upstreams??[]) {
+        for (const alias of item.aliases??[]) platformFor.set(alias,item.label)
+      }
+      useEffect(()=>{
+        if (!canManage) return
+        const controller=new AbortController()
+        setLoadError('')
+        request('GET',undefined,controller.signal,url).then(result=>{
+          if (!controller.signal.aborted) setUpstreams(result.upstreams)
+        }).catch(cause=>{if (!controller.signal.aborted)setLoadError(cause.message)})
+        return ()=>controller.abort()
+      },[url,canManage,revision,workspace])
+      function open(next,id='') {
+        setTab(next);setSource(id);setError('');setNotice('');setRemoving('');setEditor(null)
+      }
+      async function save(body) {
+        setSaving(true);setError('');setNotice('')
+        try {
+          const result=await request('POST',body,undefined,url)
+          if (body.models) {
+            if (result.workspaces) updated(result)
+            open('models')
+            setNotice(result.message??('已添加 '+result.count+' 个模型。'))
+          } else if (body.action==='remove') {
+            setUpstreams(items=>items.filter(item=>item.id!==body.id))
+            open('keys')
+          } else {
+            setUpstreams(items=>[...(items??[]).filter(item=>item.id!==result.id),{...editor,...result}])
+            open(body.id?'keys':'models',body.id?'':result.id)
+            setNotice('平台 Key 已保存。')
+          }
+          refresh(n=>n+1)
+        } catch(cause){setError(cause.message)} finally {setSaving(false)}
+      }
+      const active=canManage?tab:'models'
+      return h(Fragment,null,
+        canManage && h('nav',{className:'vacp-gateway-tabs','aria-label':'模型网关'},
+          [['models','模型'],['keys','平台 Key']].map(([id,label])=>h('button',{key:id,type:'button',
+            'aria-pressed':active===id,disabled:saving,onClick:()=>{if(active!==id)open(id)}},label))),
+        canManage && loadError && h('div',{role:'alert',className:'vacp-notice'},loadError,' ',
+          h(Button,{size:'sm',onClick:()=>refresh(n=>n+1)},'重试')),
+        error && h('p',{className:'vacp-notice',role:'alert'},error),
+        notice && h('p',{className:'vacp-muted',role:'status'},notice),
+        active==='keys' ? (editor
+          ? h(UpstreamEditor,{upstream:editor,saving,save,cancel:()=>open('keys')})
+          : h(Fragment,null,
+            h('div',{className:'vacp-section-heading'},h('strong',null,'平台连接'),
+              h(Button,{variant:'primary',disabled:saving,onClick:()=>{open('keys');setEditor({})}},'添加平台 Key')),
+            upstreams?.length===0 && h('p',{className:'vacp-muted'},'保存平台地址和 Key 后，即可按需拉取模型。'),
+            upstreams?.map(item=>h('div',{key:item.id,className:'vacp-card vacp-resource-list'},
+              h('div',null,h('strong',null,item.label),h('p',{className:'vacp-muted'},item.baseUrl+' · 已绑定 '+item.modelCount+' 个模型')),
+              removing===item.id ? h('div',{className:'vacp-card-actions'},'删除此平台 Key？',
+                h(Button,{disabled:saving,onClick:()=>save({action:'remove',id:item.id})},'确认删除'),
+                h(Button,{disabled:saving,onClick:()=>setRemoving('')},'取消'))
+              : h('div',{className:'vacp-card-actions'},
+                h(Button,{variant:'outline',disabled:saving,onClick:()=>open('models',item.id)},'拉取模型'),
+                h(Button,{disabled:saving,onClick:()=>{open('keys');setEditor(item)}},'编辑'),
+                h(Button,{disabled:saving||item.modelCount>0,title:item.modelCount?'请先在 Web 更换所有绑定模型的平台 Key':undefined,
+                  onClick:()=>setRemoving(item.id)},'删除'))))))
+          : canManage && upstream ? h(Fragment,null,
+            h('label',{className:'vacp-field'},'平台 Key',
+              h('select',{value:source,disabled:saving,onChange:e=>open('models',e.target.value)},
+                upstreams.map(item=>h('option',{key:item.id,value:item.id},item.label+' · '+item.baseUrl)))),
+            h(ModelPicker,{key:source,url,upstream,saving,save,cancel:()=>open('models')}))
+          : h(Fragment,null,
+            h(PagedResourceList,{label:'工作空间模型',items:workspace.models,
+              renderItem:model=>h('li',{key:model},h('strong',{className:'vacp-workspace-name'},model),
+                platformFor.has(model) && h('small',{className:'vacp-muted'},'平台 Key · '+platformFor.get(model)))},
+              h('p',{className:'vacp-muted'},canManage?'当前工作空间还没有启用的模型。':'当前工作空间还没有启用的模型，请联系空间管理员添加。')),
+            h('div',{className:'vacp-resource-toolbar'},
+              canManage && h(Button,{variant:'primary',disabled:syncing||(!upstreams&&!loadError),
+                onClick:()=>{if (upstreams?.length) open('models',upstreams[0].id)
+                  else {open('keys');setEditor({})}}},upstreams?.length===0?'添加平台 Key':'添加网关模型'),
+              workspace.models.length>0 && h(Button,{variant:'outline',onClick:()=>navigation.startSession()},'新建 DSH 会话'))))
     }
 
     function AuthorizationCodeFields({ address, field }) {
@@ -946,6 +1074,34 @@ window.__ModuleLoader__.load({
         error && h('div',{role:'alert',className:'vacp-notice'},error,' ',h(Button,{disabled:busy,onClick:()=>setRetry(n=>n+1)},'重新读取')))
     }
 
+    function AccountMenu({ section, select, remote, updateAvailable }) {
+      const resources = [
+        ['models', '模型网关', ui.IconLayersOutlineRegular],
+        ['skills', '技能仓库', ui.IconSkillOutlineRegular],
+        ['mcps', 'MCP 仓库', ui.IconApiOutlineRegular],
+        ['plugins', '插件仓库', ui.IconPluginPinwheelOutlineRegular],
+      ]
+      const device = [
+        ['local', '本地接入', ui.IconFolderOpenOutlineRegular],
+        ...(remote ? [['conversations', 'Chat / Team 授权', ui.IconShieldOutlineRegular]] : []),
+        ['settings', '本机配置', ui.IconSettingsOutlineRegular],
+        ['update', '版本更新', ui.IconRefreshOutlineRegular],
+      ]
+      function group(title, items) {
+        return h('div', { className:'vacp-menu-group', role:'group', 'aria-label':title },
+          h('h2', null, title),
+          h('div', { className:'vacp-menu-items' }, items.map(([id, label, Icon]) =>
+            h('button', { key:id, type:'button', 'aria-pressed':section===id, onClick:()=>select(id) },
+              Icon && h(Icon, { size:17, 'aria-hidden':true }),
+              id==='conversations' ? h(Fragment, null,
+                h('span', { className:'vacp-full-label' }, label),
+                h('span', { className:'vacp-short-label', title:label }, '协作授权')) : label,
+              id==='update' && updateAvailable && h('span', { className:'vacp-update-dot', role:'img', 'aria-label':'有新版', title:'有新版' })))))
+      }
+      return h('nav', { className:'vacp-menu', 'aria-label':'VACP 资源' },
+        group('空间与资源', resources), group('设备与接入', device))
+    }
+
     function AccountPage({ panel = false, navigation }) {
       const [state, setState] = useState()
       const [busy, setBusy] = useState(true)
@@ -964,6 +1120,7 @@ window.__ModuleLoader__.load({
       const [pin,setPin]=useState('')
       const [revision,refreshServices]=useState(0)
       const [services,setServices]=useState([])
+      const [servicesOpen,setServicesOpen]=useState()
       useEffect(()=>{
         const controller=new AbortController()
         request('GET',undefined,controller.signal,path+'/services')
@@ -981,6 +1138,7 @@ window.__ModuleLoader__.load({
           setLoginRoute(undefined)
           setPin(services.find(service=>service.address===target)?.fingerprint || '')
           setSection('models')
+          setServicesOpen(undefined)
           setUpdateAvailable(false)
           setState(undefined)
           load()
@@ -1050,6 +1208,7 @@ window.__ModuleLoader__.load({
           setMessage(data.message ?? '')
           setUpdateAvailable(false)
           setSection('models')
+          setServicesOpen(undefined)
         }
         catch (error) { setMessage(error.message) }
         finally { setBusy(false) }
@@ -1058,53 +1217,30 @@ window.__ModuleLoader__.load({
       const messageView = message && h('p', { className: 'vacp-notice', role: 'status' }, message)
       const field = (label, props) => h('label', { className: 'vacp-field' },
         h('span', null, label), h(Input, { className:'vacp-text-input', required: true, ...props }))
+      const account = state?.account
+      const offline = state?.connection?.reachable === false
+      const expanded = servicesOpen ?? (!account || offline)
+      const currentService = services.find(service => service.current)
 
       let content
       if (!state) {
         content = h('div', { className: 'vacp-card' }, messageView,
           busy ? h('p', { role: 'status' }, '正在读取登录状态…')
             : h(Button, { variant: 'outline', onClick: () => load() }, '重试'))
-      } else if (state.account) {
+      } else if (account) {
         content = h('div', { className: 'vacp-account' },
-          h('section', { className: 'vacp-card vacp-session', 'aria-label': '当前账号' },
-            h('div', null,
-              h('span', { className: 'vacp-status' }, state.connection?.reachable===false?'已保存账号':'已登录'),
-              h('p', { className: 'vacp-email' }, state.account.email),
-              h('p', { className: 'vacp-muted' }, state.account.address),
-              state.account.encrypted && h('p', {className:'vacp-status'},'已启用指纹校验加密')),
-            h(Button, { variant: 'outline', disabled: busy, onClick: () => change('DELETE') }, '退出 VACP')),
-          state.connection && h('details',{className:'vacp-card vacp-connection'},
-            h('summary',null,'服务器连接 · '+(state.connection.reachable?'已连接':'无法连接')),
-            h('div',{className:'vacp-connection-body'},
-              h('p',null,'服务地址：'+state.account.address),
-              h('p',null,'通信方式：'+(state.account.encrypted?'TLS · 固定证书指纹':state.account.address.startsWith('https:')?'HTTPS':'HTTP')),
-              h('p',null,'Chat 通道：'+(state.connection.channels?.total ? state.connection.channels.online+' / '+state.connection.channels.total+' 在线' : '未建立')),
-              h('p',null,'实例识别号：'+state.instanceId),
-              h('p',null,'最近检查：'+new Date(state.connection.checkedAt).toLocaleTimeString()),
-              h(Button,{variant:'outline',disabled:busy,onClick:()=>load()},'刷新连接信息'))),
-          messageView,
-          h('form', {className:'vacp-card vacp-form',onSubmit(event){
-            event.preventDefault()
-            void change('PUT',Object.fromEntries(new FormData(event.currentTarget)))
-          }}, h('fieldset',{disabled:busy},
-            field('证书 SHA-256 指纹',{name:'fingerprint',placeholder:'填写管理员提供的新指纹',autoComplete:'off'}),
-            h(Button,{type:'submit',variant:'outline'},'更新证书指纹'))),
-          h('nav', { className: 'vacp-resources-nav', 'aria-label': 'VACP 资源' },
-            [['models', '模型'], ['skills', '技能仓库'], ['mcps', 'MCP 仓库'], ['local', '本地接入'], ['plugins', '插件仓库'],
-              ['update', updateAvailable ? '版本更新 · 有新版' : '版本更新'],
-              ...(state.remoteConversations ? [['conversations', 'Chat / Team 授权']] : []),['settings','配置']].map(([id, label]) =>
-              h(Button, { key: id, variant: section === id ? 'outline' : 'ghost',
-                'aria-pressed': section === id, onClick: () => setSection(id) }, label))),
-          section === 'settings' ? h(Fragment,null,h(DesktopSettings),
-            state.remoteConversations && h(ConversationSharing,{workspaces:state.workspaces,configOnly:true}),
-            h(AgentTags,{key:state.account.address,workspaces:state.workspaces}))
-            : section === 'models' ? h(WorkspaceModels, { workspaces: state.workspaces, navigation,
-            syncing: busy, refresh: () => load(), updated: setState })
-            : section === 'local' ? h(LocalWorkspaceResources,{workspaces:state.workspaces})
-            : section === 'conversations' ? h(ConversationSharing, { workspaces: state.workspaces, instanceId: state.instanceId })
+          h(AccountMenu, { section, select:setSection, remote:state.remoteConversations, updateAvailable }),
+          h('div', { className:'vacp-view' },
+            section === 'settings' ? h(Fragment,null,h('h2',null,'本机配置'),h(DesktopSettings),
+              state.remoteConversations && h(ConversationSharing,{workspaces:state.workspaces,configOnly:true}),
+              h(AgentTags,{key:account.address,workspaces:state.workspaces}))
+              : section === 'models' ? h(WorkspaceModels, { workspaces: state.workspaces, navigation,
+                syncing: busy, refresh: () => load(), updated: setState })
+              : section === 'local' ? h(LocalWorkspaceResources,{workspaces:state.workspaces})
+              : section === 'conversations' ? h(ConversationSharing, { workspaces: state.workspaces, instanceId: state.instanceId })
               : section !== 'update' && h(WorkspaceResources, { workspaces: state.workspaces, kind: section }),
-          h('div', { hidden: section !== 'update' },
-            h(PluginUpdate, { workspaces: state.workspaces, address: state.account.address, onAvailable: setUpdateAvailable })))
+            h('div', { hidden: section !== 'update' },
+              h(PluginUpdate, { workspaces: state.workspaces, address: account.address, onAvailable: setUpdateAvailable }))))
       } else {
         const loginAddress = address ?? state.presetAddressForLogin ?? state.presetAddress ?? ''
         const serviceOrigin = /^https?:\/\/[^/?#@\\\s]+\/?$/i.test(loginAddress) && URL.canParse(loginAddress)
@@ -1147,24 +1283,38 @@ window.__ModuleLoader__.load({
           browser && h('small',{className:'vacp-muted'},'开启 VACP-Console 后，可在此设备以当前账号免登录访问控制台，包含已有管理权限。'),
           h(Button, { variant: 'primary', type: 'submit' }, busy ? '正在登录…' : '登录 VACP')))
         content=h(Fragment,null,h('nav',{className:'vacp-resources-nav','aria-label':'本机 VACP'},
-          ...[['models','登录'],['settings','配置']].map(([id,label])=>h(Button,{key:id,
+          ...[['models','登录'],['settings','本机配置']].map(([id,label])=>h(Button,{key:id,
             variant:section===id?'outline':'ghost','aria-pressed':section===id,onClick:()=>setSection(id)},label))),
           section==='settings'?h(DesktopSettings):h(Fragment,null,content,h(SignedOutUpdate,{key:[serviceOrigin,pin,routeMode].join('|'),origin:serviceOrigin,
             pin,routeMode,version:state.pluginVersion,build:state.pluginBuild})))
       }
 
       return h('section', { className: panel ? 'vacp-page vacp-page-panel' : 'vacp-page' },
-        h('div', { className: 'vacp-content' },
-          h('header', { className: 'vacp-header' },
+        h('div', { className: 'vacp-content' + (account ? ' vacp-signed-in' : '') },
+          h('header', { className: 'vacp-header', 'aria-label':'当前账号' },
             h('span', { className: 'vacp-mark', 'aria-hidden': true }, h(IconLinkOutlineRegular, { size: 24 })),
-            h('div', null,
-              h('h1', null, 'VACP 账号'),
-              h('p', { className: 'vacp-muted' }, '查看工作空间的模型、Skill 和 MCP。'))),
-          state && h('section',{className:'vacp-card vacp-services','aria-label':'服务端配置'},
-            h('h2',{className:'vacp-chat-heading'},'服务端配置'),
+            h('div', { className:'vacp-identity' },
+              h('div', { className:'vacp-title' },
+                h('h1', null, 'VACP 账号'),
+                account && h('span', { className:'vacp-status' + (offline ? ' vacp-offline' : ''), role:'status',
+                  title:account.encrypted && !offline ? '已启用指纹校验加密' : undefined },
+                  offline ? '无法连接' : state.connection ? '已连接' : '已登录')),
+              h('p', { className: 'vacp-muted', title:account?.address }, account
+                ? [account.email, currentService?.name || account.address].join(' · ')
+                : '登录后管理工作空间资源和本机接入。')),
+            state && h('button', { type:'button', className:'vacp-service-toggle', 'aria-expanded':expanded,
+              onClick:()=>setServicesOpen(!expanded) }, account ? '服务与连接' : '服务端配置',
+              ui.IconChevronDownOutlineRegular && h(ui.IconChevronDownOutlineRegular,{size:15,'aria-hidden':true}))),
+          account && messageView,
+          !expanded && serviceError && h('p',{className:'vacp-notice',role:'alert'},serviceError),
+          state && expanded && h('section',{className:'vacp-card vacp-services','aria-label':'服务端配置'},
+            h('div',{className:'vacp-section-heading'},
+              h('h2',{className:'vacp-chat-heading'},'服务端配置'),
+              account && h(Button, { variant:'outline', size:'sm', disabled:busy, onClick:()=>change('DELETE') }, '退出 VACP')),
             ...services.map(service=>h('div',{key:service.address,className:'vacp-service-row'},
-              h('strong',null,service.name+(service.current?' · 当前服务':'')),
-              h('small',{className:'vacp-muted'},[service.address,service.email].filter(Boolean).join(' · ')),
+              h('div',null,
+                h('strong',null,service.name+(service.current?' · 当前服务':'')),
+                h('small',{className:'vacp-muted'},[service.address,!service.current && service.email].filter(Boolean).join(' · '))),
               h('div',{className:'vacp-card-actions'},
                 !service.current && h(Button,{disabled:busy,onClick:()=>switchService(service.address)},service.authenticated?'切换':'去登录'),
                 h(Button,{disabled:busy,onClick:()=>{setServiceError('');setImportText(null);setRemoving(null);setEditor({...service,name:service.alias??service.name,original:service.address})}},'编辑'),
@@ -1191,7 +1341,24 @@ window.__ModuleLoader__.load({
               h('div',{className:'vacp-card-actions'},
                 h(Button,{type:'submit',disabled:busy},'保存配置'),
                 h(Button,{type:'button',disabled:busy,onClick:()=>setEditor(null)},'取消'))),
-            serviceError && h('p',{className:'vacp-notice',role:'alert'},serviceError)),
+            serviceError && h('p',{className:'vacp-notice',role:'alert'},serviceError),
+            account && state.connection && h('div',{className:'vacp-connection-body'},
+              h('div',{className:'vacp-section-heading'},
+                h('h2',{className:'vacp-chat-heading'},'服务器连接'),
+                h(Button,{variant:'outline',size:'sm',disabled:busy,onClick:()=>load()},'刷新连接信息')),
+              !currentService && h('p',null,'服务地址：'+account.address),
+              h('p',null,'通信方式：'+(account.encrypted?'TLS · 固定证书指纹':account.address.startsWith('https:')?'HTTPS':'HTTP')),
+              h('p',null,'Chat 通道：'+(state.connection.channels?.total ? state.connection.channels.online+' / '+state.connection.channels.total+' 在线' : '未建立')),
+              h('p',null,'实例识别号：'+state.instanceId),
+              h('p',null,'最近检查：'+new Date(state.connection.checkedAt).toLocaleTimeString())),
+            account && h('details',{className:'vacp-connection',open:offline},
+              h('summary',null,'更新证书指纹'),
+              h('form', {className:'vacp-form',onSubmit(event){
+                event.preventDefault()
+                void change('PUT',Object.fromEntries(new FormData(event.currentTarget)))
+              }}, h('fieldset',{disabled:busy},
+                field('证书 SHA-256 指纹',{name:'fingerprint',placeholder:'填写管理员提供的新指纹',autoComplete:'off'}),
+                h(Button,{type:'submit',variant:'outline'},'更新证书指纹'))))),
           content))
     }
 
@@ -1250,25 +1417,45 @@ window.__ModuleLoader__.load({
         .vacp-page {
           --vacp-field-height: 38px;
           --vacp-card-gap: clamp(12px, 3vw, 20px);
+          --vacp-accent: var(--dsw-alias-state-business-primary);
           color: var(--dsw-alias-label-primary);
           font-size: 14px;
+          line-height: 1.5;
           min-width: 0;
         }
         .vacp-page-panel {
           height: 100%;
           box-sizing: border-box;
           overflow: auto;
-          padding: clamp(24px, 6vw, 80px) clamp(16px, 5vw, 64px);
+          padding: clamp(18px, 4%, 44px);
         }
-        .vacp-content { display: grid; gap: var(--vacp-card-gap); max-width: 680px; margin-inline: auto; }
-        .vacp-header { display: flex; align-items: center; gap: 14px; }
+        .vacp-content {
+          container: vacp / inline-size; display: grid; grid-template-columns: minmax(0, 1fr);
+          gap: var(--vacp-card-gap); max-width: 680px; margin-inline: auto;
+        }
+        .vacp-signed-in { max-width: 960px; }
+        .vacp-header {
+          display: flex; align-items: center; gap: 12px; padding-bottom: var(--vacp-card-gap);
+          border-bottom: 1px solid var(--dsw-alias-border-l2);
+        }
         .vacp-mark {
-          display: grid; place-items: center; flex: 0 0 44px; height: 44px;
-          border-radius: 13px; color: var(--dsw-alias-state-business-primary);
+          display: grid; place-items: center; flex: 0 0 42px; height: 42px;
+          border-radius: 12px; color: var(--vacp-accent);
           background: color-mix(in srgb, currentColor 11%, transparent);
         }
-        .vacp-header h1 { margin: 0 0 4px; font-size: 25px; line-height: 1.25; font-weight: 650; }
-        .vacp-header p, .vacp-card p { margin: 0; }
+        .vacp-identity { min-width: 0; flex: 1; display: grid; gap: 4px; font-size: 13px; }
+        .vacp-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+        .vacp-header h1 { margin: 0; font-size: 21px; line-height: 1.25; font-weight: 650; }
+        .vacp-title .vacp-status {
+          display: inline-flex; align-items: center; gap: 6px;
+          color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 62%, var(--dsw-alias-label-primary));
+        }
+        .vacp-title .vacp-status::before, .vacp-update-dot {
+          content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor;
+        }
+        .vacp-title .vacp-status:not(.vacp-offline)::before { background: var(--dsw-alias-state-success-primary); }
+        .vacp-title .vacp-offline { color: var(--dsw-alias-state-error-primary); }
+        .vacp-content p { margin: 0; }
         .vacp-muted { color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
         .vacp-card {
           box-sizing: border-box; min-width: 0; padding: clamp(14px, 3vw, 20px);
@@ -1276,17 +1463,18 @@ window.__ModuleLoader__.load({
           background: var(--dsw-alias-bg-layer-1);
         }
         .vacp-form { display: grid; gap: 12px; width: 100%; max-width: 492px; }
-        .vacp-account > .vacp-form { max-width: none; }
-        .vacp-account > .vacp-form fieldset { max-width: 450px; }
-        .vacp-services { display: grid; gap: 12px; }
-        .vacp-service-row { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
-        .vacp-service-row + .vacp-service-row, .vacp-service-actions {
+        .vacp-services { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+        .vacp-service-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; overflow-wrap: anywhere; }
+        .vacp-service-row > div:first-child { display: grid; gap: 3px; flex: 1 1 220px; min-width: 0; }
+        .vacp-service-row > .vacp-card-actions + .vacp-card-actions { flex-basis: 100%; }
+        .vacp-service-row + .vacp-service-row, .vacp-service-actions, .vacp-connection-body, .vacp-connection {
           padding-top: 12px; border-top: 1px solid var(--dsw-alias-border-l2);
         }
         .vacp-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
         .vacp-connection summary { cursor: pointer; font-weight: 550; }
-        .vacp-connection-body { display: grid; gap: 8px; margin-top: 12px; overflow-wrap: anywhere; }
-        .vacp-connection-body button { justify-self: start; }
+        .vacp-connection .vacp-form { margin-top: 12px; }
+        .vacp-connection-body { display: grid; gap: 6px; overflow-wrap: anywhere; }
+        .vacp-connection-body p { color: var(--dsw-alias-label-secondary); font-size: 13px; user-select: text; }
         .vacp-form fieldset { display: grid; gap: 16px; min-width: 0; padding: 0; margin: 0; border: 0; }
         .vacp-field { display: grid; gap: 7px; min-width: 0; font-weight: 550; }
         .vacp-page .vacp-text-input, .vacp-page select, .vacp-field > textarea {
@@ -1325,9 +1513,80 @@ window.__ModuleLoader__.load({
           margin: 0; padding: 10px 12px; border-radius: 8px; color: var(--dsw-alias-state-error-primary);
           background: color-mix(in srgb, currentColor 8%, transparent);
         }
-        .vacp-account { display: grid; gap: var(--vacp-card-gap); min-width: 0; }
+        .vacp-account {
+          display: grid; grid-template-columns: 184px minmax(0, 1fr); align-items: start; gap: clamp(20px, 3cqi, 32px);
+        }
+        .vacp-menu {
+          display: grid; gap: 22px; padding-inline-end: 16px;
+          border-inline-end: 1px solid var(--dsw-alias-border-l2);
+        }
+        .vacp-menu h2 {
+          margin: 0 0 6px; padding-inline: 10px; font-size: 12px; line-height: 22px;
+          font-weight: 550; color: var(--dsw-alias-label-secondary);
+        }
+        .vacp-menu-items { display: grid; gap: 4px; }
+        .vacp-menu button, .vacp-service-toggle {
+          display: flex; align-items: center; gap: 9px; min-width: 0; padding: 8px 10px;
+          background: transparent; color: inherit; font: inherit; border: 0; border-radius: 8px; cursor: pointer;
+        }
+        .vacp-menu button { position: relative; text-align: start; }
+        .vacp-menu svg { flex: none; }
+        .vacp-menu button:hover, .vacp-service-toggle:hover { background: var(--dsw-alias-interactive-bg-hover); }
+        .vacp-menu button[aria-pressed=true], .vacp-service-toggle[aria-expanded=true] {
+          background: color-mix(in srgb, var(--vacp-accent) 10%, transparent);
+          color: color-mix(in srgb, var(--vacp-accent) 80%, var(--dsw-alias-label-primary)); font-weight: 600;
+        }
+        .vacp-menu button:focus-visible, .vacp-service-toggle:focus-visible {
+          outline: 2px solid var(--vacp-accent); outline-offset: 1px;
+        }
+        .vacp-update-dot { position: absolute; inset-inline-end: 9px; top: 9px; color: var(--vacp-accent); }
+        .vacp-short-label { display: none; }
+        .vacp-service-toggle { flex: none; border: 1px solid var(--dsw-alias-border-l2); font-size: 13px; gap: 6px; }
+        .vacp-service-toggle[aria-expanded=true] svg { transform: rotate(180deg); }
+        .vacp-view, .vacp-resource-list {
+          display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; overflow-wrap: anywhere;
+        }
+        .vacp-view h2 { margin: 0; font-size: 17px; font-weight: 600; }
+        .vacp-view .vacp-chat-heading { font-size: 15px; }
+        .vacp-view .vacp-muted { font-size: 13px; }
+        .vacp-gateway-tabs { display:flex; gap:20px; border-bottom:1px solid var(--dsw-alias-border-l2); }
+        .vacp-gateway-tabs button {
+          padding:6px 2px 9px; background:none; color:var(--dsw-alias-label-secondary);
+          border:0; border-bottom:2px solid transparent; font:inherit; cursor:pointer;
+        }
+        .vacp-gateway-tabs button[aria-pressed=true] { color:var(--vacp-accent); border-color:currentColor; font-weight:600; }
+        .vacp-model-options {
+          max-height:230px; overflow:auto; border:1px solid var(--dsw-alias-border-l2); border-radius:10px;
+        }
+        .vacp-model-options label { display:flex; align-items:center; gap:8px; padding:8px 10px; cursor:pointer; }
+        .vacp-model-options label:hover { background:var(--dsw-alias-interactive-bg-hover); }
+        .vacp-model-options input { flex:none; accent-color:var(--vacp-accent); }
+        @container vacp (max-width: 659px) {
+          .vacp-account { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+          .vacp-menu {
+            padding: 0 0 14px; border-inline-end: none; border-bottom: 1px solid var(--dsw-alias-border-l2); gap: 12px;
+          }
+          .vacp-menu h2 { padding: 0; margin-bottom: 4px; }
+          .vacp-menu-items { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+          .vacp-menu button { justify-content: center; gap: 6px; padding: 8px 2px; font-size: 13px; }
+          .vacp-full-label { display: none; }
+          .vacp-short-label { display: inline; }
+        }
+        @container vacp (max-width: 449px) {
+          .vacp-menu button { flex-direction: column; gap: 4px; font-size: 12px; }
+          .vacp-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; }
+          .vacp-mark { display: none; }
+          .vacp-header h1 { font-size: 18px; }
+          .vacp-identity { display: contents; font-size: 12px; }
+          .vacp-identity p { grid-column: 1 / -1; }
+          .vacp-service-toggle { grid-area: 1 / 2; padding: 7px; font-size: 12px; }
+        }
+        @container vacp (max-width: 279px) {
+          .vacp-menu-items { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+          .vacp-header { grid-template-columns: minmax(0, 1fr); }
+          .vacp-service-toggle { grid-area: auto; justify-self: start; }
+        }
         .vacp-resources-nav { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--dsw-alias-border-l2); }
-        .vacp-resource-list { display: grid; gap: 12px; }
         .vacp-instance { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
         .vacp-instance code { overflow-wrap: anywhere; user-select: text; }
         .vacp-chat-scopes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 10px; }
@@ -1381,13 +1640,8 @@ window.__ModuleLoader__.load({
         .vacp-chat-heading { margin: 0; font-size: 15px; font-weight: 650; }
         .vacp-resource-toolbar { display: flex; align-items: end; gap: 10px; flex-wrap: wrap; }
         .vacp-resource-toolbar label { flex: 1 0 160px; }
-        .vacp-session, .vacp-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-        .vacp-session { flex-wrap: wrap; }
-        .vacp-session > div { display: grid; gap: 4px; min-width: 0; }
+        .vacp-section-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
         .vacp-status { color: var(--dsw-alias-state-success-primary); font-size: 12px; font-weight: 600; }
-        .vacp-session .vacp-email { font-size: 16px; font-weight: 620; overflow-wrap: anywhere; }
-        .vacp-section-heading { margin-bottom: 8px; }
-        .vacp-section-heading h2 { margin: 0; font-size: 16px; font-weight: 600; }
         .vacp-startup-row { display:flex; align-items:center; justify-content:space-between; gap:16px; cursor:pointer; }
         .vacp-startup-row small { display:block; margin-top:4px; }
         .vacp-startup-row input:not(.vacp-chat-switch) { width:18px; height:18px; flex:none; }

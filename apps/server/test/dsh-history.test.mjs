@@ -115,7 +115,8 @@ test('history pagination relays one backwards page per request', {
     log.push(delivery)
     const latestFiles=(await chat.history(req,space,device,'one')).messages.at(-1).files
     assert.deepEqual(latestFiles,[{name:attachment.name,bytes:doc.length,file:0}])
-    await pool.query('UPDATE vacp_file_relay_settings SET enabled=true WHERE singleton')
+    // Exercise the 600 KiB file below and above the configured cap, independent of deployment defaults.
+    await pool.query('UPDATE vacp_file_relay_settings SET enabled=true, download_kib=512 WHERE singleton')
     const download=await chat.downloadFile(req,space,device,'one','6','0')
     const chunks=[]
     for await (const chunk of download.getStream()) chunks.push(chunk)

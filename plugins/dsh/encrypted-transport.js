@@ -103,9 +103,11 @@ function tlsCarrier(ws) {
       done(error)
     },
   })
+  transport.maxPendingBytes=1024*1024
   ws.binaryType='arraybuffer'
   ws.addEventListener('message',event=>{
-    if (!(event.data instanceof ArrayBuffer) || transport.readableLength+event.data.byteLength>1024*1024) {
+    if (!(event.data instanceof ArrayBuffer) || event.data.byteLength>1024*1024 ||
+        transport.readableLength+event.data.byteLength>transport.maxPendingBytes) {
       transport.destroy(new Error('Invalid TLS carrier message'))
     } else transport.push(Buffer.from(event.data))
   })
@@ -158,6 +160,9 @@ function openPinnedChannel(ws,fingerprint,signal,timeout) {
         if (!peer || createHash('sha256').update(peer).digest('hex')!==fingerprint) return fail(handshakeError('pin'))
         const cert=new X509Certificate(peer)
         if (Date.now()<Date.parse(cert.validFrom) || Date.now()>Date.parse(cert.validTo)) return fail(handshakeError('validity'))
+        // WebSocket has no receive-side flow control. Only a verified peer may
+        // buffer a full console bundle while the local HTTP reader catches up.
+        carrier.maxPendingBytes=2*1024*1024
         cleanup()
         carrier.once('close',()=>secure.destroy())
         secure.once('close',()=>carrier.destroy())
