@@ -10,6 +10,7 @@ export type TeamChildTask = {
 }
 
 export type TeamMessage = {
+  canRetry?:boolean|null
   sequence?:string|null
   modelAlias?:string|null;handoffFrom?:string|null
   boardTaskId?:string|null

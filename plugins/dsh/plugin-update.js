@@ -111,7 +111,19 @@ export async function installWorkspacePlus(ctx,client,token,workspace,selection)
   return installArchive(ctx,manager,name,release,bytes,{enabled:installed?state.enabled:true})
 }
 
-export function createPluginUpdate(ctx,clientFor=createVacpClient) {
+export function isDshIdle(ctx) {
+  return ctx.get('agents')?.list().every(agent=>agent.status==='idle' && !agent.inbox?.hasPending)===true
+}
+
+function disabledOrigins(record) {
+  const payload=record?.payload
+  if (Array.isArray(payload?.disabledOrigins)) return new Set(payload.disabledOrigins)
+  // Earlier builds saved only the last service whose switch was changed.
+  return new Set(payload?.enabled===false && typeof payload.origin==='string' ? [payload.origin] : [])
+}
+
+export function createPluginUpdate(ctx,clientFor=createVacpClient,replace) {
+  let pendingBuild
   const cached=new Map()
   const manager = () => ctx.get('pluginManager')
   const current={version:manifest.version,build:releaseBuild(manifest.vacpBuild)}
@@ -120,13 +132,9 @@ export function createPluginUpdate(ctx,clientFor=createVacpClient) {
   const originOf=account=>account.serverAddress??account.address
   const cacheKey=(account,workspace)=>createHash('sha256').update(originOf(account)+'\n'+account.token+'\n'+workspace).digest('hex')
   let schedule
-  function idle() {
-    return ctx.get('agents')?.list().every(agent=>agent.status==='idle' && !agent.inbox?.hasPending)===true
-  }
   async function policy(account) {
     const record=await ctx.credentials.readRecord(policyKey)
-    const origin=originOf(account)
-    return record ? record.payload?.origin===origin && record.payload.enabled===true : manifest.vacpDeployment?.origin===origin
+    return !disabledOrigins(record).has(originOf(account))
   }
   async function onDisk(bundle) {
     if (!bundle?.installed) return current
@@ -150,9 +158,10 @@ export function createPluginUpdate(ctx,clientFor=createVacpClient) {
     }
     const bundle = (await pluginManager?.listBundles())?.find(item => item.name === manifest.name)
     const installed = await onDisk(bundle)
-    const restartRequired = newer(installed,current)
+    const waitingForIdle = pendingBuild!==undefined && installed.build===pendingBuild
+    const restartRequired = newer(installed,current) && !waitingForIdle
     return {
-      current: current.version,currentBuild:current.build,installed:installed.version,installedBuild:installed.build,latest: latest ?? null,restartRequired,
+      current: current.version,currentBuild:current.build,installed:installed.version,installedBuild:installed.build,latest: latest ?? null,restartRequired,waitingForIdle,
       available: Boolean(latest && newer(latest, installed) && newer(latest,current)),
       canInstall: bundle?.installed === true && bundle.enabled,
       linked: /^(?:workspace:|link:)/i.test(bundle?.source??'') || /^file:/i.test(bundle?.source??'') && !/\.tgz$/i.test(bundle.source),
@@ -162,7 +171,12 @@ export function createPluginUpdate(ctx,clientFor=createVacpClient) {
   const updater={
     async setAutomatic(account,enabled) {
       if (typeof enabled!=='boolean') throw new Error('无效的自动更新设置')
-      await ctx.credentials.modifyRecord(policyKey,async()=>({kind:'grant',payload:{origin:originOf(account),enabled}}))
+      await ctx.credentials.modifyRecord(policyKey,async record=>{
+        const disabled=disabledOrigins(record)
+        if (enabled) disabled.delete(originOf(account))
+        else disabled.add(originOf(account))
+        return {kind:'grant',payload:{disabledOrigins:[...disabled]}}
+      })
       cached.clear()
       schedule=undefined
       return {automatic:enabled}
@@ -180,7 +194,7 @@ export function createPluginUpdate(ctx,clientFor=createVacpClient) {
       const pluginManager = manager()
       const client = clientFor(account.address)
       const status = await check(client, account.token, workspace, pluginManager)
-      if (!status.canInstall || status.restartRequired || !status.available ||
+      if (!status.canInstall || status.restartRequired || status.waitingForIdle || !status.available ||
         status.latest.version !== selection?.version || releaseBuild(status.latest.build)!==releaseBuild(selection?.build) ||
         status.latest.sha256 !== selection?.sha256) {
         throw Object.assign(new Error('更新状态已变化，请重新检测版本。'), { status: 409 })
@@ -188,16 +202,33 @@ export function createPluginUpdate(ctx,clientFor=createVacpClient) {
       const release = status.latest
       const bytes = await readArchive(client, account.token, workspace, 'dsh', release)
       const result=await installArchive(ctx,pluginManager,manifest.name,release,bytes,{
-        mayApply:automatic ? async()=>!status.linked && await policy(account) && !unloaded && idle() : undefined,
+        mayApply:automatic ? async()=>!status.linked && await policy(account) && !unloaded && isDshIdle(ctx) : undefined,
       })
       if (result.deferred) return result
       cached.clear()
       const actual=await onDisk({installed:true,version:release.version})
       if (actual.version!==release.version || actual.build!==releaseBuild(release.build))
         throw new Error('安装后构建号与仓库不一致，请检查 DSH 插件管理器。')
-      return {installed:release.version,installedBuild:actual.build,restartRequired:result.restartRequired || !unloaded && newer(actual,current)}
+      const installed={installed:release.version,installedBuild:actual.build}
+      if (replace && !unloaded && !status.linked && ctx.get('agents')?.list && newer(actual,current)) {
+        const outcome=await replace(actual.build,()=>!unloaded && isDshIdle(ctx))
+        if (outcome==='applied') return {...installed,restartRequired:false,hotApplied:true}
+        if (outcome==='busy') {
+          pendingBuild=actual.build
+          return {...installed,restartRequired:false,waitingForIdle:true}
+        }
+        return {...installed,restartRequired:true}
+      }
+      return {...installed,restartRequired:result.restartRequired || !unloaded && newer(actual,current)}
     },
     async maintain(account) {
+      if (pendingBuild!==undefined) {
+        if (!unloaded && isDshIdle(ctx)) {
+          const outcome=await replace(pendingBuild,()=>!unloaded && isDshIdle(ctx))
+          if (outcome!=='busy') {pendingBuild=undefined;cached.clear()}
+        }
+        return
+      }
       const key=cacheKey(account,'')
       if (schedule?.key===key && Date.now()<schedule.next && !schedule.pending) return
       if (!schedule || schedule.key!==key || Date.now()>=schedule.next) {
@@ -210,7 +241,7 @@ export function createPluginUpdate(ctx,clientFor=createVacpClient) {
         if (status.automatic && status.canInstall && !status.linked && !status.restartRequired && status.available)
           schedule.pending={workspace,release:status.latest}
       }
-      if (schedule.pending && idle()) {
+      if (schedule.pending && isDshIdle(ctx)) {
         const pending=schedule.pending
         schedule.pending=undefined
         const result=await updater.install(account,pending.workspace,pending.release,true)

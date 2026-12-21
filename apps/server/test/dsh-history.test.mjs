@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { createServer } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
@@ -52,7 +52,32 @@ test('history pagination relays one backwards page per request', {
   const payload=randomBytes(600*1024)
   await writeFile(join(cwd,'large.bin'),payload)
   const presented={event:{type:'deliverables/presented',seq:7,time:Date.now()+1,data:{files:[{path:'large.bin'}]}}}
+  const since=Date.now()-13000
+  const children=new Map([['child',{parent:'one',running:true,tokens:1234,
+    timing:{settledMs:0,active:{since,through:since+20}}}],
+    ['nested',{parent:'child',running:false,timing:{settledMs:9000,lastTurnCompleted:true}}]])
+  const identities={
+    one:{subagentCatalog:[{id:'child',mode:'continuable',name:'test-a',label:'测试 A'},
+      {id:'remote',mode:'external',name:'outside'}]},
+    child:{subagent:{mode:'continuable',seq:3},subagentCatalog:[{id:'nested',mode:'one-shot'}]},
+    nested:{subagent:{mode:'one-shot',seq:3},subagentCatalog:[]},
+  }
+  const delegated={event:{type:'user/message',seq:4,data:{source:{kind:'agent-message'},message:{
+    content:[{type:'text',text:'Agent root sent a message: '},{type:'text',text:'子任务'}]}}}}
+  const addresses=[]
   const paged=async request=>{
+    if(request.address.kind==='subagent'){
+      if (request.turnWindow) {
+        const duration=request.address.childSessionId==='child'?13000:9000
+        return {records:[
+          {event:{seq:4,type:'turn/start',time:since,data:{turn:2}}},
+          record(5,'不应出现在上级的时间信息中'),
+          {event:{seq:6,type:'turn/end',time:since+duration,data:{turn:2}}},
+        ],hasMore:false}
+      }
+      addresses.push(request.address)
+      return {records:[record(1,'继承的父记录'),delegated,record(5,'先前的回复')],hasMore:true}
+    }
     if (request.throughSeq===6) return {records:[delivery]}
     if (request.throughSeq===7) return {records:[presented]}
     const before=request.beforeSeq
@@ -61,14 +86,20 @@ test('history pagination relays one backwards page per request', {
     return {records,hasMore:records.length>0 && records[0].event.seq>1,cursor:records.at(-1)?.event.seq??0}
   }
   const controller={
+    async projections({sessionId}){return {values:identities[sessionId]}},
     async list(){return {items:[{sessionId:'one',cwd}]}},
     page:paged,
     async attachment({attachment:ref}) {
       assert.deepEqual(ref,attachment)
       return {data:doc.toString('base64')}
     },
-    async *follow(_request,signal) {
-      yield {type:'snapshot',records:log.slice(-2)}
+    async *follow({address},signal) {
+      addresses.push(address)
+      const child=address.kind==='subagent'
+      yield {type:'snapshot',records:child?[record(6,'子任务结果')]:log.slice(-2),hasMore:true,
+        projections:{values:child?identities[address.childSessionId]:{subagentCatalog:[]}}}
+      // The first child can be spawned after the viewer has opened the parent.
+      if (!child) yield {type:'event',event:{type:'subagent/catalog',seq:8,time:Date.now(),data:{childId:'child'}}}
       if (!signal.aborted) await once(signal,'abort')
     },
   }
@@ -83,12 +114,55 @@ test('history pagination relays one backwards page per request', {
   const sessions=()=>new Map([['one',{id:'one',title:'One',groups:['shared']}]])
   const groups=()=>[{id:'shared',name:'Shared',workspaceShared:true,membersCanChangePermissions:true}]
   const link=connectDshChannel(controller,{},{address:origin,token},space,sessions,()=>true,
-    undefined,undefined,()=>false,undefined,groups,undefined,undefined,async()=>true,new Map())
+    undefined,undefined,()=>false,undefined,groups,undefined,undefined,async()=>true,new Map(),
+    undefined,undefined,undefined,undefined,undefined,undefined,undefined,()=>children)
   const legacy=connectDshChannel(legacyController,{},{address:origin,token:legacyToken},space,sessions,()=>true,
     undefined,undefined,()=>false,undefined,groups,undefined,undefined,async()=>true,new Map())
   try {
     for(let i=0;i<100 && (await chat.discover(req,space)).length<2;i++) await delay(20)
     assert.equal((await chat.discover(req,space)).length,2)
+    async function open(branch) {
+      const raw=Object.assign(new EventEmitter(),{frames:[],writeHead(){},flushHeaders(){},
+        write(text){if(text.startsWith('data: '))this.frames.push(JSON.parse(text.slice(6)))},
+        end(){this.writableEnded=true;this.emit('close')}})
+      await chat.stream(req,{raw,hijack(){}},space,device,'one',undefined,branch)
+      for(let i=0;i<100 && !raw.frames.some(f=>f.type==='subagents' && (branch || f.items.length) || f.type==='subagent-unavailable');i++)await delay(10)
+      return raw
+    }
+    const parent=await open(),sub=await open('child'),nested=await open('child.nested')
+    const live=parent.frames.find(f=>f.type==='subagents' && f.items.length)
+    assert.deepEqual(live.items.map(i=>[i.id,i.status]),
+      [['child','running'],['remote','external']])
+    assert.equal(live.items[0].runs[0].live,true)
+    assert.equal(live.items[0].runs[0].start,since)
+    assert.ok(live.items[0].runs[0].end<=live.measuredAt)
+    assert.equal(live.items[1].runs,undefined)
+    assert.equal(sub.frames[0].messages[0].text,'子任务结果')
+    assert.equal(sub.frames[0].before,6)
+    assert.equal(sub.frames.find(f=>f.type==='subagents').current.tokens,1234)
+    assert.equal(nested.frames.find(f=>f.type==='subagents').current.duration,9000)
+    assert.ok(!sub.frames.some(f=>['question','commands','permission','queue','model'].includes(f.type)))
+    const address={kind:'subagent',parentSessionId:'child',childSessionId:'nested',mode:'one-shot'}
+    assert.deepEqual(addresses.at(-1),address)
+    const history=branch=>chat.history(req,space,device,'one','6',undefined,undefined,undefined,branch)
+    const previous=await history('child.nested')
+    assert.deepEqual(addresses.at(-1),address)
+    assert.deepEqual(previous.messages.map(m=>m.text),['子任务','先前的回复'])
+    assert.equal(previous.hasMore,false)
+    for(const branch of ['nested','child.remote','remote','missing'])await assert.rejects(history(branch),{status:404})
+    assert.equal((await open('nested')).frames[0].type,'subagent-unavailable')
+    children.set('child',{parent:'one',running:false,timing:{settledMs:13000,lastTurnCompleted:true}})
+    link.subagentsChanged()
+    for(let i=0;i<100 && !parent.frames.some(f=>f.items?.[0]?.status==='completed' && f.items[0].runs?.length);i++)await delay(10)
+    const completed=parent.frames.filter(f=>f.type==='subagents').at(-1).items[0]
+    assert.equal(completed.duration,13000)
+    assert.deepEqual(completed.runs,[{turn:2,start:since,end:since+13000}])
+    assert.deepEqual(sub.frames.filter(f=>f.type==='subagents').at(-1).items[0].runs,[{turn:2,start:since,end:since+9000}])
+    children.delete('child')
+    link.subagentsChanged()
+    for(let i=0;i<100 && !nested.writableEnded;i++)await delay(10)
+    assert.ok(sub.writableEnded && nested.writableEnded && !parent.writableEnded)
+    parent.end()
     // First pull-up pages from the log end without a cursor.
     const latest=await chat.history(req,space,device,'one')
     assert.deepEqual(latest.messages.map(item=>[item.seq,item.text]),[[4,'消息 4'],[5,'消息 5']])

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, Input, Menu, Modal, type InputRef, type MenuProps } from 'antd'
 import {
   ApiOutlined, ApartmentOutlined, ArrowRightOutlined, BlockOutlined, CloudServerOutlined, DatabaseOutlined,
-  FolderOpenOutlined, FolderOutlined, KeyOutlined, MenuFoldOutlined, MenuUnfoldOutlined, MessageOutlined,
+  FolderOpenOutlined, KeyOutlined, MenuFoldOutlined, MenuUnfoldOutlined, MessageOutlined,
   MobileOutlined, ProductOutlined, RobotOutlined, SafetyCertificateOutlined, SearchOutlined,
   SettingOutlined, TeamOutlined, ToolOutlined, UserOutlined,
 } from '@ant-design/icons'
@@ -13,7 +13,7 @@ import { fixedMobileEntry, workbenchUrl } from './mobile/entry'
 import { version } from '../../../package.json'
 
 const icons = {
-  chat: MessageOutlined, 'agent-teams': TeamOutlined, projects: FolderOutlined,
+  chat: MessageOutlined, 'agent-teams': TeamOutlined,
   workspace: FolderOpenOutlined, skills: ToolOutlined, mcp: CloudServerOutlined, models: ApartmentOutlined,
   agent: RobotOutlined, 'plugin-market': ApiOutlined, apps: MobileOutlined,
   'system-status': SettingOutlined, 'system-workspaces': BlockOutlined, 'system-teams': TeamOutlined,

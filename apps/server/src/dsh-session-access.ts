@@ -3,11 +3,11 @@ import type { WebSocket } from 'ws'
 // DSH 连接的协议类型与纯权限判定逻辑，从 dsh-conversations.ts 拆出。
 // 这里不持有运行状态：所有函数只依赖入参（device/access/session）。
 
-export type Scope = { id: string; userId: string; name: string; email: string; serviceAlias?: string|null; joinedAt?:Date|null }
+export type Scope = { id: string; userId: string; name: string; email: string; nickname?:string|null; serviceAlias?: string|null; joinedAt?:Date|null }
 export type SharedSession = { id: string; title: string; updatedAt: number; groups: string[]; outcome?: 'completed'|'stopped'|'error'; running?: boolean; question?: boolean; questionAccess?:'owner'|'operate'|'desktop'
   blank?:boolean; preview?:string; lastSeq?:number; replySeqs?:number[] }
 export type LocalGroup = { id: string; name: string; canCreate?: boolean; workspaceShared?: boolean; memberAccess?:'read'|'operate'; membersCanChangePermissions?: boolean }
-export type ChatSettings = {webAllowed:boolean;groups:{id:string;name:string;enabled:boolean}[]}
+export type ChatSettings = {webAllowed:boolean;groups:{id:string;name:string;enabled:boolean;memberAccess?:"off"|"read"|"operate";membersCanChangePermissions?:boolean;canCreate?:boolean}[]}
 export type Delivery = 'pending' | 'accepted' | 'rejected' | 'unknown'
 export type TeamSettings = {enabled:boolean;webAllowed:boolean}
 export type FileCard = { name: string; bytes: number }
@@ -35,7 +35,12 @@ export type QueuedItem = { id: string; text: string; placement: 'queued' | 'stee
 export type CommandItem = {name:string;description:string;hint?:string}
 export const statFields=['turns','steps','totalTokens','tokensPerSecond','cachePercent','contextPercent'] as const
 export type SessionStats = Partial<Record<typeof statFields[number],number>>
-export type Frame = { type: 'snapshot'; messages: Message[]; retained?: {seq:number;cacheTag:string}[]; draft: string; running?: boolean; result?:string; thinking?:boolean }
+export type Subagent = {id:string; mode:'one-shot'|'continuable'|'external'|'unknown'; label?:string; name?:string;
+  runs?:{turn?:number;start:number;end:number;live?:boolean}[];
+  status:'running'|'completed'|'stopped'|'inactive'|'external'|'unavailable'; tokens?:number; duration?:number}
+export type Frame = { type: 'snapshot'; messages: Message[]; retained?: {seq:number;cacheTag:string}[]; draft: string; running?: boolean; result?:string; thinking?:boolean; before?:number }
+  | { type: 'subagents'; items:Subagent[]; current?:Subagent; total?:number; measuredAt?:number }
+  | { type: 'subagent-unavailable' }
   | { type: 'message'; message: Message }
   | { type: 'draft'; text: string } | { type: 'draft'; reset: true } | { type:'draft'; thinking:true }
   | { type:'draft'; reasoning: string }
@@ -50,7 +55,7 @@ export type Frame = { type: 'snapshot'; messages: Message[]; retained?: {seq:num
   | { type: 'queue'; items:QueuedItem[] }
   | { type: 'commands'; items:CommandItem[] }
 export type StreamClient = { emit(frame: Frame):void; end():void }
-export type Watch = { clients:Set<StreamClient>; replay:Frame[]; bytes:number; session: string; userId: string; writable:boolean; answerableQuestion?:string; emit: (frame: Frame) => void; end: () => void }
+export type Watch = { clients:Set<StreamClient>; replay:Frame[]; bytes:number; session: string; branch?:string; userId: string; writable:boolean; answerableQuestion?:string; emit: (frame: Frame) => void; end: () => void }
 export type Device = Scope & {
   teamSettings?:TeamSettings; teamSync?:Promise<void>; teamCapabilities?:{files:boolean;members:boolean;delegation:boolean;nativeTeamwork:boolean;git:boolean}
   teamChange?:{id:string;finish:(settings?:TeamSettings)=>void}
@@ -74,7 +79,8 @@ export type Device = Scope & {
   queueEdit?: boolean
   forkChat?: boolean
   modelQueries: Map<string,{session:string;archive?:boolean;finish:(result?:unknown)=>void}>
-  historyQueries: Map<string,{session:string;finish:(result?:unknown)=>void}>
+  historyQueries: Map<string,{session:string;branch?:string;finish:(result?:unknown)=>void}>
+  subagents?: boolean
   commandQueries: Map<string,{session:string;finish:(result?:unknown)=>void}>
   forkQueries: Map<string,{session:string;finish:(result?:unknown)=>void}>
   statusAck?: boolean

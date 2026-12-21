@@ -25,7 +25,7 @@ import { defaultScope, memberAccess, canCreateIn, canOperateSession, canSeeSessi
   type TokenUsage } from './dsh-session-access.js'
 
 export type { Device, ChatAccess } from './dsh-session-access.js'
-import type { Device, ChatAccess, QueuedItem } from './dsh-session-access.js'
+import type { Device, ChatAccess, QueuedItem, Subagent } from './dsh-session-access.js'
 
 const sessionId = (id: unknown): id is string => typeof id === 'string' && /^[a-z0-9_-]{1,160}$/i.test(id)
 const wireLimit = 512 * 1024
@@ -145,8 +145,42 @@ function readMessage(value: unknown): Message | undefined {
 }
 
 
+const childId=(id:unknown):id is string=>sessionId(id) && !id.toLowerCase().startsWith('session-vacp-team-')
+function checkBranch(device:Device,session:string,branch?:string) {
+  if (branch===undefined) return
+  if (!device.subagents) throw new ConflictException('请更新 DSH 插件后查看子会话')
+  const ids=branch.split('.')
+  if (branch.length>960 || ids.length>8 || !ids.every(childId) || new Set([session,...ids]).size!==ids.length+1)
+    throw new BadRequestException('子会话路径无效')
+}
+
+function readSubagent(value:unknown):Subagent|undefined {
+  const {id,mode,label,name,status,tokens,duration,runs}=object(value)
+  if (!childId(id) || !(mode==='one-shot' || mode==='continuable' || mode==='external' || mode==='unknown') ||
+      !(status==='running' || status==='completed' || status==='stopped' || status==='inactive' ||
+        status==='external' || status==='unavailable')) return
+  const count=(n:unknown)=>typeof n==='number' && Number.isSafeInteger(n) && n>=0 ? n : undefined
+  const intervals=mode!=='external' && status!=='external' && status!=='unavailable' && Array.isArray(runs)
+    ? runs.slice(-16).flatMap(value=>{
+      const item=object(value),start=count(item.start),end=count(item.end)
+      if (start===undefined || end===undefined || end<start || end>8640000000000000 ||
+          (item.live===true && status!=='running')) return []
+      return [{start,end,turn:count(item.turn),...(item.live===true?{live:true}:{})}]
+    }) : undefined
+  return {id,mode,status:mode==='external'?'external':status,label:modelField(label)?label:undefined,runs:intervals,
+    name:modelField(name)?name:undefined,tokens:count(tokens),duration:count(duration)}
+}
+
 function readFrame(value: unknown): Frame | undefined {
   const frame = object(value)
+  if (frame.type==='subagent-unavailable') return {type:frame.type}
+  if (frame.type==='subagents' && Array.isArray(frame.items) && frame.items.length<=128) {
+    const items=frame.items.map(readSubagent).filter(row=>row!==undefined)
+    const total=typeof frame.total==='number' && Number.isSafeInteger(frame.total) && frame.total>items.length ? frame.total : undefined
+    const measuredAt=typeof frame.measuredAt==='number' && Number.isSafeInteger(frame.measuredAt) &&
+      frame.measuredAt>=0 && frame.measuredAt<8640000000000000 ? frame.measuredAt : undefined
+    return {type:frame.type,items,current:readSubagent(frame.current),total,measuredAt}
+  }
   if (frame.type==='owner-action' || frame.type==='desktop-action') return {type:frame.type}
   if (frame.type === 'snapshot' && Array.isArray(frame.messages) && frame.messages.length <= 32 &&
     typeof frame.draft === 'string' && frame.draft.length <= 48000) {
@@ -155,6 +189,7 @@ function readFrame(value: unknown): Frame | undefined {
       return typeof seq==='number' && Number.isSafeInteger(seq) && seq>=0 && typeof cacheTag==='string' && /^[a-f0-9]{24}$/.test(cacheTag)?[{seq,cacheTag}]:[]
     }):[]
     return { type: 'snapshot', messages: frame.messages.map(readMessage).filter(message => message !== undefined),
+      ...(typeof frame.before==='number' && Number.isSafeInteger(frame.before) && frame.before>=0 ? {before:frame.before} : {}),
       ...(retained.length?{retained}:{}),
       draft: frame.draft, ...(frame.running === true ? { running: true } : {}),
       ...(frame.thinking===true ? {thinking:true} : {}),
@@ -244,7 +279,7 @@ function scope(workspace:string,account:{tokenHash:string}|{id:string},instanceI
 }
 async function readScope(workspace: string, account: { tokenHash: string } | { id: string }, instanceId?:string) {
   const { rows: [result] } = await pool.query<Scope>(`
-    SELECT a.id,a.user_id AS "userId",a.device AS name,u.email,i.service_alias AS "serviceAlias",
+    SELECT a.id,a.user_id AS "userId",a.device AS name,u.email,u.nickname,i.service_alias AS "serviceAlias",
       COALESCE(i.created_at,a.created_at) AS "joinedAt"
     FROM vacp_plugin_accounts a LEFT JOIN vacp_plugin_account_instances i ON i.account_id=a.id AND i.id=$3::uuid
     JOIN vacp_users u ON u.id=a.user_id
@@ -378,9 +413,12 @@ function receive(device: Device, msg: Record<string, unknown>) {
     const chat=object(msg.chatSettings)
     device.chatSettings=device.workspace!==defaultScope && typeof chat.webAllowed==='boolean' && Array.isArray(chat.groups)
       ? {webAllowed:chat.webAllowed,groups:chat.groups.slice(0,1000).flatMap(value=>{
-        const {id,name,enabled}=object(value)
+        const {id,name,enabled,memberAccess,membersCanChangePermissions,canCreate}=object(value)
+        const controls=(memberAccess==='off'||memberAccess==='read'||memberAccess==='operate') &&
+          typeof membersCanChangePermissions==='boolean' && typeof canCreate==='boolean'
+          ? {memberAccess:memberAccess as 'off'|'read'|'operate',membersCanChangePermissions:memberAccess==='operate' && membersCanChangePermissions,canCreate} : {}
         return sessionId(id) && typeof name==='string' && name.trim() && typeof enabled==='boolean'
-          ? [{id,name:name.slice(0,160),enabled}] : []
+          ? [{id,name:name.slice(0,160),enabled,...controls}] : []
       })} : undefined
     const settings=object(msg.teamSettings)
     if (device.instanceId && device.workspace!==defaultScope && typeof settings.enabled==='boolean' && typeof settings.webAllowed==='boolean') {
@@ -420,7 +458,8 @@ function receive(device: Device, msg: Record<string, unknown>) {
   }
   if (msg.type==='history-response') {
     const pending=device.historyQueries.get(msg.id)
-    if (pending && device.sessions.has(pending.session)) pending.finish(msg)
+    if (pending && pending.branch===msg.branch && (!pending.branch || msg.session===pending.session) &&
+        device.sessions.has(pending.session)) pending.finish(msg)
     return
   }
   if (msg.type==='command-response') {
@@ -466,7 +505,13 @@ function receive(device: Device, msg: Record<string, unknown>) {
       return
     }
     const text=typeof msg.text==='string' ? msg.text.slice(0,8000) : ''
-    const error=msg.status==='completed' && text ? null : msg.reason==='model'
+    const partial=msg.incomplete===true && msg.status==='completed'
+    const error=msg.reason==='turn-timeout'
+      ? 'DSH 达到执行时限，请核实设备上的执行结果后再派发。'
+      : partial ? (msg.reason==='wait-agent-timeout'
+      ? '等待子 Agent 超时，已保留阶段性结果。请先核实子任务状态。'
+      : '本轮未完成，已保留阶段性结果。请先核实执行状态。')
+      : msg.status==='completed' && text ? null : msg.reason==='model'
       ? 'DSH 无法使用已配置的网关模型，请检查模型同步、可用状态和会话。'
       : msg.reason==='model-auth' ? '模型鉴权失败，请检查 Team 会话所用提供方的凭据。'
       : msg.reason==='turn-failed' ? 'DSH 本轮执行失败，请在专用会话查看错误详情。'
@@ -476,7 +521,7 @@ function receive(device: Device, msg: Record<string, unknown>) {
       : msg.reason==='team-permission' ? 'DSH 无法应用 Team 命令审批设置，请在该设备的 VACP 插件检查权限预设。'
       : 'DSH 未返回可展示结果，请在专用会话查看详情。'
     const session=typeof msg.nativeSessionId==='string' && msg.nativeSessionId.length<=128 ? msg.nativeSessionId : null
-    void finishTeamDshTask(device.teamNode,msg.id,error ? null : text,error,session,lease,msg.files,readTeamProcess(msg.process),msg.git)
+    void finishTeamDshTask(device.teamNode,msg.id,error && !partial ? null : text || null,error,session,lease,msg.files,readTeamProcess(msg.process),msg.git)
       .then(ack).catch(()=>device.ws.terminate())
     return
   }
@@ -485,6 +530,13 @@ function receive(device: Device, msg: Record<string, unknown>) {
     if (!watch || !device.sessions.has(watch.session)) return
     const frame = readFrame(msg.frame)
     if (!frame) return
+    if (frame.type==='subagents' && !device.subagents) return
+    if (watch.branch) {
+      if (['snapshot','message','draft','state','activity','telemetry','trace','subagents','subagent-unavailable'].includes(frame.type))
+        watch.emit(frame)
+      return
+    }
+    if (frame.type==='subagent-unavailable') return
     if (frame.type==='question') {
       if (!canOperateSession(device,watch.userId,device.sessions.get(watch.session))) {
         watch.answerableQuestion=undefined
@@ -653,6 +705,7 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
           sessions: new Map(), watches: new Map(), prompts: new Map(), teamFiles:new Map(), canCreate: false,
           modelRouting: msg.modelRouting===true,modelPicker:msg.modelPicker===true,modelQueries:new Map(),
           statusAck:msg.statusAck===true,statusQueries:new Map(),historyQueries:new Map(),history:msg.history===true,historyRounds:msg.historyRounds===true,
+          subagents:msg.subagents===true,
           sessionChanges:msg.sessionChanges===true,steer:msg.steer===true,chatImages:msg.chatImages===true,chatFiles:msg.chatFiles===true,chatFileInfo:msg.chatFileInfo===true,renameChat:msg.renameChat===true,archiveChat:msg.archiveChat===true,
           queueDock:msg.queueDock===true,slashCommands:msg.slashCommands===true,queueEdit:msg.queueEdit===true,
           stopChat:msg.stopChat===true,
@@ -754,11 +807,29 @@ function registerListener(client:Listener) {
 
 // Frames are private to one user-scoped watch, including during replay.
 const authorsByFrame=new WeakMap<Frame,Promise<{rows:unknown[]}>>()
+const catalogTimes=new WeakMap<Frame,number>()
+
+// A second viewer may join a shared watch minutes after the last status event.
+// Only active time advances. The client starts its own relative clock on receipt.
+function replayCatalog(frame:Extract<Frame,{type:'subagents'}>) {
+  const elapsed=Math.max(0,Date.now()-(catalogTimes.get(frame)??Date.now()))
+  const advance=(row:Subagent)=>row.status==='running'
+    ? {...row,duration:row.duration===undefined?undefined:row.duration+elapsed,
+      runs:row.runs?.map(run=>run.live?{...run,end:run.end+elapsed}:run)} : row
+  return {...frame,items:frame.items.map(advance),current:frame.current && advance(frame.current),
+    measuredAt:frame.measuredAt===undefined?undefined:frame.measuredAt+elapsed}
+}
+
 function newWatch(session:string,userId:string,writable:boolean):Watch {
   const watch:Watch={session,userId,writable,clients:new Set(),replay:[],bytes:0,
     emit(frame) {
       // Bound the join log. A later join requests a fresh native snapshot on overflow.
       if (watch.bytes>=0) {
+        if (frame.type==='subagents') {
+          catalogTimes.set(frame,Date.now())
+          const index=watch.replay.findIndex(item=>item.type==='subagents')
+          if (index!==-1) watch.bytes-=Buffer.byteLength(JSON.stringify(watch.replay.splice(index,1)[0]))
+        }
         watch.bytes+=Buffer.byteLength(JSON.stringify(frame))
         if (watch.bytes>480*1024 || watch.replay.length>=1024 ||
             (frame.type==='snapshot' && frame.retained?.length)) {
@@ -813,10 +884,18 @@ export class DshConversationsController {
   @Put(':device/chat-settings')
   async setChatSettings(@Req() req:WorkspaceRequest,@Param('workspace') workspace:string,
     @Param('device') id:string,@Body() body:unknown) {
-    const {group,enabled}=object(body)
-    if (!sessionId(group) || typeof enabled!=='boolean') throw new BadRequestException('请选择 DSH 工作区和启用状态')
+    const input=object(body),group=input.group
+    const keys=(['enabled','memberAccess','membersCanChangePermissions','canCreate'] as const).filter(key=>Object.hasOwn(input,key))
+    if (!sessionId(group) || keys.length!==1 || Object.keys(input).length!==2) throw new BadRequestException('请选择单项工作区设置')
+    const key=keys[0],value=input[key]
+    if (key==='memberAccess' ? typeof value!=='string' || !['off','read','operate'].includes(value) : typeof value!=='boolean')
+      throw new BadRequestException('无效的工作区设置')
     const device=await this.chatConfigDevice(req,workspace,id)
-    if (!device.chatSettings!.groups.some(item=>item.id===group)) throw new NotFoundException('此 DSH 工作区未共享到当前空间')
+    const target=device.chatSettings!.groups.find(item=>item.id===group)
+    if (!target) throw new NotFoundException('此 DSH 工作区未共享到当前空间')
+    if (!target.enabled && key!=='enabled') throw new ConflictException('请先启用 Chat')
+    if (target[key]===undefined) throw new ConflictException('请先更新 DSH 插件')
+    if (key==='membersCanChangePermissions' && target.memberAccess!=='operate') throw new ConflictException('请先设为可操作')
     if (device.chatChange) throw new ConflictException('正在更新此设备，请稍后再试')
     const requestId=randomUUID()
     const saved=await new Promise<boolean|undefined>(resolve=>{
@@ -827,11 +906,11 @@ export class DshConversationsController {
       }
       const timer=setTimeout(finish,8000)
       device.chatChange={id:requestId,finish}
-      if (!tell(device,{type:'chat-configure',id:requestId,group,enabled})) finish()
+      if (!tell(device,{type:'chat-configure',id:requestId,group,[key]:value})) finish()
     })
     const current=await this.chatConfigDevice(req,workspace,id)
     const groups=current.chatSettings!.groups
-    if (!saved || current!==device || !groups.some(item=>item.id===group && item.enabled===enabled))
+    if (!saved || current!==device || !groups.some(item=>item.id===group && item[key]===value))
       throw new ConflictException('DSH 未确认更改，请刷新后重试')
     return groups
   }
@@ -895,13 +974,13 @@ export class DshConversationsController {
   async discover(@Req() req: WorkspaceRequest, @Param('workspace') workspace?: string) {
     const access = await chatAccess(req,workspace)
     const online = await onlineDevices(access,workspace)
-    const result = new Map<string,ReturnType<typeof deviceInfo> & {email:string;own:boolean;plugin:'dsh';scopes:{id:string;name:string}[];groups:LocalGroup[];supportsGroups:boolean;joinedAt:string|null}>()
+    const result = new Map<string,ReturnType<typeof deviceInfo> & {email:string;nickname?:string|null;own:boolean;plugin:'dsh';scopes:{id:string;name:string}[];groups:LocalGroup[];supportsGroups:boolean;joinedAt:string|null}>()
     for (const device of online) {
       if (device.teamSettings && !device.groups?.length && !device.sessions.size && !device.canCreate) continue
       const name = device.workspace===defaultScope ? '默认（无工作空间）' : access.spaces.get(device.workspace)
       if (name===undefined || devices.get(deviceKey(device.workspace,device.routeId))!==device ||
         device.ws.readyState!==WebSocket.OPEN) continue
-      const item = result.get(device.routeId) ?? {...deviceInfo(device),email:device.email,own:device.userId===access.userId,
+      const item = result.get(device.routeId) ?? {...deviceInfo(device),email:device.email,nickname:device.nickname,own:device.userId===access.userId,
         plugin:'dsh',scopes:[],groups:[],supportsGroups:false,joinedAt:device.joinedAt?.toISOString()??null}
       item.scopes.push({id:device.workspace,name})
       if (device.groups) {
@@ -1275,35 +1354,45 @@ export class DshConversationsController {
     return {requested,checked}
   }
 
-  @Get(':device/:session/history')
+  @Get([':device/:session/history',':device/:session/subagents/:branch/history'])
   @Header('Cache-Control','no-store')
   async history(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
     @Param('device') id:string,@Param('session') session:string,
-    @Query('before') before?:string,@Query('limit') limit?:string,@Query('rounds') rounds?:string,@Query('after') after?:string) {
+    @Query('before') before?:string,@Query('limit') limit?:string,@Query('rounds') rounds?:string,@Query('after') after?:string,
+    @Param('branch') branch?:string) {
     // 历史分页：DSH 快照只带最近几轮消息，向上翻页时按 seq 向宿主按需取更早的一页。
     // 插件 v3 起按「轮」取数（默认每页 3 轮）；旧插件仍按消息条数（默认 24 条）。
     const {device,userId}=await getDevice(req,workspace,id,session)
-    const cacheScope=digest(JSON.stringify([userId,workspace,id,session]))
+    checkBranch(device,session,branch)
+    const cacheScope=digest(JSON.stringify([userId,workspace,id,session,...(branch?[branch]:[])]))
     if (!device.history) throw new ConflictException('请更新 DSH 插件后加载更早的消息')
     const cut=before===undefined ? undefined : Number(before)
     if (cut!==undefined && (!Number.isSafeInteger(cut) || cut<0)) throw new BadRequestException('历史消息位置无效')
     const lower=after===undefined?undefined:Number(after)
     if(lower!==undefined && (!Number.isSafeInteger(lower) || lower<0 || cut===undefined || lower>=cut))
       throw new BadRequestException('历史区间无效')
+    const readPage=async (options:{limit:number;rounds?:number})=>{
+      const page=await this.historyPage(device,session,cut,options,cacheScope,lower,branch)
+      if (branch) {
+        const access=await getDevice(req,workspace,id,session)
+        if (access.device!==device || access.userId!==userId) throw new NotFoundException('子会话授权已失效')
+      }
+      return page
+    }
     if (device.historyRounds) {
       const count=rounds===undefined ? 3 : Number(rounds)
       if (!Number.isSafeInteger(count) || count<1 || count>12) throw new BadRequestException('每页对话轮数无效')
       const size=limit===undefined ? 48 : Number(limit)
       if (!Number.isSafeInteger(size) || size<1 || size>48) throw new BadRequestException('每页消息数量无效')
-      return this.historyPage(device,session,cut,{rounds:count,limit:size},cacheScope,lower)
+      return readPage({rounds:count,limit:size})
     }
     const size=limit===undefined ? 24 : Number(limit)
     if (!Number.isSafeInteger(size) || size<1 || size>48) throw new BadRequestException('每页消息数量无效')
-    return this.historyPage(device,session,cut,{limit:size},cacheScope,lower)
+    return readPage({limit:size})
   }
 
   private async historyPage(device:Awaited<ReturnType<typeof getDevice>>['device'],session:string,
-    cut:number|undefined,{limit,rounds}:{limit:number;rounds?:number},cacheScope:string,after?:number) {
+    cut:number|undefined,{limit,rounds}:{limit:number;rounds?:number},cacheScope:string,after?:number,branch?:string) {
     if (device.historyQueries.size>=4) throw new HttpException('客户端正忙，请稍后重试',HttpStatus.TOO_MANY_REQUESTS)
     const requestId=randomUUID()
     const result=await new Promise<unknown>(resolve=>{
@@ -1313,11 +1402,12 @@ export class DshConversationsController {
         device.historyQueries.delete(requestId)
         resolve(value)
       }
-      device.historyQueries.set(requestId,{session,finish})
-      if (!tell(device,{type:'history-request',id:requestId,session,cacheScope,...(cut!==undefined?{before:cut}:{}),
+      device.historyQueries.set(requestId,{session,branch,finish})
+      if (!tell(device,{type:'history-request',id:requestId,session,branch,cacheScope,...(cut!==undefined?{before:cut}:{}),
         ...(after!==undefined?{after}:{}),limit,...(rounds!==undefined?{rounds}:{})})) finish()
     })
     const page=object(result)
+    if (branch && page.unavailable===true) throw new NotFoundException('子会话已不可用')
     if (result===undefined || !Array.isArray(page.messages))
       throw new HttpException('DSH 未返回历史消息，请稍后重试',HttpStatus.GATEWAY_TIMEOUT)
     const messages=page.messages.slice(0,96).map(readMessage).filter(message=>message!==undefined) as Message[]
@@ -1331,19 +1421,22 @@ export class DshConversationsController {
       hasMore,...(next!==undefined?{before:next}:{})}
   }
 
-  @Get(':device/:session/stream')
+  @Get([':device/:session/stream',':device/:session/subagents/:branch/stream'])
   async stream(@Req() req: WorkspaceRequest, @Res() reply: { hijack(): void; raw: ServerResponse }, @Param('workspace') workspace = defaultScope,
-    @Param('device') id: string, @Param('session') session: string, @Query('known') known?:string) {
+    @Param('device') id: string, @Param('session') session: string, @Query('known') known?:string,
+    @Param('branch') branch?:string) {
     const cached=new Set(typeof known==='string' && /^[a-f0-9]{24}(?:-[a-f0-9]{24}){0,31}$/.test(known)?known.split('-'):[])
     const {device,userId} = await getDevice(req, workspace, id, session)
-    const cacheScope=digest(JSON.stringify([userId,workspace,id,session]))
+    checkBranch(device,session,branch)
+    const cacheScope=digest(JSON.stringify([userId,workspace,id,session,...(branch?[branch]:[])]))
     const tag=(message:Message)=>message.cacheTag??digest(JSON.stringify([cacheScope,message])).slice(0,24)
     const writable=canOperateSession(device,userId,device.sessions.get(session))
-    const active=[...device.watches].find(([,w])=>w.session===session && w.userId===userId && w.writable===writable)
+    const active=[...device.watches].find(([,w])=>w.session===session && w.branch===branch && w.userId===userId && w.writable===writable)
     if ((!active && device.watches.size>=10) || (active && active[1].clients.size>=10))
       throw new ConflictException('此设备已打开太多对话窗口')
     if (reply.raw.destroyed || reply.raw.writableEnded) return
     const shared=active?.[1]??newWatch(session,userId,writable)
+    shared.branch=branch
     const refresh=shared.bytes<0
     const watch=active && !refresh ? active[0] : randomUUID()
     reply.hijack()
@@ -1375,6 +1468,7 @@ export class DshConversationsController {
       if (response.writableEnded) return
       if (response.writableLength>512*1024) return end()
       let outgoing:unknown=replay && frame.type==='state'?{...frame,replay:true}:frame
+      if (replay && frame.type==='subagents') outgoing=replayCatalog(frame)
       if (frame.type==='snapshot') {
         const retained=(frame.retained??[]).filter(row=>cached.has(row.cacheTag)).map(row=>row.seq)
         const changed=frame.messages.flatMap(message=>{
@@ -1385,6 +1479,7 @@ export class DshConversationsController {
         outgoing={...frame,messages:changed,retained:retained.length?retained:undefined}
       } else if(frame.type==='message') outgoing={...frame,message:{...frame.message,cacheTag:tag(frame.message)}}
       response.write('data: ' + JSON.stringify(outgoing) + '\n\n')
+      if (branch) return
       const messages=frame.type==='snapshot' ? frame.messages : frame.type==='message' ? [frame.message] : []
       const ids=messages.flatMap(message=>message.wireId ? [message.wireId] : [])
       if (ids.length) {
@@ -1425,7 +1520,7 @@ export class DshConversationsController {
     if (!active || refresh) {
       device.watches.set(watch,shared)
       // Always obtain a full snapshot. Each downstream has its own known tags.
-      if (!tell(device,{type:'watch',id:watch,session,owner:userId===device.userId,cacheScope})) shared.end()
+      if (!tell(device,{type:'watch',id:watch,session,branch,owner:!branch && userId===device.userId,cacheScope})) shared.end()
     } else for (const frame of shared.replay) client.emit(frame,true)
   }
 

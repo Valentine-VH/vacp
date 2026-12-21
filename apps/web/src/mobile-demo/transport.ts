@@ -1,6 +1,6 @@
 import type { WorkbenchTransport } from '@vacp/mobile-workbench/transport'
 import {
-  chatFrames, chatTail, devices, exampleReply, excerpt, initialThreads, people, phaseMs, roomRecent,
+  chatFrames, chatTail, demoWorkers, demoParallelReply, devices, exampleReply, excerpt, initialThreads, people, phaseMs, roomRecent,
   type Actor, type Conversation, type Message, type Playback, type Room, type Session,
 } from './data'
 
@@ -47,7 +47,7 @@ function room(thread: Room) {
   return {id: thread.id, name: thread.title, kind: 'group', createdBy: user.id, updatedAt: thread.time,
     leaderId: thread.leader, replyMode: 'leader', participants: [
       ...thread.members.map(actor => ({id: actorId(actor), name: people[actor], online: true, kind: 'human'})),
-      {id: thread.leader, name: people[thread.leader], online: true, kind: 'agent', runtime: 'dsh'},
+      ...demoWorkers(thread.leader),
     ], tail: last && {id: last.id, senderId: actorId(last.actor), sequence: thread.messages.length,
       preview: excerpt(thread), reply: !!last.agentReply, recent: roomRecent(thread)}}
 }
@@ -67,7 +67,7 @@ function roomMessages(thread: Room) {
   })
 }
 
-type Input = { id?: string; group?: string; text?: string; content?: string; files?: {name: string}[]; replyToMessageId?: string }
+type Input = { parallel?:{agentId:string;instruction:string}[]; id?: string; group?: string; text?: string; content?: string; files?: {name: string}[]; replyToMessageId?: string }
 
 function send(thread: Conversation, input: Input) {
   if (replies.has(thread.id)) throw Object.assign(Error('请等待本地回复完成。'), {status: 409})
@@ -78,7 +78,7 @@ function send(thread: Conversation, input: Input) {
   thread.time = now()
   const message: Message = {id: crypto.randomUUID(), actor: 'me', text, files, time: thread.time, replyToMessageId: input.replyToMessageId}
   thread.messages.push(message)
-  const answer = exampleReply(text, files, thread.kind)
+  const answer = thread.kind === 'team' && input.parallel ? demoParallelReply(thread.leader,input.parallel) : exampleReply(text, files, thread.kind)
   const notify = (chunk?: string) => changes.dispatchEvent(new MessageEvent(thread.id, {data: chunk}))
   const live: Playback = {phase: thread.kind === 'chat' ? 'thinking' : 'writing', draft: ''}
   replies.set(thread.id, live)
@@ -119,7 +119,6 @@ function request(path: string, method = 'GET', input: Input = {}) {
     if (route === 'dsh-conversations/devices') return nodes
     if (route === 'dsh-conversations/pending' || route === 'dsh-conversations/team-hosts') return []
     if (target === 'file-relay-settings') return limits
-    if (route === 'agent-teams/board') return {projects: [], tasks: []}
     if (route === 'agent-teams/rooms') return params.has('kind') || params.has('archived') ? [] :
       threads.filter(t => t.kind === 'team').map(room)
     if (route === 'agent-teams/directory') return []

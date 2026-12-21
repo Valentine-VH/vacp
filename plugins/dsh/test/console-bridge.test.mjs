@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {randomBytes} from 'node:crypto'
+import {randomBytes,randomUUID} from 'node:crypto'
 import {once} from 'node:events'
 import {createServer} from 'node:http'
 import test from 'node:test'
@@ -18,7 +18,8 @@ test('isolated console bootstraps once, streams authenticated requests and rejec
   const session=randomBytes(32).toString('base64url')
   const auth={origin:'https://fixture.test',session,expiresAt:new Date(Date.now()+60000)}
   await assert.rejects(openConsoleBridge('http://example.test',auth))
-  const bridge=await openConsoleBridge('http://127.0.0.1:'+server.address().port,auth)
+  const instance=randomUUID()
+  const bridge=await openConsoleBridge('http://127.0.0.1:'+server.address().port,auth,instance)
   t.after(bridge.close)
   const get=(path,headers={},method='GET')=>fetch(bridge.origin+path,{method,headers})
   assert.equal((await get('/')).status,403)
@@ -42,4 +43,10 @@ test('isolated console bootstraps once, streams authenticated requests and rejec
   assert.equal(seen[2].headers.cookie,'vacp_session='+session)
   assert.equal(seen[2].headers.origin,auth.origin)
   assert.equal(seen[2].headers.authorization,undefined)
+  const directory='/api/v1/workspaces/'+randomUUID()+'/agent-plugin-sessions'
+  const headers={cookie,'x-vacp-console-instance':randomUUID()}
+  await get(directory,headers)
+  assert.equal(seen.at(-1).headers['x-vacp-console-instance'],undefined)
+  await get(directory+'?inventory=members',headers)
+  assert.equal(seen.at(-1).headers['x-vacp-console-instance'],instance)
 })

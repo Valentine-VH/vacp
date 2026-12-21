@@ -1,3 +1,4 @@
+import {MemberName} from '../MemberName'
 import { createContext, memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState,
   type ComponentRef, type ReactNode, type RefObject } from 'react'
 import { Avatar, Button, Flex, Typography } from 'antd'
@@ -187,9 +188,9 @@ const TranscriptList=memo(function TranscriptList({rows,list,compact,day,assista
       variant:assistant?'borderless':'filled',
       avatar:row.avatar??(assistant?<Avatar size={assistantAvatarSize} className="vacp-chat-avatar">{author.slice(0,1)}</Avatar>:undefined),
       header:<Flex align="baseline" gap={8} wrap className="vacp-message-meta">
-        <strong>{author}</strong>
+        <strong>{assistant ? author : <MemberName person={{nickname:author}}/>}</strong>
         {row.timestamp && messageTime(row.timestamp,compact,today)}
-        {statusLabel && <span className="vacp-message-status" data-status={row.status} role={row.announce?'status':undefined}>{statusLabel}</span>}
+        {statusLabel && row.announce && <span className="vacp-message-status" data-status={row.status} role={row.announce?'status':undefined}>{statusLabel}</span>}
       </Flex>,
       classNames:{content:assistant?'vacp-chat-assistant':'vacp-chat-user'},
       footer:row.footer?<FooterSlot index={index}/>:undefined,

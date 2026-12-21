@@ -1,6 +1,6 @@
 # VACP Android 移动工作台
 
-VACP 0.0.1 支持 Android 10 及以上。APK 与 [移动 Web](../../docs/spec/mobile-web-and-android.md#访问移动工作台) 共用 React 工作台。用浏览器访问服务的 `/m/` 即可查看同一套会话、团队、项目、设备和更多页面。
+VACP 0.0.1 支持 Android 10 及以上。APK 与 [移动 Web](../../docs/spec/mobile-web-and-android.md#访问移动工作台) 共用 React 工作台。用浏览器访问服务的 `/m/` 即可查看同一套会话、团队、设备和更多页面。
 
 在支持 Android Intent 的手机浏览器中，HTTP 移动入口的「打开 VACP App」会唤起已安装的工作台。首次使用该功能需要安装包含新启动入口的 APK。网页不会自动添加服务或传入账号，已配对的用户请核对 App 当前连接的服务。
 
@@ -26,7 +26,7 @@ VACP 0.0.1 支持 Android 10 及以上。APK 与 [移动 Web](../../docs/spec/mo
 | HTTPS | 填写 HTTPS 地址。自签证书可填写该服务的叶证书指纹，证书须在有效期内且覆盖所填主机名 | 同机 HTTPS 反代到 API 时设置 `VACP_MOBILE_HTTPS_ORIGIN` 为完整的外部 HTTPS Origin（包括非标准端口）。反代到 API 的连接使用回环地址，覆盖而非追加客户端的 `X-Forwarded-Proto` 和 `Host` |
 | HTTP + WebSocket | 填写 HTTP 地址与指纹。原生客户端在 WebSocket 内建立 TLS 1.3，再发送账号、附件和事件流 | 默认共用已启用的 DSH 配对证书。使用独立移动证书时设置 `VACP_MOBILE_TLS_CERT` 与 `VACP_MOBILE_TLS_KEY`。反向代理将 `/api/v1/mobile/secure` 的 WebSocket Upgrade 透传给 API |
 
-HTTPS 反代可用 `proxy_set_header X-Forwarded-Proto $scheme` 和 `proxy_set_header Host $http_host`。两种部署都应允许长连接，直连 HTTPS 的事件流需关闭反向代理缓冲。普通远程 HTTP 网页会提示使用 HTTPS 或 APK。
+HTTPS 反代可用 `proxy_set_header X-Forwarded-Proto $scheme` 和 `proxy_set_header Host $http_host`。两种部署都应允许长连接，直连 HTTPS 的事件流需关闭反向代理缓冲。普通远程 HTTP 移动网页在核对地址后可点「使用 HTTP 继续」。网页通过明文 HTTP 传输，请在可信网络中使用。APK 使用 HTTP 地址配对时仍会校验证书指纹。
 
 配对配置支持 `v: 1` 和 `v: 2`。例如采用系统信任的 HTTPS 服务：
 

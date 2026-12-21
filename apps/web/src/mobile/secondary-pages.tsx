@@ -12,7 +12,6 @@ function lazyTab<P extends object>(load: () => Promise<{default: ComponentType<P
 }
 
 // Member DMs use the same lazy component as the Team tab. A static import
-// from ChatWorkbench would otherwise pull the entire task editor into Chat.
+// from ChatWorkbench would otherwise pull Team dependencies into Chat.
 export const AgentTeams=lazyTab(async()=>({default:(await import('../AgentTeams')).AgentTeams}))
-export const ProjectBoard=lazyTab(async()=>({default:(await import('../ProjectBoard')).ProjectBoard}))
 export const AgentDevices=lazyTab(async()=>({default:(await import('./MobileDevices')).AgentDevices}))

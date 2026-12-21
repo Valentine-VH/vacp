@@ -1,3 +1,5 @@
+import {TeamParallel,type ParallelPlan} from './TeamParallel'
+import {MemberName} from './components/MemberName'
 import { BackendPausedError } from './backendConnection'
 import { useContext, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { serviceOrigin } from './service-origin'
@@ -8,7 +10,8 @@ import { ServerLinkContext, chatRequestId, useWorkbench, useWorkbenchSelection, 
 import { settleTeamDraft } from './mobile/chat-drafts'
 import { refreshWhenVisible, teamFeed } from './mobile/team-refresh'
 import type { TeamRoomFeed, TeamMessage as Message, TeamProcess } from './mobile/team-room-feed'
-import { MessageMarkdown } from './components/chat/MessageMarkdown'
+import { ExecutionTimeline } from './components/chat/ExecutionTimeline'
+import { teamTimeline } from './components/chat/execution-timeline'
 import { playPetCompletion, useNativeBack, useServiceRecovering, type PetState } from '@vacp/mobile-ui'
 import { ChatHeading, ChatPanel, ConversationListButton, type ConversationActivity, RecentConversations, useConversationList, useChatAttachments, type ChatFileLimits, type ChatMessage, type ChatSenderRef } from './components/chat'
 import { ConversationActionDialog,type ConversationAction } from './components/chat/ConversationList'
@@ -21,7 +24,6 @@ import { useConversationSearch } from './components/chat/ConversationSearch'
 import { ChatStarters } from './components/chat/ChatStarters'
 import { teamActivityRevision } from './components/chat/team-task-state'
 import { TeamTaskCard } from './components/chat/TeamTaskCard'
-import { DeferredTaskDrawer as TaskDrawer } from './DeferredTaskDrawer'
 import {deletionPrefix,visibleMessages} from './components/chat/local-message-deletion'
 import {usePageVisible} from './usePageVisible'
 import {ListSkeleton,visibleTail} from './mobile/RecentChats'
@@ -30,7 +32,7 @@ import {messageMark,roomMark,type RoomTail} from './mobile/conversation-index'
 import './agent-teams.css'
 
 type TeamRole = {id:string;name:string}
-type Participant = { id:string; name:string; kind:'human'|'agent'; online:boolean; runtime?:'mock'|'dsh'|null; canInvite?:boolean; canInvoke?:boolean; roles?:TeamRole[];
+type Participant = { id:string; name:string; kind:'human'|'agent'; online:boolean; runtime?:'mock'|'dsh'|null; canInvite?:boolean; canInvoke?:boolean; canParallel?:boolean; roles?:TeamRole[];
   email?:string;nickname?:string|null;instanceId?:string;sharedDevice?:boolean; memberName?:string;
   sessionMembers?:boolean; nodeId?:string; hostName?:string; serviceAlias?:string; duty?:'worker'|'reviewer'; binding?:'fixed'|'task'; instructions?:string; version?:number; configVersion?:number }
 type MemberFields = {displayName:string;nodeId:string;duty:'worker'|'reviewer';binding:'fixed'|'task';instructions?:string;roles?:string[]}
@@ -42,16 +44,11 @@ type Enrollment = { id:string; name:string; token:string }
 const taskStatus:Record<string,string> = {running:'正在处理',queued:'等待回复',offline:'等待 Agent 上线',
   expired:'等待超时，未执行',waiting:'等待子任务',succeeded:'已完成',unknown:'执行结果待确认',failed:'执行失败'}
 
-function ProcessSteps({steps}:{steps:TeamProcess}) {
-  return <ThoughtChain items={steps.map((step,index)=>({
-    key:String(index),title:step.kind==='progress'?'过程更新':step.kind==='tool'?'调用工具 · '+step.text:'模型推理',
-    content:step.kind==='progress'? <MessageMarkdown text={step.text} live={false} collectLinks={false}/>:undefined,
-  }))}/>
-}
 function agentBubble(id:string,author:string,state:string|null,result:string|null,draft?:string|null,process?:TeamProcess|null):ChatMessage {
-  return {id,role:'assistant',author,text:result??draft??taskStatus[state??'']??'等待回复',
-    summaryLabel:state==='running'?'执行中 · 思考与工具':'思考与工具',
-    summary:process?.length ? <ProcessSteps steps={process}/> : undefined,
+  const running=state==='running'
+  const progress=process?.length ? <ExecutionTimeline events={teamTimeline(process)} running={running} outcome={state??undefined}/> : undefined
+  return {id,role:'assistant',author,text:result??draft??(running && progress?'':taskStatus[state??'']??'等待回复'),
+    progress,
     status:draft?'streaming':state==='running'?'loading':state==='failed'?'error':
       state==='expired'||state==='unknown'?undefined:'success'}
 }
@@ -124,7 +121,8 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
   const mine=(room:Room)=>room.kind==='direct' || room.createdBy===userId
   const visibleRooms=memberChatsOnly || view==='space' ? rooms : rooms.filter(mine)
   const [selected,setSelected] = useState('')
-  const [boardTask,setBoardTask]=useState<string>()
+  const retries=useRef(new Set<string>())
+  const [retryVersion,refreshRetries]=useState(0)
   const [mobileThreadOpen,setMobileThreadOpen] = useState(false)
   const [mobileMembersOpen,setMobileMembersOpen] = useState(false)
   const [messages,setMessages] = useState<Message[]>([])
@@ -273,7 +271,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
   // the latest detail and its overlays when access is explicitly denied.
   const dismissUnavailable=useEffectEvent((room?:string,missing=false)=>{
     if(room && selected!==room)return
-    setMessages([]);setBoardTask(undefined);setSettings(undefined);setDissolvingRoom(undefined)
+    setMessages([]);setSettings(undefined);setDissolvingRoom(undefined)
     setMemberEditor(undefined);setManagingRoom('');setRoomAction(undefined)
     if(room && missing)return removeRoom(room)
     if(room)setRooms(previous=>previous.filter(item=>item.id!==room))
@@ -410,13 +408,13 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
     })
   }
 
-  function send(value:string) {
+  function send(value:string,parallel?:ParallelPlan,done?:()=>void) {
     if (!current || busy || sendingMessage.current || (!value.trim() && !attachments.hasFiles)) return
     const submitted=drafts?.get(draftKey)
     sendingMessage.current=true
     return run(async ()=>{
       const files=await attachments.encode(api,base+'/rooms/'+current.id)
-      const payload={content:value.trim(),agentId:targetAgent?.id,replyToMessageId:reply?.id,files}
+      const payload={content:value.trim(),...(parallel ? {agentId:parallel[0].agentId,parallel,gitMode:'worktree'} : {agentId:targetAgent?.id}),replyToMessageId:reply?.id,files}
       const key=JSON.stringify([current.id,payload])
       const latest=drafts?.get(draftKey)
       const previous=latest?.attempt ?? (activeRoom.current===current.id ? pendingMessage.current : undefined)
@@ -428,6 +426,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
       }
       const clientMessageId=attempt.id
       await api(base+'/rooms/'+current.id+'/messages','POST',{...payload,clientMessageId})
+      done?.()
       roomFeed.refresh(draftKey)
       const unchanged=drafts ? settleTeamDraft(drafts,draftKey,clientMessageId,version) : pendingMessage.current?.id===clientMessageId
       if (activeRoom.current!==current.id) return
@@ -611,17 +610,26 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
     })
     if (msg.agentName || showTask) {
       const response=agentBubble(msg.id+'-reply',msg.agentName??'Agent',msg.agentStatus,msg.agentReply,msg.agentDraft,msg.agentProcess)
-      if (msg.senderId===userId && msg.taskId && (msg.boardTaskId || writable)) {
-        response.actions=[{key:'task',label:msg.boardTaskId?'查看任务':'加入看板',onItemClick:()=>{
-          if (msg.boardTaskId) return setBoardTask(msg.boardTaskId)
-          void api<{id:string}>(base+'/board/tasks','POST',{roomId:selected,messageId:msg.id})
-            .then(task=>setBoardTask(task.id)).catch(e=>setError(e instanceof Error?e.message:'无法加入看板'))
+      if (writable && !archived && msg.senderId===userId && msg.taskId && msg.canRetry &&
+          (msg.agentStatus==='failed' || msg.agentStatus==='expired') && !retries.current.has(msg.id) &&
+          agents.some(agent=>agent.id===msg.targetAgentId && agent.canInvoke!==false)) {
+        response.actions=[{key:'retry',label:'重试',onItemClick:()=>{
+          if (activeRoom.current!==selected || retries.current.has(msg.id)) return
+          retries.current.add(msg.id)
+          refreshRetries(n=>n+1)
+          setError('')
+          void api(draftKey+'/messages','POST',{retryMessageId:msg.id})
+            .then(()=>roomFeed.refresh(draftKey)).catch(e=>{
+              retries.current.delete(msg.id)
+              refreshRetries(n=>n+1)
+              if (activeRoom.current===selected) setError(e instanceof Error?e.message:'重试失败')
+            })
         }}]
       }
       response.delivery=delivery(msg.taskId)
       if (showTask) {
         response.text=msg.agentReply??msg.agentDraft??''
-        response.progress=<TeamTaskCard message={msg} items={assignments} process={response.summary}/>
+        response.progress=<>{response.progress}<TeamTaskCard message={msg} items={assignments}/></>
         response.summary=undefined
       } else if (msg.childTasks?.length) {
         response.summary=<>{response.summary}<ThoughtChain items={msg.childTasks.map(task=>({
@@ -634,7 +642,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
     }
     return items
   })
-  },[visibleMessagesInRoom,writable,base,selected,current,userId,drafts,draftKey,api])
+  },[visibleMessagesInRoom,writable,base,selected,current,userId,drafts,draftKey,api,archived,retryVersion,roomFeed])
   function openRoom(id:string) {
     rememberPosition()
     setError('')
@@ -675,10 +683,11 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
         part.version?(part.binding==='task'?'按任务建会话':'固定会话'):null,part.online?'在线':'离线'].filter(Boolean).join(' · ') : null
       const identity=<>
         <span className={'agent-teams-member-avatar'+(isAgent?' is-agent':'')} aria-hidden="true">
-          {isAgent?'AI':part.name.slice(0,1).toUpperCase()}
+          {isAgent?'AI':<UserOutlined/>}
         </span>
         <span className="agent-teams-member-identity">
           <span className="agent-teams-member-name" title={label}>{label}</span>
+          {isAgent && (part.nickname || part.email) && <MemberName person={part}/>}
           {details && <span className="agent-teams-member-details">{details}</span>}
         </span>
       </>
@@ -747,8 +756,10 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
       status={attachments.progress ? <span role="status">{attachments.progress}</span> : !recovering && !streamAttempt && messageError && <Alert type="warning" title={messageError} showIcon/>}
         composer={current && writable ? { value:text, onChange:edit, onSubmit:value=>void send(value),
         senderRef:composer, submitting:busy, disabled:busy, maxLength:16000, compact,
-        tools:current.kind==='group' && <TeamMentions key={current.id} room={current} leader={leader}
-          busy={busy} compact={compact} onMention={mention}/>,
+        tools:current.kind==='group' && <><TeamMentions key={current.id} room={current} leader={leader}
+          busy={busy} compact={compact} onMention={mention}/>
+          <TeamParallel key={draftKey} {...{agents,target,text,busy,error}} blocked={!!reply || attachments.hasFiles}
+            onSend={(plan,done)=>void send(text,plan,done)}/></>,
         attachments:attachments.props, context:(reply || targetAgent || fileLimits?.enabled===false) ? <>
           {reply && <Space className="agent-teams-quote">
             <Typography.Text>引用 {reply.sender} · {reply.body.slice(0,60)||'附件'}</Typography.Text>
@@ -763,8 +774,6 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
   const desktop=<><div className="desktop-chat-context"><Space wrap className="team-room-filters">{scopeSwitch}{archiveButton}</Space></div>{panel}</>
   const listTitle=archived?'已归档会话':memberChatsOnly?'成员私聊':'群聊与私聊'
   return <>
-    {boardTask && <TaskDrawer key={boardTask} id={boardTask} {...{base,api,writable}}
-      changed={setBoardTask} close={()=>setBoardTask(undefined)}/>}
     {roomAction && <ConversationActionDialog key={roomAction.room.id+'/'+roomAction.action.kind}
       item={{id:roomAction.room.id,title:title(roomAction.room)}} action={roomAction.action} onClose={()=>setRoomAction(undefined)}/>}
     {dissolvingRoom && <Modal title={'解散'+roomKind(dissolvingRoom)+'？'} open okText="确认解散"

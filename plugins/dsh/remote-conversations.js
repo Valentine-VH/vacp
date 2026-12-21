@@ -6,8 +6,9 @@ import { basename, isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createVacpClient } from './account-client.js'
 import { isDshOwner } from './owner.js'
-import { imageBytes, readPresentedPart, syncTeamWorkspaces, isTeamDirectory, sessionTeamwork, recoverTeamImages, runTeamPrompt, teamPresets, teamSessionPrefix, teamStepPolicy } from './team-run.js'
+import { imageBytes, readPresentedPart, syncTeamWorkspaces, isTeamDirectory, sessionTeamwork, recoverTeamImages, runTeamPrompt, waitAgentPartial, teamPresets, teamSessionPrefix, teamStepPolicy } from './team-run.js'
 import { sessionStats, traceEvent, argSummary } from './session-telemetry.js'
+import { branchAvailable, childMetrics, childRunCache, resolveSubagent, subagentFrame, subagentIndex } from './subagents.js'
 import { sessionFileChanges } from './team-git.js'
 
 const route = '/api/vacp-plugin/conversations'
@@ -71,9 +72,7 @@ async function pickerExtras(controller,session,signal,getPermissions) {
   if (!permission) return {current,teamwork}
   const options=await boundedRead(()=>{
     const service=getPermissions?.()
-    const canSwitch=typeof service?.setPreset==='function' ||
-      (typeof service?.set==='function' && typeof service?.current==='function')
-    return canSwitch ? service.catalog().options.map(({value,name})=>({id:value,name})) : []
+    return service?.catalog().options.map(({value,name})=>({id:value,name})) ?? []
   },300)
   return {current,teamwork,permissions:{current:permission,options:options??[]}}
 }
@@ -125,16 +124,21 @@ function usageOf(usage) {
   return Object.keys(picked).length ? picked : undefined
 }
 
-function message(record) {
+function message(record, child=false) {
   const event = record?.event
   if (event?.type==='turn/end' && event.data?.reason?.kind==='max-tokens') {
     return {seq:event.seq,role:'assistant',turn:event.data.turn,text:'',outputLimited:true}
   }
   if (!event || !['user/message', 'assistant/message','deliverables/presented'].includes(event.type)) return
-  if (event.type === 'user/message' && event.data?.source?.kind !== 'user') return
-  const text = firstText(event).slice(0, textLimit)
+  const delegated = child && event.type === 'user/message' && event.data?.source?.kind === 'agent-message'
+  if (event.type === 'user/message' && event.data?.source?.kind !== 'user' && !delegated) return
   const source = event.data?.message ?? event.data
-  const files = attachmentParts(event).map(({index,name,bytes,image,download})=>({
+  // The native relay wraps the actual task in an attribution and delivery instructions.
+  const text = delegated ? (source.content ?? []).filter(part=>part.type==='text').map(part=>part.text)
+    .filter((part,i,parts)=>!(i===0 && /^Agent .+ sent a message: $/.test(part)) &&
+      !(i===parts.length-1 && part.startsWith('Your final answer is delivered automatically if your parent')))
+    .join('').slice(0,textLimit) : firstText(event).slice(0, textLimit)
+  const files = child ? [] : attachmentParts(event).map(({index,name,bytes,image,download})=>({
     name,bytes,...(image ? {image:index} : {}),...(download ? {file:index} : {}),
   }))
   const tools = source?.content?.some(part=>part.type==='tool-call') === true
@@ -151,7 +155,7 @@ function message(record) {
     }) : []
   const usage = assistant ? usageOf(event.data?.usage) : undefined
   const rpcId = event.data?.source?.rpcId
-  const wireId = event.type === 'user/message' && typeof rpcId === 'string' &&
+  const wireId = !child && event.type === 'user/message' && typeof rpcId === 'string' &&
     /^vacp:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(rpcId) ? rpcId.slice(5) : undefined
   return { seq: event.seq, role: event.type === 'user/message' ? 'user' : 'assistant', text,
     turn:event.data?.turn, tools, thinking,
@@ -162,10 +166,10 @@ function message(record) {
     ...(usage ? { usage } : {}) }
 }
 
-function transcriptPage(records,limit,budget=historyWireBudget) {
+function transcriptPage(records,limit,budget=historyWireBudget,child=false) {
   const messages=[]
   for (let index=records.length-1;index>=0;index--) {
-    const entry=message(records[index])
+    const entry=message(records[index],child)
     if (!entry) continue
     budget-=Buffer.byteLength(JSON.stringify(entry))+1
     if (budget<0 || messages.length===limit) {
@@ -363,7 +367,7 @@ function teamResultOutbox() {
   }
 }
 
-export function connectDshChannel(controller, fileUploads, account, id, shares, isAvailable, instance, teamDirectory, canCreate, createSession, listGroups, prepareSessionModel, getPermissions, allowLocalResources, questions, teamControl, chatControl, renameSession, archiveSession, commandsService, workspaceModels, requestOutcome) {
+export function connectDshChannel(controller, fileUploads, account, id, shares, isAvailable, instance, teamDirectory, canCreate, createSession, listGroups, prepareSessionModel, getPermissions, allowLocalResources, questions, teamControl, chatControl, renameSession, archiveSession, commandsService, workspaceModels, requestOutcome, children) {
   const url = new URL('/api/v1/dsh-connector/ws', account.address)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   let socket
@@ -373,8 +377,11 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
   let disposed = false
   let online = false
   const teamRuns=new Map()
+  const timedOutJobs=new Map()
   let outbox, catalogueReady=false
   function resetOutbox(enabled) {
+    for (const entry of timedOutJobs.values()) clearTimeout(entry.expiry)
+    timedOutJobs.clear()
     outbox?.clear()
     outbox=enabled ? teamResultOutbox() : undefined
   }
@@ -391,6 +398,10 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
   let lastCatalogue
   let publishing = Promise.resolve()
   const watches = new Map()
+  const subagents = Boolean(children && controller.projections && controller.page)
+  const modelController = workspaceModels?.modelController
+  const modelPicker = typeof modelController?.catalog==='function' &&
+    typeof controller.projections==='function' && typeof controller.selectModel==='function'
   const allowed = session => typeof session==='string' && !session.toLowerCase().startsWith(teamSessionPrefix) && shares().has(session) && isAvailable(session)
 
   function send(msg) {
@@ -450,15 +461,40 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     }
   }
 
-  async function follow({ id, session, owner, cacheScope, known }, connection) {
+  async function follow({ id, session, owner, cacheScope, known, branch }, connection) {
+    const child=branch!==undefined
     const cached=new Set(Array.isArray(known) ? known.slice(0,32) : [])
     const abort = new AbortController()
-    watches.set(id, { abort, session, owner:owner===true })
+    const watch={ abort, session, child, owner:!child && owner===true }
+    watches.set(id,watch)
+    let target, catalog=[], lastAgents, ready=false
+    const accessible=()=>!child || target && branchAvailable(session,target.path,children(),isAvailable)
+    const runs=subagents && childRunCache(controller,abort.signal,()=>publishAgents(),key=>
+      allowed(session) && accessible() && isAvailable(key) && children().get(key)?.parent===target.id &&
+      catalog.some(entry=>entry?.id===key && entry.mode!=='external'))
     const emit = frame => {
-      if (!abort.signal.aborted && socket === connection && allowed(session)) send({ type: 'frame', id, frame })
+      if (!abort.signal.aborted && socket === connection && allowed(session) &&
+          (frame.type==='subagent-unavailable' || accessible())) send({ type: 'frame', id, frame })
     }
+    function publishAgents(changedParent) {
+      if (!subagents || !ready || abort.signal.aborted) return
+      if (changedParent && changedParent!==target.id && changedParent!==target.address.parentSessionId) return
+      if (!accessible()) {
+        emit({type:'subagent-unavailable'})
+        abort.abort()
+        send({type:'watch-ended',id})
+        return
+      }
+      const frame=subagentFrame(catalog,target,children(),isAvailable,runs)
+      const fingerprint=JSON.stringify(frame)
+      if (lastAgents!==fingerprint) emit({...frame,measuredAt:Date.now()})
+      lastAgents=fingerprint
+    }
+    watch.publishAgents=publishAgents
     let statsTimer, readingStats=false, statsDirty=false, lastStats, thinking=false
     function publishStats(values, trace) {
+      if (Array.isArray(values?.subagentCatalog)) catalog=values.subagentCatalog
+      publishAgents()
       const stats=sessionStats(values)
       const fingerprint=JSON.stringify(stats)
       if (trace || fingerprint!==lastStats) emit({type:'telemetry',stats,trace})
@@ -472,7 +508,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
         readingStats=true
         statsDirty=false
         try {
-          const projection=await controller.projections({sessionId:session},abort.signal)
+          const projection=await controller.projections({sessionId:target.id},abort.signal)
           if (projection?.values) publishStats(projection.values)
         } catch {
           // Keep the last reported reading when the host cannot read projections.
@@ -484,7 +520,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     }
     // 排队条（DSH QueueDock 的远端投影）：从宿主被动状态读取 next-turn 队列，
     // 在快照与收件箱/回合事件后刷新，变化时推送一条 queue 帧给 VACP。
-    const queueReadable = typeof controller.state==='function' && typeof controller.updateQueue==='function'
+    const queueReadable = !child && typeof controller.state==='function' && typeof controller.updateQueue==='function'
     let queueTimer, readingQueue=false, queueDirty=false, lastQueue
     function publishQueue(items) {
       const fingerprint=JSON.stringify(items)
@@ -517,11 +553,17 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       },120)
     }
     try {
+      target=child ? subagents && await resolveSubagent(controller,session,branch,children(),isAvailable,abort.signal)
+        : {id:session,address:{kind:'session',sessionId:session}}
+      if (!target || !accessible()) return emit({type:'subagent-unavailable'})
+      if (abort.signal.aborted || !allowed(session)) return
       for await (const frame of controller.follow({
-        address: { kind: 'session', sessionId: session }, maxMessages: 16, assistantStream: true,
+        address: target.address, maxMessages: 16, assistantStream: true,
       }, abort.signal)) {
         if (frame.type === 'snapshot') {
-          const latestTurn = frame.records.findLast(record => ['turn/start', 'turn/end'].includes(record.event?.type))
+          // A fork may include earlier messages and tools inherited from the parent.
+          const records=child ? frame.records.filter(record=>record.event.seq>target.start) : frame.records
+          const latestTurn = records.findLast(record => ['turn/start', 'turn/end'].includes(record.event?.type))
           const attempt = frame.assistantStream?.activeAttempt
           thinking=attempt?.stream?.some(item=>item.type==='reasoning-chunks' ||
             (item.type==='chunk' && item.chunk?.type==='reasoning-delta'))===true
@@ -529,33 +571,40 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           // Leave room for one complete history entry even when JSON heavily escapes the draft.
           while (Buffer.byteLength(JSON.stringify(draft))>96*1024) draft=draft.slice(0,Math.floor(draft.length/2))
           // 快照只带最近 5 轮对话；更早的内容由 Web/App 上拉时按轮向宿主补取。
-          const tail=trimToRounds(transcriptPage(frame.records,24,
-            historyWireBudget-Buffer.byteLength(JSON.stringify(draft))).messages,snapshotRounds)
+          const page=transcriptPage(records,24,historyWireBudget-Buffer.byteLength(JSON.stringify(draft)),child)
+          const tail=trimToRounds(page.messages,snapshotRounds)
           const retained=[]
           const messages=tail.messages.map(entry=>taggedMessage(entry,cacheScope)).filter(entry=>{
             if (!entry.cacheTag || !cached.has(entry.cacheTag)) return true
             retained.push({seq:entry.seq,cacheTag:entry.cacheTag})
             return false
           })
+          ready=true
+          lastAgents=undefined
           emit({ type: 'snapshot', messages,draft,...(retained.length?{retained}:{}),
+            ...(child && (tail.trimmed || page.trimmed || frame.hasMore && records[0]?.event.seq>target.start+1)
+              ? {before:tail.trimmed ? tail.before : page.before} : {}),
             thinking,
-            running: Boolean(attempt) || latestTurn?.event.type === 'turn/start',
+            running: Boolean(attempt) || (child ? children().get(target.id)?.running : latestTurn?.event.type === 'turn/start'),
             ...(latestTurn?.event.type==='turn/end' ? turnOutcome(latestTurn.event) : {}) })
-          emit(questionFrame(questions.get(session)?.card,owner))
-          // 快照就绪后推送一次本会话可用命令目录（宿主注入了命令服务时）。
-          if (commandsService) void pushCommands(watches.get(id))
-          emit({type:'model',current:frame.projections?.values?.modelSelection?.next??null})
-          const permission=frame.projections?.values?.permissions?.currentValue
-          if (permission) emit({type:'permission',current:permission})
-          publishStats(frame.projections?.values,frame.records.map(record=>traceEvent(record.event)).filter(Boolean).slice(-80))
+          if (!child) {
+            emit(questionFrame(questions.get(session)?.card,owner))
+            if (commandsService) void pushCommands(watches.get(id))
+            emit({type:'model',current:frame.projections?.values?.modelSelection?.next??null})
+            const permission=frame.projections?.values?.permissions?.currentValue
+            if (permission) emit({type:'permission',current:permission})
+          }
+          publishStats(frame.projections?.values,records.map(record=>traceEvent(record.event)).filter(Boolean).slice(-80))
           refreshQueue()
         } else if (frame.type === 'event') {
+          if (child && frame.event.seq<=target.start) continue
+          if (frame.event?.type==='subagent/catalog') refreshStats()
           const trace=traceEvent(frame.event)
           if (trace) {
             emit({type:'trace',entry:trace})
             refreshStats()
           }
-          const entry = message(frame)
+          const entry = message(frame,child)
           if (entry) emit({ type: 'message', message: taggedMessage(entry,cacheScope) })
           // 队列只在收件箱增删与回合边界后重读；投递中的引导不需要新帧。
           if (['agent/inbox/spliced','user/message','turn/start','turn/end'].includes(frame.event?.type)) refreshQueue()
@@ -563,6 +612,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           if (frame.event?.type === 'turn/end') {
             emit({ type: 'state', ...turnOutcome(frame.event) })
           }
+          if (child) continue
           if (frame.event?.type==='model/selection') emit({type:'model',current:frame.event.data})
           if (frame.event?.type==='request/header') {
             const projection=await controller.projections({sessionId:session},abort.signal).catch(()=>null)
@@ -592,6 +642,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
         }
       }
     } catch {
+      if (child && !ready) emit({type:'subagent-unavailable'})
       // VACP will reopen an authorized stream with a fresh native history snapshot.
     } finally {
       const notifyEnd=!abort.signal.aborted && socket===connection
@@ -607,27 +658,35 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
   // upper seq bound (the oldest seq the viewer already holds); the reply carries the
   // next page cursor so the server can keep paging without exposing host internals.
   // `rounds`（v3）：按「轮」取数——一轮从用户消息开始；旧服务端不带该字段时仍按消息条数计页。
-  async function historyPage({id,session,before,after,limit,rounds,cacheScope},connection) {
+  async function historyPage({id,session,before,after,limit,rounds,cacheScope,branch},connection) {
+    const child=branch!==undefined
     const signal=AbortSignal.timeout(9000)
     const valid=()=>!signal.aborted && !disposed && socket===connection && online && allowed(session)
     if (!valid()) return
-    let page
+    let page,target
     try {
+      target=child ? subagents && await resolveSubagent(controller,session,branch,children(),isAvailable,signal)
+        : {address:{kind:'session',sessionId:session}}
+      if (!target) return send({type:'history-response',id,session,branch,unavailable:true})
+      if (!valid()) return
       const byRounds=Number.isSafeInteger(rounds) && rounds>=1 && rounds<=12
       const max=byRounds ? 48 : Number.isSafeInteger(limit) && limit>=1 && limit<=48 ? limit : 24
-      page=await controller.page({address:{kind:'session',sessionId:session},
+      page=await controller.page({address:target.address,
         ...(Number.isSafeInteger(before) && before>=0 ? {beforeSeq:before} : {}),maxMessages:max},signal)
     } catch {
       return // Transient host failure: VACP surfaces a gateway timeout and the next pull-up retries.
     }
-    if (socket!==connection || !online || disposed || !page || !Array.isArray(page.records)) return
-    const base=transcriptPage(page.records,96)
+    if (!valid() || !Array.isArray(page?.records)) return
+    if (child && !branchAvailable(session,target.path,children(),isAvailable))
+      return send({type:'history-response',id,session,branch,unavailable:true})
+    const records=child ? page.records.filter(record=>record.event.seq>target.start) : page.records
+    const base=transcriptPage(records,96,historyWireBudget,child)
     const portion=Number.isSafeInteger(rounds) && rounds>=1 && rounds<=12
       ? trimToRounds(base.messages,rounds) : base
     const next=portion.trimmed ? portion.before : base.before
-    send({type:'history-response',id,session,
+    send({type:'history-response',id,session,branch,
       messages:portion.messages.filter(entry=>!Number.isSafeInteger(after) || entry.seq>after).map(entry=>taggedMessage(entry,cacheScope)),
-      hasMore:portion.trimmed || base.trimmed || page.hasMore===true && page.records.length>0,
+      hasMore:portion.trimmed || base.trimmed || page.hasMore===true && records.length>0 && (!child || records[0].event.seq>target.start+1),
       ...(Number.isSafeInteger(next) ? {before:next} : {})})
   }
 
@@ -697,20 +756,12 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           if (!valid() || !resolved.agent) return
           result=await resolved.agent.runMaintenance(async()=>{
             if (!valid() || !permitted()) return null
-            if (typeof service.setPreset==='function') {
-              return {current:service.setPreset({sessionId:session,preset}).currentValue}
-            }
-            if (typeof service.set==='function' && typeof service.current==='function') {
-              service.set(resolved.agent.session,preset)
-              return {current:service.current(resolved.agent.session)}
-            }
-            return null
+            return {current:service.setPreset({sessionId:session,preset}).currentValue}
           })
         }
-      } else {
+      } else if (modelPicker) {
         // A gateway outage must not prevent picking native models or reading permissions.
         const gatewaySelection=gatewayProvider(selection?.provider)
-        const imageCapability=typeof workspaceModels==='function' ? workspaceModels : workspaceModels?.supportsImage
         const reading=selection===undefined
         const extras=reading ? pickerExtras(controller,session,signal,getPermissions) : undefined
         let modelIssue, transient=false
@@ -724,7 +775,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           }
           if (!valid()) return
         }
-        const catalogue=await boundedRead(()=>controller.modelCatalog(),reading ? 4000 : gatewaySelection ? 1500 : 5000)
+        const catalogue=await boundedRead(()=>modelController.catalog(),reading ? 4000 : gatewaySelection ? 1500 : 5000)
         let groups=(catalogue?.groups??[]).filter(group=>group && Array.isArray(group.models) && group.models.length)
         const registered=workspaceModels?.pickerGroups?.(account)??[]
         const canRecover=(!modelIssue || transient) && (reading || gatewaySelection && !modelIssue)
@@ -770,7 +821,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
                 defaultEffort:model.reasoning.defaultEffort,
                 efforts:model.reasoning.efforts.map(({id,name})=>({id,name:name||id})),
               } : undefined,
-              supportsImage:imageCapability?.(group.id,model.id) ?? (Array.isArray(model.input)?model.input.includes('image'):undefined),
+              supportsImage:workspaceModels.supportsImage?.(group.id,model.id) ?? model.supportsImage,
             }))})),
           }
         }
@@ -898,7 +949,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     clearTimeout(commandsTimer)
     commandsTimer=setTimeout(()=>{
       commandsTimer=undefined
-      for (const watch of watches.values()) if (!watch.abort.signal.aborted && allowed(watch.session)) void pushCommands(watch)
+      for (const watch of watches.values()) if (!watch.child && !watch.abort.signal.aborted && allowed(watch.session)) void pushCommands(watch)
     },500)
   }
 
@@ -909,14 +960,27 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     if (disposed || !online || socket!==connection || delivery!==outbox) return
     const failed={type:'team-result',id:job.id,lease:job.lease,status:'failed',text:''}
     if (!permitted || (teamControl && !teamControl.read().enabled)) {
-      if (delivery) resetOutbox(true)
+      if (delivery || timedOutJobs.size) resetOutbox(!!delivery)
       send(failed)
       return
     }
     const reliable=delivery && typeof job.lease==='string'
     if (reliable && !delivery.start(job)) return
+    let reported=false
     function report(result) {
+      if (reported) return
+      reported=true
       if (disposed || delivery!==outbox) return
+      if (result.incomplete && !timedOutJobs.has(job.id)) {
+        if (timedOutJobs.size>=64) {
+          const oldest=timedOutJobs.keys().next().value
+          clearTimeout(timedOutJobs.get(oldest).expiry)
+          timedOutJobs.delete(oldest)
+        }
+        const expiry=setTimeout(()=>timedOutJobs.delete(job.id),600_000)
+        expiry.unref?.()
+        timedOutJobs.set(job.id,{expiry,text:result.text,reason:result.reason})
+      }
       if (!reliable) {
         if (online && socket===connection) send(result)
         return
@@ -924,6 +988,13 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       delivery.queue(result)
       void flushResults(socket)
     }
+    // A replacement lease after a lost timeout result must not repeat side effects.
+    const prior=timedOutJobs.get(job.id)
+    if (prior) {
+      report({...failed,status:'completed',incomplete:true,reason:prior.reason,text:prior.text})
+      return
+    }
+
     const isolated=job.context?.gitMode==='worktree'
     const slot=isolated?job.context.boardTaskId+'/'+job.context.targetAgentId:'shared'
     if (teamRuns.has(slot) || teamRuns.size>=4 || (teamRuns.size && (!isolated || teamRuns.has('shared')))) {
@@ -932,11 +1003,27 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     }
     const abort=new AbortController()
     teamRuns.set(slot,abort)
-    let text='', assignments, files, reason, nativeSessionId, git
+    let text='', assignments, files, reason, nativeSessionId, git, incomplete
     let revision=0, latest='', process=[], published='', draftTimer
+    let waiting=false, summary=''
+    // Allow 300s of native waiting plus startup, leaving 15s of the 360s lease for delivery.
+    // Publish before cleanup: an iterator can take arbitrarily long to close.
+    const deadline=setTimeout(()=>{
+      if (abort.signal.aborted || reported) return
+      abort.abort()
+      const progress=latest.trim() || summary
+      const partial=waiting ? waitAgentPartial(progress,true) : progress && {
+        incomplete:true,reason:'turn-timeout',text:('【未完成】达到插件执行时限。\n'+progress).slice(0,8000),
+      }
+      report(partial ? {...failed,status:'completed',...partial,nativeSessionId,process}
+        : {...failed,reason:'turn-timeout',nativeSessionId,process})
+    },345_000)
+    deadline.unref?.()
     const valid=()=>!abort.signal.aborted && socket===connection && online
     function draft(value,steps) {
+      if (abort.signal.aborted) return
       latest=value
+      if (value.trim()) summary=value
       process=steps
       if (draftTimer) return
       draftTimer=setTimeout(()=>{
@@ -950,17 +1037,25 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     }
     try {
       const result=await runTeamPrompt(controller,teamDirectory,id,job,
-        AbortSignal.any([abort.signal,AbortSignal.timeout(300_000)]),message,
+        abort.signal,message,
         async (session,files,signal)=>{
           const attached=await sessionFiles(fileUploads,session,files,
             AbortSignal.any([signal,AbortSignal.timeout(20_000)]),valid)
           if (files.length && valid()) send({type:'team-files-received',id:job.id,lease:job.lease})
           return attached
         },draft,prepareSessionModel,getPermissions?.(),session=>{nativeSessionId=session},
-        {registry:teamControl?.registry,preset:teamControl?.read().preset,room:await teamControl?.roomFor(job.context.roomId),onGit:value=>{git=value}})
+        {onWait:(active,last)=>{waiting=active;if (last) summary=last},
+          registry:teamControl?.registry,preset:teamControl?.read().preset,room:await teamControl?.roomFor(job.context.roomId),onGit:value=>{git=value}})
       if (typeof result==='string') text=result
       else if (result.assignments) assignments=result.assignments
-      else {text=result.text;files=result.files}
+      else {
+        text=result.text
+        files=result.files
+        if (result.incomplete) {
+          incomplete=true
+          reason=result.reason
+        }
+      }
     } catch (error) {
       // Disconnection is not evidence of a failed turn. Only replay a real final result.
       if (abort.signal.aborted) return
@@ -971,11 +1066,14 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       if (error?.code==='VACP_TEAM_GIT') reason='git'
       if (error?.code==='VACP_TEAM_PERMISSION') reason=job.context?.duty==='reviewer'?'read-only':'team-permission'
     } finally {
+      clearTimeout(deadline)
       clearTimeout(draftTimer)
       if (teamRuns.get(slot)===abort) teamRuns.delete(slot)
     }
     report({
       type:'team-result', id:job.id,lease:job.lease,status:assignments?'delegate':text?'completed':'failed',assignments,text,reason,nativeSessionId,files,process,git,
+      // The server accepts partial text with completed + incomplete.
+      ...(incomplete && {incomplete}),
     })
   }
 
@@ -1003,7 +1101,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     renewHeartbeat()
     connection.onopen = () => send({ type: 'hello', v: 1, workspace: id, token: account.token, files: true, largeFiles:true, instance,
       steer:true,chatFileInfo:true,chatFiles:typeof controller.page==='function',chatImages:typeof controller.page==='function' && typeof controller.attachment==='function',
-      history:typeof controller.page==='function',sessionChanges:typeof controller.page==='function',
+      history:typeof controller.page==='function',sessionChanges:typeof controller.page==='function',subagents,
       statusAck:Boolean(requestOutcome && controller.page),historyRounds:typeof controller.page==='function',
       renameChat:typeof controller.rename==='function' && Boolean(renameSession),
       archiveChat:Boolean(archiveSession),
@@ -1014,7 +1112,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       stopChat:typeof controller.cancel==='function',
       slashCommands:Boolean(commandsService) && typeof controller.resolveAgent==='function',
       forkChat:typeof controller.fork==='function',
-      modelPicker:typeof controller.modelCatalog==='function' && typeof controller.projections==='function' && typeof controller.selectModel==='function' })
+      modelPicker })
     connection.onmessage = ({ data }) => {
       if (disposed || socket !== connection || typeof data !== 'string') return
       renewHeartbeat()
@@ -1049,9 +1147,9 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
             if (socket===connection && !disposed) send({type:'team-configured',id:msg.id,ok,teamSettings:teamControl.read()})
           })
         }
-        if (msg.type==='chat-configure' && chatControl && typeof msg.group==='string' && typeof msg.enabled==='boolean') {
+        if (msg.type==='chat-configure' && chatControl && typeof msg.group==='string') {
           const valid=()=>online && socket===connection && !disposed && chatControl.read().webAllowed
-          void chatControl.setFromWeb(msg.group,msg.enabled,valid).then(async()=>{
+          void chatControl.setFromWeb(msg.group,msg,valid).then(async()=>{
             await publish()
             if (socket===connection && !disposed) send({type:'chat-configured',id:msg.id,ok:true})
           }).catch(()=>{
@@ -1109,10 +1207,13 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
   return {
     online: () => online,
     shares: allowed,
+    subagentsChanged(parent) {
+      for (const watch of watches.values()) watch.publishAgents(parent)
+    },
     questionChanged(session,pending) {
       if (!online || !allowed(session)) return
       for (const [id,watch] of watches) {
-        if (watch.session===session && !watch.abort.signal.aborted) send({type:'frame',id,frame:questionFrame(pending,watch.owner)})
+        if (!watch.child && watch.session===session && !watch.abort.signal.aborted) send({type:'frame',id,frame:questionFrame(pending,watch.owner)})
       }
       // 目录里的「待回答」黄点跟随问题出现/解决实时刷新（publish 自带快照去重）。
       void publish()
@@ -1262,6 +1363,7 @@ export function mountQuestionBridge(ctx,connected) {
 }
 
 export function mountRemoteConversations(ctx, readAccount, run, instance, prepareSessionModel, allowLocalResources=()=>true, workspaceModels) {
+  const models = { ...workspaceModels, get modelController() { return ctx.get('modelController') } }
   const key = 'vacp-remote/' + ctx.profileContext.name
   const outcomesKey = 'vacp-outcomes/' + ctx.profileContext.name
   const connected = new Map()
@@ -1290,6 +1392,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
     }))).catch(()=>ctx.logger?.warn?.('无法保存会话状态'))
   }
   let nativeEntries = new Map()
+  let childEntries = new Map()
   let exposed = new Map()
   let workspaceCatalogues = new Map()
   let refreshTimer
@@ -1303,7 +1406,8 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
   const readTeam = scope => ({enabled:false,...teamSettings.get(scope),webAllowed:webConfigAllowed})
   const readChat = scope => ({webAllowed:webConfigAllowed,groups:chatGroups().flatMap(group=>
     groupGrants.get(group.id)===scope ? [{id:group.id,name:group.title==='default-workspace'?'默认工作区':group.title,
-      enabled:!pausedGroups.has(group.id)}] : [])})
+      enabled:!pausedGroups.has(group.id),memberAccess:memberAccess(group.id),
+      membersCanChangePermissions:memberPermissionGroups.has(group.id),canCreate:creationGroups.has(group.id)}] : [])})
   const teamRoot=join(ctx.profileContext.dir,'vacp-team')
   let roomDirectories=new Map()
   let roomSnapshot
@@ -1326,6 +1430,8 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
   async function refreshNative() {
     const catalogue = await ctx.sessionController.list({},AbortSignal.timeout(8000))
     nativeEntries = new Map(availableSessions(catalogue.items,teamRoot).map(entry=>[entry.id,entry]))
+    childEntries = subagentIndex(catalogue.items)
+    for (const channel of connected.values()) channel.subagentsChanged()
   }
 
   async function reconcileRooms(spaces) {
@@ -1381,6 +1487,19 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
   ctx.on('workspace/session-unarchived', refreshSoon, { global:true })
   ctx.on('api-session/added', refreshSoon, { global:true })
   ctx.on('api-session/removed', refreshSoon, { global:true })
+  // api-session/activity only covers human prompts. Refresh the one live
+  // child's counters when DSH commits usage, without rescanning every session.
+  ctx.on('session/event', async (session,event)=>{
+    if (!connected.size || !['assistant/message','assistant/attempt','turn/start','turn/end'].includes(event.type)) return
+    const child=childEntries.get(session.id)
+    if (!child) return
+    try {
+      const snapshot=await ctx.sessionController.projections({sessionId:session.id},AbortSignal.timeout(3000))
+      if (!snapshot?.values || childEntries.get(session.id)!==child) return
+      childEntries.set(session.id,{...child,...childMetrics(snapshot.values)})
+      for (const channel of connected.values()) channel.subagentsChanged(child.parent)
+    } catch { /* The next native list refresh also carries the counters. */ }
+  },{global:true})
   ctx.on('api-session/activity', (session, updatedAt) => {
     const entry = nativeEntries.get(session)
     if (entry && updatedAt>entry.updatedAt) nativeEntries.set(session,{...entry,updatedAt})
@@ -1394,7 +1513,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
     if (entry && entry.running!==running) {
       nativeEntries.set(session,{...entry,running})
       refreshSoon()
-    } else if (!entry && running) refreshSoon()
+    } else if (!entry && (running || childEntries.has(session))) refreshSoon()
     if (!entry || running) return
     outcomes.delete(session)
     await readLastOutcome(session)
@@ -1498,15 +1617,36 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
     }))
   }
 
-  async function saveChatEnabled(scope,group,enabled) {
+  async function saveChatSettings(scope,group,change) {
     if (groupGrants.get(group)!==scope || !chatGroups().some(item=>item.id===group))
       throw new Error('请先共享此 DSH 工作区。')
-    const next=new Set(pausedGroups)
-    if (enabled) next.delete(group)
-    else next.add(group)
-    await saveScopeRecord(saved,creationScopes,groupGrants,shareUngrouped,
-      {creation:creationGroups,members:workspaceMemberGroups,readOnly:readOnlyGroups,permissions:memberPermissionGroups,paused:next})
-    pausedGroups=next
+    const keys=['enabled','memberAccess','membersCanChangePermissions','canCreate'].filter(key=>Object.hasOwn(change,key))
+    if(keys.length!==1) throw new Error('请选择单项设置')
+    const key=keys[0],value=change[key]
+    if(key!=='enabled' && pausedGroups.has(group))throw new Error('请先启用 Chat')
+    const creation=new Set(creationGroups),members=new Set(workspaceMemberGroups),readOnly=new Set(readOnlyGroups)
+    const permissions=new Set(memberPermissionGroups),paused=new Set(pausedGroups)
+    const set=(items,on)=>on?items.add(group):items.delete(group)
+    if(key==='memberAccess'){
+      if(!['off','read','operate'].includes(value))throw new Error('无效共享模式')
+      set(members,value==='operate')
+      set(readOnly,value==='read')
+      if(value!=='operate')permissions.delete(group)
+    }else{
+      if(typeof value!=='boolean')throw new Error('无效开关')
+      if(key==='enabled')set(paused,!value)
+      else if(key==='canCreate')set(creation,value)
+      else {
+        if(memberAccess(group)!=='operate')throw new Error('请先开启成员操作')
+        set(permissions,value)
+      }
+    }
+    await saveScopeRecord(saved,creationScopes,groupGrants,shareUngrouped,{creation,members,readOnly,permissions,paused})
+    creationGroups=creation
+    workspaceMemberGroups=members
+    readOnlyGroups=readOnly
+    memberPermissionGroups=permissions
+    pausedGroups=paused
     syncConnections()
   }
 
@@ -1648,10 +1788,10 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
           }),
         },id===defaultScope ? undefined : {
           read:()=>readChat(id),
-          setFromWeb:(group,enabled,valid)=>run(async()=>{
+          setFromWeb:(group,change,valid)=>run(async()=>{
             if (!valid() || source.token!==account?.token || !workspaces.has(id))
               throw new Error('远程配置授权已变更')
-            await saveChatEnabled(id,group,enabled)
+            await saveChatSettings(id,group,change)
           }),
         },typeof ctx.sessionController.rename==='function' ? (session,title,valid)=>run(async()=>{
           if (!valid() || account?.token!==source.token) return null
@@ -1670,7 +1810,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
             await ctx.workspaceRegistry.archiveSession(session)
             return true
           } finally {archiving=false}
-        }) : undefined, commandsService,workspaceModels,readLastOutcome))
+        }) : undefined, commandsService,models,readLastOutcome,()=>childEntries))
       }
     }
   }
@@ -1694,10 +1834,11 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
       teamSettings = new Map()
       shareUngrouped = false
       nativeEntries = new Map()
+      childEntries = new Map()
       if (record?.kind === 'grant' && record.payload?.identity === fingerprint) {
         for (const [scope,policy] of Object.entries(record.payload.teams??{})) {
           if (workspaceId.test(scope) && typeof policy?.enabled==='boolean')
-            teamSettings.set(scope,{enabled:policy.enabled,preset:teamPresets.includes(policy.preset)?policy.preset:'workspace-write'})
+            teamSettings.set(scope,{enabled:policy.enabled,preset:policy.preset===undefined?'workspace-write':policy.preset})
         }
         for (const [id, shares] of Object.entries(record.payload.shares ?? {})) {
           saved.set(id,new Map(shares.map(item=>[item.id,{...item,updatedAt:item.updatedAt??0}])))
@@ -1822,12 +1963,14 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
             } else if (groupEnabled!==null) {
               if (!groups.some(local=>local.id===group)) return reply(res,404,{message:'该 DSH 工作区已不存在。'})
               if (groupGrants.get(group)!==workspace) return reply(res,409,{message:'请先共享此 DSH 工作区。'})
-              await saveChatEnabled(workspace,group,groupEnabled==='1')
+              await saveChatSettings(workspace,group,{enabled:groupEnabled==='1'})
             } else if (group!==null) {
               if (!groups.some(local=>local.id===group)) {
                 return reply(res,404,{message:'该 DSH 工作区已不存在。'})
               }
               const currentScope = groupGrants.get(group)
+              if (pausedGroups.has(group) && (creation!==null || memberFields.length))
+                return reply(res,409,{message:'请先启用 Chat。'})
               if (currentScope && currentScope!==workspace) {
                 return reply(res,409,{message:'该 DSH 工作区已授权到其他范围，请到原范围撤销。'})
               }
@@ -1858,6 +2001,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
                 if (memberPermissions==='1') nextPermissions.add(group)
                 else nextPermissions.delete(group)
               } else if (req.method==='POST') {
+                if (!currentScope) nextCreation.add(group)
                 next.set(group,workspace)
               } else {
                 next.delete(group)

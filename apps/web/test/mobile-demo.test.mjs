@@ -44,3 +44,12 @@ test('demo Team metadata covers eight messages and counts a late answer at the o
   thread.messages.at(-1).agentReply = 'done'
   assert.equal(unreadRoom(tail(), mark, 'me'), 1)
 })
+
+test('Team demo offers two workers on one device and shows each assignment', async () => {
+  const {demoWorkers,demoParallelReply}=await import('../src/mobile-demo/data.ts')
+  const workers=demoWorkers('dsh')
+  assert.equal(new Set(workers.map(a=>a.id)).size,2)
+  assert.ok(workers.every(a=>a.canParallel && a.nodeId==='dsh'))
+  const result=demoParallelReply('dsh',workers.map((a,i)=>({agentId:a.id,instruction:'任务'+i})))
+  assert.match(result,/测试工作站 · 任务0\n测试助手 · 任务1/)
+})

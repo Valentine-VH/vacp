@@ -1,4 +1,5 @@
 import { mobilePage, routeKey } from '@vacp/mobile-workbench/routes'
+export { mobilePage }
 
 type Address = Pick<Location, 'pathname' | 'search' | 'hash'>
 
@@ -8,6 +9,32 @@ function entryView({pathname, search}: Omit<Address, 'hash'>) {
 
 export function fixedMobileEntry(address: Omit<Address, 'hash'>) {
   return entryView(address) === 'mobile'
+}
+
+// A tab can opt into retaining its HTTP choice on reload. Never use this for
+// fresh navigations, shared links, authorization, or token-bearing routes.
+const httpChoiceKey='vacp.http-workbench.reload'
+
+export function reloadableWorkbench(address:URL) {
+  return address.protocol==='http:' && !address.username && !address.password &&
+    (!address.search || address.search==='?view=mobile') &&
+    (address.pathname==='/' || /^\/m(?:\/(?:index\.html)?)?$/.test(address.pathname)) &&
+    !address.hash.includes('?') && !!mobilePage(address.hash.slice(1))
+}
+
+export function restoreHttpChoice(address:URL) {
+  if(!reloadableWorkbench(address))return false
+  try {
+    const navigation=performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming|undefined
+    return navigation?.type==='reload' && sessionStorage.getItem(httpChoiceKey)===address.origin
+  } catch {return false}
+}
+
+export function rememberHttpChoice(address:URL,remember:boolean) {
+  try {
+    if(remember && reloadableWorkbench(address))sessionStorage.setItem(httpChoiceKey,address.origin)
+    else sessionStorage.removeItem(httpChoiceKey)
+  } catch { /* Storage is optional. Consent still applies to this page. */ }
 }
 
 export function webEntry(address: Address, mobile: boolean, secure: boolean, directory: readonly {key: string}[], httpAccepted = false) {

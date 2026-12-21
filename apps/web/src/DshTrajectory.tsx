@@ -1,137 +1,121 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Empty, Flex, Input, Segmented, Select, Spin, Tag, Typography } from 'antd'
 import type { Api } from './mobile/transport'
-import { layoutTraceTime } from './dsh-trajectory-time'
+import { layoutTraceTime, occupiedTime } from './dsh-trajectory-time'
+import { agentEvents, lanes, timedRows, toTraceRows, type Lane, type TimedRow, type TraceEntry, type TraceMessage, type TraceRow } from './dsh-trajectory'
+import type { SubagentCatalog } from './dsh-subagents'
 import { toolDiagnostics } from './tool-diagnostics'
 
-const lanes = [
-  {id:'input',label:'输入'},
-  {id:'model',label:'模型'},
-  {id:'tool',label:'工具'},
-  {id:'context',label:'上下文'},
-] as const
-type Lane = typeof lanes[number]['id']
-const kinds = {
-  'user/message':['input','用户消息'], 'turn/start':['input','开始回复'], 'turn/end':['input','回复结束'],
-  'step/start':['model','开始步骤'], 'step/end':['model','步骤结束'], 'request/header':['model','请求模型'],
-  'assistant/message':['model','助手回复'],
-  'tool/call':['tool','调用工具'], 'tool/result':['tool','工具返回'],
-  'command/run':['tool','执行命令'], 'command/done':['tool','命令结束'],
-  'context/update':['context','上下文更新'], 'compaction/start':['context','开始压缩'],
-  'compaction/end':['context','压缩结束'],
-} as const satisfies Record<string,readonly [Lane,string]>
-export type TraceEntry = {
-  seq:number;time:number;type:keyof typeof kinds;turn?:number;step?:number;name?:string;result?:string;detail?:string;callId?:string;compactionId?:string
-}
-type TraceMessage = {seq:number;text:string}
+export { toTraceRows, type TraceEntry } from './dsh-trajectory'
+
 const clock = new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})
+const preciseClock=new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',second:'2-digit',fractionalSecondDigits:3,hour12:false})
 export const elapsed=(ms:number)=>ms<1000?Math.round(ms)+' ms':(ms/1000).toFixed(ms<10000?2:1)+' s'
 
-export function toTraceRows(trace:TraceEntry[],messages:TraceMessage[]) {
-  const messageText=new Map(messages.map(message=>[message.seq,message.text]))
-  const calls=new Map<string,TraceEntry>()
-  const compactions=new Map<string,TraceEntry>()
-  const commandRuns=new Map<string,TraceEntry>()
-  let model:TraceEntry|undefined, turn:number|undefined, turnStart:TraceEntry|undefined
-  return [...trace].sort((a,b)=>a.seq-b.seq).map(entry=>{
-    const call=entry.callId && calls.get(entry.callId)
-    const [lane,label]=kinds[entry.type]
-    let start:TraceEntry|undefined
-    let name=entry.name
-    if (entry.type==='tool/call' && entry.callId) calls.set(entry.callId,entry)
-    if (entry.type==='tool/result' && call && entry.callId) {
-      name=call.name
-      start=call
-      calls.delete(entry.callId)
-    }
-    if (entry.type==='command/run') commandRuns.set(entry.name??'',entry)
-    if (entry.type==='command/done') {
-      // 按命令名配对最近的 run；done 可能不带 name，退回最后一个未完成的 run。
-      const run=commandRuns.get(entry.name??'') ?? [...commandRuns.values()].at(-1)
-      if (run) {
-        name=name??run.name
-        start=run
-        commandRuns.delete(run.name??'')
-      }
-    }
-    if (entry.type==='request/header') model=entry
-    if (entry.type==='assistant/message' && model) {
-      name=model.name
-      start=model
-      model=undefined
-    }
-    if (entry.type==='step/end' || entry.type==='turn/end' || entry.type==='turn/start') model=undefined
-    if (entry.turn!==undefined) turn=entry.turn
-    if (entry.type==='turn/start') turnStart=entry
-    if (entry.type==='turn/end' && turnStart?.turn===entry.turn) {
-      start=turnStart
-      turnStart=undefined
-    }
-    if (entry.type==='compaction/start' && entry.compactionId) compactions.set(entry.compactionId,entry)
-    if (entry.type==='compaction/end' && entry.compactionId) {
-      start=compactions.get(entry.compactionId)
-      compactions.delete(entry.compactionId)
-    }
-    const duration=start && entry.time>=start.time ? entry.time-start.time : undefined
-    const row={...entry,turn,lane,label,name,duration,startSeq:duration!==undefined?start?.seq:undefined,
-      text:messageText.get(entry.seq)?.replace(/\s+/g,' ').trim().slice(0,500)}
-    if (entry.type==='turn/end') turn=undefined
-    return row
-  })
+function spanTime(ms:number) {
+  if (ms<60000) return elapsed(ms)
+  const seconds=Math.round(ms/1000)
+  return Math.floor(seconds/60)+'分'+(seconds%60)+'秒'
 }
 
-type TraceRow = ReturnType<typeof toTraceRows>[number]
+function spanName(row:TimedRow) {
+  if (row.lane==='turn' && row.turn!==undefined) return '第 '+row.turn+' 轮'
+  if (row.lane==='wait') return '等待消息'
+  return row.name??row.label
+}
 
 function TimedLanes({rows,visible,selected,onSelect}:{
-  rows:TraceRow[];visible:TraceRow[];selected?:number;onSelect:(seq:number)=>void
+  rows:TimedRow[];visible:TimedRow[];selected?:number;onSelect:(seq:number)=>void
 }) {
-  const {width,labels,intervals}=useMemo(()=>layoutTraceTime(rows),[rows])
-  const paired=new Set(visible.map(row=>row.startSeq))
-  const ends=visible.flatMap(row=>{
-    const interval=intervals.get(row.seq)
-    if (!interval || paired.has(row.seq)) return []
-    const point=interval.start===interval.end
-    const begin=point ? interval.start-4 : interval.start
-    const width=point ? 8 : Math.max(2,interval.end-interval.start)
-    return [{row,begin,width,point}]
-  })
-  return <div className="dsh-trajectory-map" aria-label="处理耗时泳道">
-    <div className="dsh-time-axis" style={{width:`calc(var(--dsh-lane-width) + ${width}px)`}}>
-        <span className="dsh-trajectory-lane dsh-trajectory-lane-head">实际耗时</span>
-        <div className="dsh-time-track dsh-time-ticks">
-          {labels.map(label=><span key={label.offset} style={{left:label.offset,width:label.width}}
-            title={label.rounds.map(round=>'第 '+round.turn+' 轮 · '+elapsed(round.duration)).join(' / ')}>
-            {label.rounds.map(round=>round.turn).join('/')} 轮
-          </span>)}
-        </div>
+  const {width,labels,intervals,ruler}=useMemo(()=>layoutTraceTime(rows),[rows])
+  const percent=(offset:number)=>offset/width*100+'%'
+  return <div className="dsh-trajectory-map dsh-time-map" role="group" aria-label="处理耗时泳道">
+    <div className="dsh-time-axis">
+      <span className="dsh-trajectory-lane dsh-trajectory-lane-head">用时</span>
+      <div className="dsh-time-track dsh-time-ticks">
+        {ruler.map(({ms,offset})=><span key={ms} style={{left:percent(offset)}}>{ms===0?'0 s':spanTime(ms)}</span>)}
+      </div>
       {lanes.map(lane=>{
+        const events=visible.filter(row=>row.lane===lane.id).sort((a,b)=>a.startTime-b.startTime || a.seq-b.seq)
+        if (!events.length) return null
         const tracks:number[]=[]
-        const segments=ends.filter(({row})=>row.lane===lane.id).sort((a,b)=>a.begin-b.begin)
-          .map(segment=>{
-            const {begin,width}=segment
-            const free=tracks.findIndex(last=>last+4<=begin)
-            const track=free<0?tracks.length:free
-            tracks[track]=begin+width
-            return {...segment,track}
-          })
+        const segments=events.map(row=>{
+          const {start,end}=intervals.get(row.seq)!
+          const free=tracks.findIndex(last=>last<=row.startTime)
+          const track=free<0?tracks.length:free
+          tracks[track]=row.time
+          return {row,start,end,track,first:free<0}
+        })
         return <Fragment key={lane.id}>
-          <span className="dsh-trajectory-lane"><i data-lane={lane.id}/>{lane.label}</span>
-          <div className="dsh-time-track" style={{height:Math.max(tracks.length,1)*22+6}}>
+          <span className="dsh-trajectory-lane dsh-time-name" data-lane={lane.id}>
+            <span><i/>{lane.label}</span>
+            <strong>{spanTime(occupiedTime(events))}</strong>
+          </span>
+          <div className="dsh-time-track" style={{height:tracks.length*28+14}}>
             {labels.map(label=><i key={label.offset} className="dsh-time-boundary"
-              aria-hidden style={{left:label.offset}}/>)}
-            {segments.map(({row,begin,width,track,point})=><button key={row.seq} type="button"
-              className="dsh-trajectory-marker dsh-time-marker" data-lane={lane.id}
-              data-failed={row.result==='error' || undefined} data-point={point || undefined}
-              style={{left:begin,width,top:track*22+6}}
-              aria-pressed={selected===row.seq}
-              aria-label={row.label+(row.name?' '+row.name:'')+(row.duration!==undefined?' '+elapsed(row.duration):'')}
-              title={row.label+(row.duration!==undefined?' · '+elapsed(row.duration):' · '+clock.format(row.time))}
-              onClick={()=>onSelect(row.seq)}/>)}
+              aria-hidden style={{left:percent(label.offset)}}/>)}
+            {segments.map(({row,start,end,track,first})=>{
+              const title=spanName(row)+' · '+spanTime(row.duration)+(row.live?' · 进行中':'')
+              // On narrow screens label short runs in empty space, without
+              // stretching the measured bar or covering a neighbouring run.
+              const outside=lane.id!=='subagent'?undefined:tracks[track]===row.time && end<width*.6?'after':
+                first && start>width*.4?'before':undefined
+              return <button key={row.seq} type="button"
+                className="dsh-trajectory-marker dsh-time-marker" data-lane={lane.id}
+                data-failed={row.result==='error' || undefined}
+                style={{left:percent(start),width:percent(end-start),top:track*28+9}}
+                aria-pressed={selected===row.seq} aria-label={title} title={title} onClick={()=>onSelect(row.seq)}>
+                <span data-outside={outside}>{spanName(row)}</span>
+              </button>
+            })}
           </div>
         </Fragment>
       })}
     </div>
   </div>
+}
+
+function TimeDetails({rows,visible,selected,onSelect}:{
+  rows:TimedRow[];visible:TimedRow[];selected?:number;onSelect:(seq?:number)=>void
+}) {
+  const records=useRef<HTMLUListElement>(null)
+  function focus(seq:number) {
+    onSelect(seq)
+    records.current?.querySelector('[data-seq="'+seq+'"]')?.scrollIntoView({block:'nearest'})
+  }
+  return <>
+    <TimedLanes rows={rows} visible={visible} selected={selected} onSelect={focus}/>
+    <div className="dsh-time-caption">轮间空闲已省略，同一泳道内并行的时间只计一次。
+      {visible.some(row=>row.lane==='wait') && '等待消息不计入工具耗时。'}</div>
+    <div className="dsh-time-section"><strong>耗时明细</strong><span>从长到短 · {visible.length} 项</span></div>
+    <ul ref={records} className="dsh-trajectory-records dsh-time-records" aria-label="耗时明细">
+      {visible.map(row=><li key={row.seq} data-seq={row.seq} data-selected={row.seq===selected || undefined}>
+        <button type="button" onClick={()=>onSelect(selected===row.seq?undefined:row.seq)} aria-expanded={row.seq===selected}>
+          <span className="dsh-time-record-title" data-lane={row.lane}>
+            <strong>{row.label}</strong>
+            {row.name && row.lane!=='wait' && <span title={row.name}>{row.name}</span>}
+            {row.live && <Tag color="blue">进行中</Tag>}
+            {row.result==='error' && <Tag color="red">失败</Tag>}
+            {['canceled','cancelled','aborted'].includes(row.result??'') && <Tag>已取消</Tag>}
+          </span>
+          <strong className="dsh-time-value" title={row.duration+' ms'}>{spanTime(row.duration)}</strong>
+          <span className="dsh-trajectory-clock">
+            <span>{clock.format(row.startTime)} – {clock.format(row.time)}</span>
+            {row.turn!==undefined && <span> · 第 {row.turn} 轮{row.step!==undefined && ' / '+row.step+' 步'}</span>}
+            {row.includesPreparation && <span> · 含请求准备</span>}
+          </span>
+          {row.detail && <span className="dsh-trajectory-preview" title={row.detail}>{row.detail}</span>}
+          {selected===row.seq && <span className="dsh-time-content">
+            {preciseClock.format(row.startTime)} – {preciseClock.format(row.time)} · {row.duration} ms
+          </span>}
+          {selected===row.seq && row.lane==='wait' && <span className="dsh-time-content">
+            等待智能体消息、任务完成通知或用户输入，也可能超时返回。该时段不计入工具耗时。
+          </span>}
+          {selected===row.seq && row.text && <span className="dsh-time-content">{row.text}</span>}
+        </button>
+      </li>)}
+    </ul>
+  </>
 }
 
 function ToolHistory({rows}:{rows:TraceRow[]}) {
@@ -193,18 +177,40 @@ function SessionChanges({api,path}:{api:Api;path:string}) {
   </Flex>
 }
 
-export function DshTrajectory({trace,messages,toolsFirst,api,changesPath}:{trace:TraceEntry[];messages:TraceMessage[];toolsFirst?:boolean;api:Api;changesPath?:string}) {
+export function DshTrajectory({trace,messages,toolsFirst,api,changesPath,catalog,running,connected=true}:{
+  trace:TraceEntry[];messages:TraceMessage[];toolsFirst?:boolean;api:Api;changesPath?:string
+  catalog?:Pick<SubagentCatalog,'items'|'measuredAt'|'receivedAt'>;running?:boolean;connected?:boolean
+}) {
   const [query,setQuery]=useState('')
   const [lane,setLane]=useState<Lane>()
   const [selected,setSelected]=useState<number>()
   const [view,setView]=useState<'sequence'|'time'|'tools'|'files'>(toolsFirst?'tools':'time')
   const [round,setRound]=useState<number>()
-  const rows=useMemo(()=>toTraceRows(trace,messages),[trace,messages])
-  const rounds=[...new Set(rows.flatMap(row=>row.turn===undefined?[]:[row.turn]))].sort((a,b)=>b-a)
+  const nativeRows=useMemo(()=>toTraceRows(trace,messages),[trace,messages])
+  const [clockNow,setClockNow]=useState(Date.now)
+  const advancing=connected && (running || catalog?.items.some(item=>item.runs?.some(run=>run.live)))
+  useEffect(()=>{
+    if (!advancing || view!=='time') return
+    setClockNow(Date.now())
+    const timer=setInterval(()=>setClockNow(Date.now()),1000)
+    return ()=>clearInterval(timer)
+  },[advancing,view])
+  const now=catalog?.measuredAt!==undefined ? catalog.measuredAt+Math.max(0,clockNow-(catalog.receivedAt??clockNow)) : undefined
+  const rounds=[...new Set(nativeRows.flatMap(row=>row.turn===undefined?[]:[row.turn]))].sort((a,b)=>b-a)
   const activeRound=round!==undefined && rounds.includes(round)?round:undefined
-  const scoped=view!=='sequence' && activeRound!==undefined?rows.filter(row=>row.turn===activeRound):rows
-  const visible=scoped.filter(row=>(!lane || row.lane===lane) &&
-    (!query.trim() || [row.label,row.name,row.text,row.turn].some(value=>String(value??'').toLowerCase().includes(query.trim().toLowerCase()))))
+  const filterRound=view==='sequence'?undefined:activeRound
+  const agentRows=view==='tools'?[]:agentEvents(nativeRows,catalog?.items??[],now,filterRound)
+  const rows:TraceRow[]=agentRows.length ? [...nativeRows,...agentRows].sort((a,b)=>a.time-b.time) : nativeRows
+  const scoped=filterRound===undefined?rows:rows.filter(row=>row.turn===filterRound)
+  const spans=timedRows(rows,now,running).filter(row=>filterRound===undefined || row.turn===filterRound)
+  const options=lanes.filter(item=>(view==='time'?spans:rows).some(row=>row.lane===item.id))
+  const activeLane=options.some(item=>item.id===lane)?lane:undefined
+  const search=query.trim().toLowerCase()
+  const matches=(row:TraceRow|TimedRow)=>(!activeLane || row.lane===activeLane) &&
+    (!search || [row.label,row.name,row.text,row.detail,row.turn,'eventNames' in row ? row.eventNames : '']
+      .some(value=>String(value??'').toLowerCase().includes(search)))
+  const visible=scoped.filter(matches)
+  const measured=spans.filter(matches)
   const rowElements=useRef(new Map<number,HTMLLIElement>())
 
   function focus(seq:number) {
@@ -220,35 +226,41 @@ export function DshTrajectory({trace,messages,toolsFirst,api,changesPath}:{trace
         onChange={value=>setRound(value==='all'?undefined:value)}
         options={[{value:'all',label:'全部轮次'},...rounds.map(value=>({value,label:'第 '+value+' 轮'}))]}/>}
       {view!=='files' && view!=='tools' && <><Select allowClear size="small" aria-label="筛选轨迹泳道" placeholder="全部泳道" style={{minWidth:112}}
-        value={lane} onChange={setLane} options={lanes.map(item=>({label:item.label,value:item.id}))}/>
+        value={activeLane} onChange={setLane} options={options.map(item=>({label:item.label,value:item.id}))}/>
       <Input allowClear size="small" aria-label="搜索轨迹" placeholder="搜索事件、模型、工具或消息"
         value={query} onChange={event=>setQuery(event.target.value)} style={{width:240,maxWidth:'100%'}}/></>}
     </Flex>
-    {view==='files' && changesPath?<SessionChanges api={api} path={changesPath}/>:view==='tools' ? <ToolHistory rows={scoped}/> : visible.length ? <>
-      {view==='time' && <Typography.Text type="secondary" className="dsh-trajectory-scale">
-        各轮共用同一比例 · 轮次之间的空闲时间已省略
-      </Typography.Text>}
-      {view==='time' ? <TimedLanes rows={scoped} visible={visible} selected={selected} onSelect={focus}/> :
+    {view==='time' && catalog?.items.some(item=>item.status==='completed' && !item.runs?.length) &&
+      <Typography.Text type="secondary">部分子 Agent 缺少起止记录，仅显示已确认的执行区间。</Typography.Text>}
+    {view==='files' && changesPath?<SessionChanges api={api} path={changesPath}/>:view==='tools' ? <ToolHistory rows={scoped}/> :
+      view==='time' ? measured.length ?
+        <TimeDetails rows={spans} visible={measured} selected={selected} onSelect={setSelected}/> :
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={!rows.length?'暂无执行记录':
+          spans.length?'没有匹配的耗时区间':'当前记录缺少成对的起止事件，暂时无法计算耗时'}>
+          {!!rows.length && <Button size="small" onClick={()=>{setView('sequence');setLane(undefined);setQuery('')}}>按事件查看</Button>}
+        </Empty> :
+      visible.length ? <>
       <div className="dsh-trajectory-map" aria-label="执行泳道">
-        <div className="dsh-trajectory-axis" style={{gridTemplateColumns:`72px repeat(${visible.length}, 23px)`}}>
+        <div className="dsh-trajectory-axis" style={{gridTemplateColumns:`84px repeat(${visible.length}, 23px)`,
+          gridTemplateRows:`22px repeat(${options.length},24px)`}}>
           <span className="dsh-trajectory-lane dsh-trajectory-lane-head" style={{gridRow:1}}>事件顺序</span>
-          {lanes.map((item,index)=><span className="dsh-trajectory-lane" key={item.id} style={{gridRow:index+2}}>
+          {options.map((item,index)=><span className="dsh-trajectory-lane" key={item.id} style={{gridRow:index+2}}>
             <i data-lane={item.id}/>{item.label}
           </span>)}
           {visible.map((row,index)=>{
             const gridColumn=index+2
             const boundary=index===0 || row.turn!==visible[index-1]?.turn
-            const rowIndex=lanes.findIndex(item=>item.id===row.lane)+2
+            const rowIndex=options.findIndex(item=>item.id===row.lane)+2
             return <div key={row.seq} className="dsh-trajectory-slot" data-boundary={boundary || undefined}
-              style={{gridColumn,gridRow:'1 / 6'}}>
+              style={{gridColumn,gridRow:'1 / '+(options.length+2)}}>
               {boundary && row.turn!==undefined && <span className="dsh-trajectory-turn">{row.turn}</span>}
               <button type="button" className="dsh-trajectory-marker" data-lane={row.lane} data-failed={row.result==='error' || undefined}
-                style={{gridRow:rowIndex}} aria-label={row.label+(row.name?' '+row.name:'')} aria-pressed={selected===row.seq}
+                style={{gridRow:rowIndex}} aria-label={row.label+(row.name && row.lane!=='wait'?' '+row.name:'')} aria-pressed={selected===row.seq}
                 title={row.label+' · '+clock.format(row.time)} onClick={()=>focus(row.seq)}/>
             </div>
           })}
         </div>
-      </div>}
+      </div>
       <ul className="dsh-trajectory-records" aria-label="轨迹记录">
         {visible.map(row=><li key={row.seq} data-selected={row.seq===selected || undefined}
           ref={node=>{if(node) rowElements.current.set(row.seq,node);else rowElements.current.delete(row.seq)}}>
@@ -256,7 +268,7 @@ export function DshTrajectory({trace,messages,toolsFirst,api,changesPath}:{trace
             <span className="dsh-trajectory-clock">{clock.format(row.time)}</span>
             <span className="dsh-trajectory-row-name" data-lane={row.lane}>{row.label}</span>
             {row.turn!==undefined && <Typography.Text type="secondary">{row.turn} 轮{row.step!==undefined && ' / '+row.step+' 步'}</Typography.Text>}
-            {row.name && <Typography.Text code>{row.name}</Typography.Text>}
+            {row.name && row.lane!=='wait' && <Typography.Text code>{row.name}</Typography.Text>}
             {row.detail && <Typography.Text type="secondary" className="dsh-trajectory-detail" title={row.detail}>{row.detail}</Typography.Text>}
             {row.result==='error' && <Tag color="red">失败</Tag>}
             {row.result==='completed' && <Tag color="green">完成</Tag>}

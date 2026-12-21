@@ -1,21 +1,21 @@
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { readFileSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { join,resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { createWorkspaceModels } from '../models.js'
+import { dshSdk } from './dsh-sdk.mjs'
 
-// Point to packages/llm/llm-pi-ai in a built DSH checkout to exercise its actual picker metadata.
-async function mount(t) {
-  const dir=resolve(process.env.DSH_LLMPiAI_DIR)
+async function mount(t,attachments) {
+  const {installAnchor,pluginPackages}=dshSdk()
   let adapter, routes, refreshes=0
   const registry=await createWorkspaceModels({
-    profileContext:{installAnchor:join(dir,'package.json')},
-    pluginPackages:{packageOf(name){
-      const pkg=join(dir,'node_modules',name)
-      return {dir:pkg,manifest:JSON.parse(readFileSync(join(pkg,'package.json'),'utf8'))}
-    }},
+    get(key){if(key==='attachments')return attachments},
+    profileContext:{installAnchor},
+    pluginPackages,
     llm:{registerAdapter(ids,registered){
       adapter=registered
       routes=ids
@@ -27,6 +27,30 @@ async function mount(t) {
 }
 
 const account={address:'http://127.0.0.1:5777',token:'test'}
+test('DSH ModelController.catalog resolves live VACP routes and reasoning efforts through PiAiAdapter', {
+  skip: !process.env.DSH_LLMPiAI_DIR,
+},async t=>{
+  const {ModelController}=await dshSdk().load('@deepseek-ai/dsh-api-settings-controller')
+  const host=await mount(t)
+  const models=['chat','vision','coding','reasoner','fast']
+  host.registry.sync(account,[{id:'a',name:'设计组',models,modelLimits:{reasoner:{reasoningEfforts:['low','high']}}}])
+  const ctx={
+    agentDefaultModel:{currentSelection:()=>({provider:'vacp-a',model:'chat'})},
+    llm:{
+      listProviders:()=>host.routes.map(id=>host.adapter.providerInfo(id)),
+      listModels:id=>host.adapter.listModels(id),
+      resolveModelInfo:(id,model)=>host.adapter.resolveModel(id,model),
+    },
+  }
+  const catalog=()=>ModelController.prototype.catalog.call({ctx})
+  const {failures,groups}=await catalog()
+  assert.deepEqual(failures,[])
+  assert.deepEqual(groups.map(g=>g.id),['vacp-a'])
+  assert.deepEqual(groups[0].models.map(m=>m.id),models)
+  assert.deepEqual(groups[0].models.find(m=>m.id==='reasoner').reasoning.efforts.map(e=>e.id),['low','high'])
+  host.registry.sync(account,[])
+  assert.deepEqual((await catalog()).groups,[])
+})
 test('service aliases refresh the DSH model picker without changing model routes', {
   skip: !process.env.DSH_LLMPiAI_DIR,
 },async t=>{
@@ -54,18 +78,78 @@ test('service aliases refresh the DSH model picker without changing model routes
   registry.sync({...account,name:'正式环境'},spacesWithVision)
   assert.deepEqual((await adapter.listModels('vacp-a'))[0].inputModalities,['text','image'])
   const imageTarget=(width,height)=>adapter.imageRequestTarget('vacp-a','chat',{width,height})
-  // DSH split maxBytes into a hard cap and an encoding target. Both forms
-  // must supply finite limits, even for profiles created outside its parser.
   const mib=1024*1024
-  const small=imageTarget(300,200)
-  const limits='maxBytes' in small ? {maxBytes:mib} : {maxImageBytes:mib,imageTargetBytes:mib}
-  assert.deepEqual(small,{width:300,height:200,...limits})
+  const limits={maxImageBytes:mib,imageTargetBytes:mib}
+  assert.deepEqual(imageTarget(300,200),{width:300,height:200,...limits})
   assert.deepEqual(imageTarget(4096,4096),{width:2048,height:2048,...limits})
   assert.deepEqual((await adapter.listModels('vacp-b'))[0].inputModalities,['text'])
   registry.sync({...account,name:'正式环境'},spaces)
   assert.deepEqual(await adapter.listModels('vacp-a'),before)
   registry.dispose()
   assert.deepEqual(host.routes,[])
+})
+
+test('DSH streams real image attachments through the VACP adapter, including a compressed image and a replay', {
+  skip: !process.env.DSH_LLMPiAI_DIR, timeout: 25000,
+},async t=>{
+  const sdk=dshSdk()
+  const {Context}=await sdk.load('@deepseek-ai/cordis')
+  const {LocalAttachmentStore}=await sdk.load('@deepseek-ai/dsh-attachment-local')
+  const {default:sharp}=await sdk.load('sharp')
+  const dshHome=await mkdtemp(join(tmpdir(),'vacp-images-'))
+  t.after(()=>rm(dshHome,{recursive:true,force:true}))
+  const store=new LocalAttachmentStore(new Context(),{dshHome})
+  const small=await sharp({create:{width:64,height:32,channels:3,background:'#1177ee'}}).png().toBuffer()
+  const raw={width:800,height:600,channels:3}
+  const large=await sharp(randomBytes(raw.width*raw.height*3),{raw}).png().toBuffer()
+  const refs=await store.saveImages([small,large].map(data=>({mediaType:'image/png',data})))
+  const mib=1024*1024
+  assert.ok(refs[1].bytes>mib)
+  const host=await mount(t,store)
+  const {registry}=host
+  const requests=[]
+  const server=createServer(async(req,res)=>{
+    let json=''
+    for await(const part of req)json+=part
+    if(req.url.endsWith('/session')){
+      res.end(JSON.stringify({accessToken:'test-session',expiresAt:new Date(Date.now()+60000).toISOString()}))
+      return
+    }
+    requests.push(JSON.parse(json))
+    res.writeHead(200,{'Content-Type':'text/event-stream'})
+    res.end('data: {"id":"img","object":"chat.completion.chunk","created":123,"model":"vision","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+  }).listen(0,'127.0.0.1')
+  t.after(()=>{server.closeAllConnections();server.close()})
+  await once(server,'listening')
+  const local={...account,address:'http://127.0.0.1:'+server.address().port}
+  registry.sync(local,[{id:'a',name:'测试',models:['vision','text'],modelLimits:{vision:{supportsImage:true}}}])
+  const first={role:'user',content:[{type:'text',text:'识别图片'},...refs.map(attachment=>({type:'image',attachment}))]}
+  async function send(model,messages) {
+    let reply=''
+    for await(const chunk of host.adapter.stream({provider:'vacp-a',model,sessionId:'with-images',
+      messages,maxTokens:128,signal:AbortSignal.timeout(10000)})){
+      if(chunk.type==='text-delta')reply+=chunk.text
+    }
+    return reply
+  }
+  assert.equal(await send('vision',[first]),'ok')
+  assert.equal(await send('vision',[first,{role:'assistant',source:{provider:'vacp-a',model:'vision'},content:[{type:'text',text:'ok'}]},
+    {role:'user',content:[{type:'text',text:'再看一下'}]}]),'ok')
+  await assert.rejects(send('text',[first]),/does not support image input/)
+  assert.equal(requests.length,2)
+  for(const request of requests){
+    const images=request.messages[0].content.filter(part=>part.type==='image_url')
+    assert.equal(images.length,2)
+    for(const [i,item] of images.entries()){
+      const match=/^data:(image\/(?:png|jpeg|webp));base64,(.+)$/.exec(item.image_url.url)
+      assert.ok(match)
+      const data=Buffer.from(match[2],'base64')
+      assert.ok(data.length>0 && data.length<=mib)
+      const {width,height,format}=await sharp(data).metadata()
+      assert.deepEqual([width,height,'image/'+format],[refs[i].width,refs[i].height,match[1]])
+      if(i===0)assert.deepEqual(data,small)
+    }
+  }
 })
 
 test('refreshing another workspace preserves a pending DSH stream and its selected reasoning level', {

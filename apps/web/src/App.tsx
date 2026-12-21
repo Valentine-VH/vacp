@@ -1,3 +1,4 @@
+import {MemberName} from './components/MemberName'
 import { backendFetch, BackendPausedError } from './backendConnection'
 import { Suspense, useEffect, useMemo, useState } from 'react'
 import { lazyPage } from '@vacp/mobile-workbench/lazy-page'
@@ -19,8 +20,6 @@ import { DshResourceDefaults } from './DshResourceDefaults'
 import { PluginMarketplace } from './PluginMarketplace'
 import { AndroidAppDownload, ConnectedApps } from './AndroidAppDownload'
 import { AgentTeams } from './AgentTeams'
-import { ProjectBoard, type PendingChat } from './ProjectBoard'
-import { WorkspaceProjects } from './WorkspaceProjects'
 import { SystemAdmin, platformRoleLabel, type PlatformRole } from './SystemAdmin'
 import { CertificateLoginNotice, SystemCertificates } from './SystemCertificates'
 import { openChatDrafts, forgetChatDrafts } from './mobile/chat-drafts'
@@ -30,7 +29,7 @@ import { webApi, webTransport } from './webTransport'
 const ChatWorkbench = lazyPage(() => import('./ChatWorkbench'))
 
 type User = { id: string; email: string; nickname?:string|null; platformRole: PlatformRole }
-type Member = { email: string; role: string }
+type Member = { email: string; nickname?:string|null; role: string }
 type Workspace = { id: string; name: string; role: string; permissions: string[] }
 type Credentials = { email: string; password: string }
 type OwnershipTransfer = { id: string; fromEmail: string | null; toEmail: string | null; transferredAt: string }
@@ -40,6 +39,7 @@ const roleLabels: Record<string, string> = {
 const roleLabel = (role: string) => roleLabels[role] ?? role
 function sectionFromUrl(): string {
   const key = routeKey(window.location.hash)
+  if (key === 'projects') return 'agent-teams'
   return consoleDirectory.find(section => section.key === key)?.key ?? 'workspace'
 }
 function bootstrapTokenFromUrl() {
@@ -73,9 +73,6 @@ export default function App() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [section, setSection] = useState(sectionFromUrl)
-  const [pendingChat,setPendingChat]=useState<PendingChat>()
-  useEffect(()=>{if(section!=='chat')setPendingChat(undefined)},[section])
-  useEffect(()=>{setPendingChat(undefined)},[selected])
   const [navCollapsed, setNavCollapsed] = useState(initialNavCollapsed)
   const [creating, setCreating] = useState(false)
   const [bootstrapToken, setBootstrapToken] = useState(bootstrapTokenFromUrl)
@@ -256,7 +253,7 @@ export default function App() {
         {canCreateWorkspace && <Button icon={<PlusOutlined/>} className="console-desktop-action" disabled={busy} onClick={() => { setError(''); setCreating(true) }}>新建工作空间</Button>}
       </Space>}
       {user && <Space className="console-desktop-action console-account">
-        <span className="console-account-name" title={user.email}>{user.nickname?.trim() || user.email}</span>
+        <span className="console-account-name" title={user.email}><MemberName person={user}/></span>
         {user.platformRole !== 'user' && <Tag color={isSuper ? 'purple' : 'blue'}>{platformRoleLabel(user.platformRole)}</Tag>}
         <Button disabled={busy} onClick={() => void logout()}>退出</Button>
       </Space>}
@@ -328,7 +325,7 @@ export default function App() {
               </Form>}
               <Table<Member> rowKey="email" className="console-members" dataSource={members} loading={busy} size="middle" pagination={{hideOnSinglePage:true}}
                 columns={[
-                  { title: '邮箱', dataIndex: 'email' },
+                  { title: '成员', render: (_,member) => <MemberName person={member} showEmail/> },
                   { title: '角色', dataIndex: 'role', render: (value: string) => <Tag>{roleLabel(value)}</Tag> },
                   { title: '操作', hidden: !can('members:manage'), render: (_, member) => can('members:manage') && member.role !== 'owner' &&
                     (member.role !== 'admin' || can('admins:manage')) && <Space wrap>
@@ -354,8 +351,6 @@ export default function App() {
                     </Space> },
                 ]} />
             </Card> }] : []),
-            ...(isSuper ? [{ key: 'projects', label: '空间项目',
-              children: <WorkspaceProjects workspaceId={workspace.id} api={api}/> }] : []),
             { key: 'details', label: '基本信息', children: <Card title={workspace.name} extra={<Tag>{roleLabel(workspace.role)}</Tag>}>
               {can('workspace:rename') && <Form key={workspace.id + workspace.name} layout="vertical" disabled={busy}
                 initialValues={{ name: workspace.name }} onFinish={({ name }) => void run(async () => {
@@ -379,12 +374,8 @@ export default function App() {
               children: <DshResourceDefaults workspaceId={workspace.id} api={api}/> }] : []),
           ]}/>}
           {activeSection === 'chat' && <Suspense fallback={<Card><Spin aria-label="加载 Chat" /></Card>}>
-            <ChatWorkbench workspace={workspace} user={user} api={api}
-              initialDevice={pendingChat?.deviceId} initialDeviceView={pendingChat?'space':undefined} initialSession={pendingChat}/>
+            <ChatWorkbench workspace={workspace} user={user} api={api}/>
           </Suspense>}
-          {workspace && activeSection==='projects' &&
-            <ProjectBoard key={workspace.id} workspaceId={workspace.id} api={api} writable={workspace.role!=='viewer'}
-              onChat={chat=>{setPendingChat(chat);navigate('chat')}}/>}
           {workspace && activeSection === 'plugin-market' && <PluginMarketplace key={workspace.id} workspaceId={workspace.id} writable={can('members:manage')} api={api} />}
           {activeSection === 'apps' && <ConnectedApps api={api}/>}
           {workspace && activeSection === 'apps' && <AndroidAppDownload key={workspace.id} workspaceId={workspace.id} api={api} />}

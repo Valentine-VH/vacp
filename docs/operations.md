@@ -58,9 +58,11 @@ console.log('#setup=' + token)
 
 同一工作空间的多个模型可以绑定同一个平台 Key。修改它会影响所有绑定模型。要单独切换某个模型，请在 Web「模型 → 编辑模型」更换平台 Key。仍有模型绑定的 Key 不能删除。升级时每个旧模型的连接会保留为独立的平台 Key，名称沿用原模型别名。同地址下的不同凭据不会自动合并。
 
-向外部客户端提供访问权限时，在 Web「网关 Key」签发绑定一个模型别名的网关 Key。客户端的 Base URL 使用控制台域名加 `/v1`，模型名填网关别名。网关支持 `GET /v1/models` 和 `POST /v1/chat/completions`，可转发 SSE。每个 Key 按固定分钟窗口限流，撤销 Key 或停用线路从新请求起生效。部署反向代理时将 `/v1` 转发到 Server 并禁用 SSE 缓冲。
+「网关 Key」仅供查看。工作空间管理员和平台超管均无法手动签发、修改用例或撤销网关 Key。旧版管理接口会返回 403。已签发的 Key 仍受原有模型绑定和限流规则约束。插件继续自动管理会话凭据，DSH 无需手动配置网关 Key。
 
-公网 HTTP / HTTPS 上游可直接添加。部署者可通过 `VACP_GATEWAY_ALLOWED_ORIGINS` 配置逗号分隔的精确 Origin，以接入内网服务或使用服务器配置的出站代理。Base URL 支持查询参数和 URL Basic 认证，使用 Basic 时 Bearer Key 留空。查询参数和上游凭据以 AES-256-GCM 加密，开发密钥保存在被 Git 忽略的 `.gateway-key`，生产设置 `VACP_GATEWAY_ENCRYPTION_KEY`（32 随机字节的 64 位十六进制）。网关 Key 只显示一次，数据库保存哈希。周期和总 Token 额度留待后续实现。
+已有外部客户端的 Base URL 使用控制台域名加 `/v1`，模型名填网关别名。网关支持 `GET /v1/models` 和 `POST /v1/chat/completions`，可转发 SSE。停用模型后，所有绑定该模型的 Key 从新请求起停止访问。部署反向代理时将 `/v1` 转发到 Server 并禁用 SSE 缓冲。
+
+公网 HTTP / HTTPS 上游可直接添加。部署者可通过 `VACP_GATEWAY_ALLOWED_ORIGINS` 配置逗号分隔的精确 Origin，以接入内网服务或使用服务器配置的出站代理。Base URL 支持查询参数和 URL Basic 认证，使用 Basic 时 Bearer Key 留空。查询参数和上游凭据以 AES-256-GCM 加密，开发密钥保存在被 Git 忽略的 `.gateway-key`，生产设置 `VACP_GATEWAY_ENCRYPTION_KEY`（32 随机字节的 64 位十六进制）。数据库仅保存网关 Key 的哈希和前缀等信息。周期和总 Token 额度留待后续实现。
 
 开发时可通过 `VACP_SERVER_PORT` 指定 API 监听端口，Web 的 `VACP_DEV_API_PORT` 指向对应端口。默认均为 `3320`。
 
@@ -76,7 +78,7 @@ console.log('#setup=' + token)
 
 ### DSH 本地 Skill 与 MCP
 
-工作空间管理员在 **Agent 设备 → DSH 默认资源** 选择已审核并安装的 Skill 版本及已启用的 MCP。用户登录 DSH 插件后，在 **VACP → 本地接入** 选择工作空间并应用。每个 DSH Profile 同时使用一个 VACP 工作空间的默认资源。要同时使用多套资源，请为它们分别使用独立 Profile。停用或切换会卸载旧的 VACP MCP，Skill 正文在实际调用时获取并校验摘要。当前 Skill 接入使用仓库中审核通过的 Markdown 正文。
+工作空间管理员在 **Agent 设备 → DSH 默认资源** 选择已审核并安装的 Skill 版本及已启用的 MCP。用户登录 DSH 插件后，在 **VACP → 技能仓库 / MCP 仓库** 选择工作空间和 DSH 工作区。每个 DSH 工作区可绑定一个 VACP 工作空间。停用或切换会卸载旧的 VACP MCP，Skill 正文在实际调用时获取并校验摘要。当前 Skill 接入使用仓库中审核通过的 Markdown 正文。
 
 命令行可运行安装包中的 `vacp-dsh`，也可直接在解压目录中运行 `node resources-cli.js`。设置 `VACP_URL` 及 `VACP_FINGERPRINT`，从本实例下载的预配包可使用其内置指纹。为脚本注入现有 DSH 工作空间令牌 `VACP_DSH_WORKSPACE_TOKEN`，或设置 `VACP_DSH_EMAIL` 并通过标准输入提供密码。密码方式使用一次性进程会话，执行完成后撤销。命令只使用指定工作空间的默认资源：
 
@@ -88,7 +90,7 @@ vacp-dsh <workspace-id> mcp-list <mcp-id>
 vacp-dsh <workspace-id> mcp-call <mcp-id> <tool-name> '{"query":"example"}'
 ```
 
-在 DSH 的 **VACP → 本地接入** 中选择已有 DSH 工作区和 VACP 工作空间，勾选默认 Skill 和 MCP，点击「保存绑定」。每个 DSH 工作区可单独设置，空集合也可以保存。终端通过 `VACP_DSH_PROFILE_DIR` 指向保存绑定的 Profile 目录，并设置 `VACP_URL` 和 `VACP_DSH_EMAIL`。
+在 DSH 的 **VACP → 技能仓库 / MCP 仓库** 选择工作空间和 DSH 工作区，点击「在 DSH 启用」。每个 DSH 工作区可单独设置，空集合也可以保存。终端通过 `VACP_DSH_PROFILE_DIR` 指向保存绑定的 Profile 目录，并设置 `VACP_URL` 和 `VACP_DSH_EMAIL`。
 
 ```sh
 vacp-dsh --dsh-workspace <DSH工作区ID> skill search github
@@ -176,7 +178,15 @@ Docker Compose 包含断网的 `skill-scanner` 容器，首次启动需构建镜
 
 `apps/web/src/components/chat` 导出 `ChatPanel`、`ChatTranscript` 和 `ChatComposer`。完整工作台可用 `ChatPanel`，已有页面也可分别复用消息列表和输入框。页面负责会话权限、流式连接、发送和存储，并通过消息状态与回调驱动组件。
 
-通过消息字段启用执行步骤、运行摘要、来源、文件和操作按钮，通过输入配置启用提示词、输入建议、附件、语音或停止生成。在 **Chat** 先选 Agent 客户端，再从左侧打开该客户端的已授权会话。使用 DSH 插件 `0.4.8` 或支持附件的后续版本时，可以发送文件到原会话。超管可在 **平台管理 → 全局设置 → 团队与附件** 管理附件中转，默认开启，每条最多 3 个、合计不超过 256 KiB，同时最多中转 4 条带附件的消息。
+通过消息字段启用执行步骤、运行摘要、来源、文件和操作按钮，通过输入配置启用提示词、输入建议、附件、语音或停止生成。在 **Chat** 先选 Agent 客户端，再从左侧打开该客户端的已授权会话。
+
+在 Web、内嵌控制台和 App 的「会话」中，可组合搜索别名、主机、成员、标签、实例 ID 或 DSH 工作区。例如输入 `Laptop bot` 查找主机和工作区同时匹配的 Agent。勾选 **仅可用** 只看已连接并共享工作区的 Agent。星标按服务、账号、工作空间和「我的 / 空间」分别记在本地。默认顺序优先显示本机和可用的收藏，也可按名称或加入日期排序。
+
+DSH 内嵌控制台用 **本机** 标出当前实例。同一实例有多条可用登录时，按登录短号和共享工作区区分。**控制台登录** 指打开内嵌控制台的登录，**已选** 指当前会话使用的登录。点会话标题下的 Agent 名称可查看详情并复制完整实例 ID。**Chat 离线** 表示会话通道未连接，即使设备刚访问过控制台也可能显示此状态。
+
+桌面端点击左上方 Agent 名称切换。在搜索框用方向键定位并按回车选择，只有一个结果时可直接按回车。预览另一范围后取消，原会话和草稿保持不变。移动端默认列出两条最近会话，点「查看更多」展开，搜索或筛选时直接显示匹配的 Agent。
+
+使用 DSH 插件 `0.4.8` 或支持附件的后续版本时，可以发送文件到原会话。超管可在 **平台管理 → 全局设置 → 团队与附件** 管理附件中转，默认开启，每条最多 3 个、合计不超过 256 KiB，同时最多中转 4 条带附件的消息。
 
 ## AgentTeams 会话
 

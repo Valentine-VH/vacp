@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react'
+import { useId, useState } from 'react'
 import { DownOutlined } from '@ant-design/icons'
 import type { TeamChildTask, TeamMessage } from '../../mobile/team-room-feed'
 import { MessageContent, MessageTextActions, type ChatMessage } from './ChatTranscript'
@@ -10,14 +10,6 @@ import { currentTeamStep } from './execution-steps'
 import './execution-steps.css'
 
 type Assignment = { task:TeamChildTask; reply:ChatMessage }
-
-function ProcessDetails({children}:{children:ReactNode}) {
-  const [open,setOpen]=useState(false)
-  return <details open={open} onToggle={event=>setOpen(event.currentTarget.open)}>
-    <summary>思考与工具</summary>
-    {open && children}
-  </details>
-}
 
 function Assignments({items}:{items:Assignment[]}) {
   const speech=useMessageSpeech(items.map(item=>item.reply))
@@ -35,8 +27,8 @@ function Assignments({items}:{items:Assignment[]}) {
     </li>)}</ul>
 }
 
-export function TeamTaskCard({message,items,process}:{
-  message:TeamMessage; items:Assignment[]; process?:ReactNode
+export function TeamTaskCard({message,items}:{
+  message:TeamMessage; items:Assignment[]
 }) {
   const [open,setOpen]=useState(false)
   const id=useId()
@@ -60,7 +52,6 @@ export function TeamTaskCard({message,items,process}:{
     </button>
     <div id={id} hidden={!open} className="team-task-details">
       {open && <>
-        {process && <ProcessDetails>{process}</ProcessDetails>}
         {items.length>0 && <Assignments items={items}/>}
         <small className="team-task-id">任务 ID <code>{message.taskId}</code></small>
       </>}

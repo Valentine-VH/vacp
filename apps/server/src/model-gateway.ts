@@ -1,5 +1,5 @@
 import { probeModel } from './gateway-probe.js'
-import { BadGatewayException, BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Header, HttpCode, Logger, NotFoundException, Param, Patch, Post, Put, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common'
+import { All, BadGatewayException, BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Header, HttpCode, Logger, NotFoundException, Param, Patch, Post, Put, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common'
 import type { FastifyAdapter } from '@nestjs/platform-fastify'
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
@@ -80,15 +80,6 @@ function secretField(value: unknown) {
     throw new BadRequestException('上游 Key 须为不超过 4096 字符的单行文本')
   }
   return value
-}
-
-function useCaseField(body: unknown) {
-  const value = (body as {useCase?:unknown} | null)?.useCase
-  if (value === undefined) return null
-  if (typeof value !== 'string' || value.length > 80 || /[\u0000-\u001f\u007f]/u.test(value)) {
-    throw new BadRequestException('用例名称须为不超过 80 字符的单行文本')
-  }
-  return value.trim() || null
 }
 
 function modelLimits(body: unknown, defaults = false) {
@@ -613,49 +604,12 @@ export class ModelGatewayAdminController {
     })
   }
 
-  @Post('keys')
-  @Header('Cache-Control','no-store')
-  async issue(@Req() req:WorkspaceRequest,@Param('workspaceId') workspaceId:string,@Body() body:unknown) {
-    const user = await requireWorkspaceAccess(req,workspaceId,true)
-    const routeId = field(body,'routeId',36,36)
-    if (!uuid.test(routeId)) throw new NotFoundException()
-    const label = field(body,'label',1,80)
-    const useCase = useCaseField(body)
-    const rpm = (body as {rpm?:number}).rpm
-    if (typeof rpm !== 'number' || !Number.isSafeInteger(rpm) || rpm<1 || rpm>600) throw new BadRequestException('每分钟请求数须在 1–600 之间')
-    const token = 'vacp_gw_' + randomBytes(32).toString('base64url')
-    const {rows:[key]} = await pool.query(`
-      INSERT INTO vacp_gateway_keys(id,workspace_id,route_id,label,prefix,token_hash,rpm,use_case)
-      SELECT $1,workspace_id,id,$4,$5,$6,$7,$9 FROM vacp_gateway_routes WHERE workspace_id=$2 AND id=$3 AND enabled
-      AND vacp_can_manage_workspace($2,$8)
-      RETURNING ${keyColumns}
-    `,[randomUUID(),workspaceId,routeId,label,token.slice(0,14),digest(token),rpm,user.id,useCase])
-    if (!key) throw new NotFoundException('模型路线不可用')
-    return {...key,token}
-  }
-
-  @Patch('keys/:id/use-case')
-  async updateUseCase(@Req() req:WorkspaceRequest,@Param('workspaceId') workspaceId:string,@Param('id') id:string,@Body() body:unknown) {
-    const user = await requireWorkspaceAccess(req,workspaceId,true)
-    if (!uuid.test(id)) throw new NotFoundException()
-    const {rows:[key]} = await pool.query(`
-      UPDATE vacp_gateway_keys SET use_case=$3 WHERE workspace_id=$1 AND id=$2 AND revoked_at IS NULL
-      AND plugin_session_id IS NULL AND vacp_can_manage_workspace($1,$4) RETURNING ${keyColumns}
-    `,[workspaceId,id,useCaseField(body),user.id])
-    if (!key) throw new NotFoundException('共享 Key 不可用')
-    return key
-  }
-
-  @Post('keys/:id/revoke')
-  @HttpCode(204)
-  async revoke(@Req() req:WorkspaceRequest,@Param('workspaceId') workspaceId:string,@Param('id') id:string) {
-    const user = await requireWorkspaceAccess(req,workspaceId,true)
-    if (!uuid.test(id)) throw new NotFoundException()
-    const result = await pool.query(`
-      UPDATE vacp_gateway_keys SET revoked_at=COALESCE(revoked_at,now())
-      WHERE workspace_id=$1 AND id=$2 AND vacp_can_manage_workspace($1,$3)
-    `,[workspaceId,id,user.id])
-    if (!result.rowCount) throw new NotFoundException()
+  // Older consoles can still submit the former management forms. Only the
+  // plugin session lifecycle may provision or invalidate its own credentials.
+  @All(['keys','keys/:id/use-case','keys/:id/revoke'])
+  async readOnlyKeys(@Req() req:WorkspaceRequest,@Param('workspaceId') workspaceId:string) {
+    await requireWorkspaceAccess(req,workspaceId,true)
+    throw new ForbiddenException('网关 Key 仅供查看')
   }
 }
 

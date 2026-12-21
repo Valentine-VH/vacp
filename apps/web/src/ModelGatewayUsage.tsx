@@ -1,10 +1,11 @@
+import {MemberName} from './components/MemberName'
 import { useEffect, useState } from 'react'
 import { Alert, Card, Col, Row, Segmented, Select, Space, Statistic, Table, Typography } from 'antd'
 import type { TableColumnsType } from 'antd'
 import { type Api } from './mobile/transport'
 
 type Totals = {requests:number;failed:number;cancelled:number;reported:number;inputTokens:number;outputTokens:number;totalTokens:number}
-type UsageRow = Totals & {userId?:string|null;email?:string|null;useCase?:string}
+type UsageRow = Totals & {userId?:string|null;email?:string|null;nickname?:string|null;useCase?:string}
 type Usage = {total:Totals;users:UsageRow[];useCases:UsageRow[]}
 const format = new Intl.NumberFormat('zh-CN')
 const number = (value:number) => format.format(value)
@@ -40,7 +41,7 @@ export function ModelGatewayUsage({path,models,api,revision}:{
   const byUser = dimension==='user'
   const columns:TableColumnsType<UsageRow> = [
     {title:byUser?'用户':'用例',render:(_,row)=>byUser
-      ? row.email ?? (row.userId ? '已删除用户 · '+row.userId.slice(0,8) : '共享 Key')
+      ? row.email ? <MemberName person={row} showEmail/> : (row.userId ? '已删除用户 · '+row.userId.slice(0,8) : '共享 Key')
       : row.useCase},
     {title:'请求数',dataIndex:'requests',align:'right',render:number},
     {title:'失败',dataIndex:'failed',align:'right',render:number},

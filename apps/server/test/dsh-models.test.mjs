@@ -11,7 +11,7 @@ import {pool} from '../dist/database.js'
 import {DshConversationsController,installDshConnector} from '../dist/dsh-conversations.js'
 import {rewriteMobileUrl} from '../dist/mobile-access.js'
 
-test('Web and Android select the same DSH session model and recheck the live gateway on writes', {timeout:15000},async t=>{
+test('Web and Android read modelController.catalog and switch the same DSH session after a live gateway check', {timeout:15000},async t=>{
   const workspace=randomUUID(),device=randomUUID(),provider='vacp-'+workspace
   const native={provider:'local',model:'chat'}
   const gateway={provider,model:'chat',reasoningEffort:'high'}
@@ -27,14 +27,17 @@ test('Web and Android select the same DSH session model and recheck the live gat
     if (sql.includes('vacp_remote_prompts')) return {rowCount:1,rows:[]}
     assert.fail('Unexpected query')
   })
-  const controller={
-    async modelCatalog(){
+  const modelController={
+    async catalog(){
+      assert.equal(this,modelController)
       if (blocked) return new Promise(()=>{})
       if (catalogueDown) throw Error('internal diagnostics must stay local')
       const groups=[{id:'local',name:'Host',models:[{id:'chat',name:'Local'}]}]
       if (partial) return {default:native,groups,failures:[{id:provider,message:'private provider failure'}]}
       return {default:native,groups:[...groups,...choices]}
     },
+  }
+  const controller={
     async projections(){if(blocked)return new Promise(()=>{});return {values:{modelSelection:{next:current},permissions:{currentValue:'read-only'}}}},
     async selectModel({sessionId,...selection}){
       assert.equal(sessionId,'shared')
@@ -45,6 +48,7 @@ test('Web and Android select the same DSH session model and recheck the live gat
     async prompt({sessionId}){prompts.push({sessionId,current});return {accepted:true}},
   }
   const registry={
+    modelController,
     async refresh(){
       refreshes++
       if (gatewayState==='timeout') throw new DOMException('timeout','TimeoutError')
@@ -76,6 +80,7 @@ test('Web and Android select the same DSH session model and recheck the live gat
     else process.env.VACP_MOBILE_HTTPS_ORIGIN=oldOrigin
   })
   for (let i=0;i<100 && !devices.get(deviceKey(workspace,device))?.ready;i++) await delay(20)
+  assert.equal(devices.get(deviceKey(workspace,device))?.modelPicker,true,'the device must advertise model switching before Web/App request the list')
   const path='workspaces/'+workspace+'/dsh-conversations/'+device+'/shared/'
   const client=(prefix,headers)=>async (body,status=200,resource='model')=>{
     const response=await fetch(origin+'/api/v1/'+prefix+path+resource,{
@@ -88,6 +93,10 @@ test('Web and Android select the same DSH session model and recheck the live gat
   }
   const web=client('',{cookie:'vacp_session='+'o'.repeat(43)})
   const mobile=client('mobile/app/',{authorization:'Bearer vacp_ma_'+'m'.repeat(43),'x-forwarded-proto':'https'})
+  const sessions=await fetch(origin+'/api/v1/workspaces/'+workspace+'/dsh-conversations/devices/'+device+'/catalogue?group=main',
+    {headers:{cookie:'vacp_session='+'o'.repeat(43)}})
+  assert.equal(sessions.status,200)
+  assert.equal((await sessions.json()).sessions[0].modelPicker,true)
   const first=await web()
   assert.equal(first.modelIssue,'gateway-empty')
   assert.deepEqual(first.fallback,native)
@@ -141,6 +150,7 @@ test('Web and Android select the same DSH session model and recheck the live gat
   catalogueDown=true
   assert.deepEqual((await web()).groups,[live.groups[1]])
   assert.deepEqual(await mobile(gateway),gateway)
+  await web(native,409)
   gatewayState='denied'
   assert.deepEqual((await mobile()).groups,[])
   catalogueDown=false

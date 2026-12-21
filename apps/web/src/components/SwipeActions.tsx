@@ -7,6 +7,9 @@ export function SwipeActions({actions,open,onToggle,children,onLongPress}:{
 }) {
   const touch=useRef<{id:number;x:number;y:number;horizontal:boolean;offset:number}|undefined>(undefined)
   const actionTouch=useRef<{id:number;x:number;y:number}|undefined>(undefined)
+  const fallback=useRef<ReturnType<typeof setTimeout>>(undefined)
+  const cancelFallback=()=>{clearTimeout(fallback.current);fallback.current=undefined}
+  useEffect(()=>cancelFallback,[open])
   const hideClick=useRef(false)
   const hold=useRef<ReturnType<typeof setTimeout>>(undefined)
   const cancelHold=()=>{clearTimeout(hold.current);hold.current=undefined}
@@ -44,6 +47,7 @@ export function SwipeActions({actions,open,onToggle,children,onLongPress}:{
   }
   return <div className="mw-conversation-swipe" onPointerDown={event=>{
     cancelHold()
+    cancelFallback()
     hideClick.current=false
     if(event.isPrimary && event.button===0 && !(event.target as HTMLElement).closest('.mw-conversation-controls')) {
       touch.current={id:event.pointerId,x:event.clientX,y:event.clientY,horizontal:false,offset:0}
@@ -67,9 +71,15 @@ export function SwipeActions({actions,open,onToggle,children,onLongPress}:{
         event.preventDefault();event.stopPropagation();onToggle(event.key==='ArrowLeft')
       }
     }}>
-    <div className="mw-conversation-controls" aria-hidden={!open}>
+    <div className="mw-conversation-controls" aria-hidden={!open} onClick={event=>event.stopPropagation()}>
       {actions.map(action=>{
         const Icon=action.icon
+        const select=()=>{
+          cancelFallback()
+          if(!open)return
+          onToggle(false)
+          action.onSelect()
+        }
         return <button key={action.kind} type="button" tabIndex={open?0:-1} data-kind={action.kind}
           aria-label={action.label} title={action.label}
           onPointerDown={event=>{
@@ -83,12 +93,11 @@ export function SwipeActions({actions,open,onToggle,children,onLongPress}:{
             if (!open || press?.id!==event.pointerId ||
               Math.hypot(event.clientX-press.x,event.clientY-press.y)>10 ||
               !event.currentTarget.contains(document.elementFromPoint(event.clientX,event.clientY))) return
-            // Some WebViews suppress the click immediately after a swipe.
-            hideClick.current=true
-            action.onSelect()
-            onToggle(false)
+            // Keep the row in place through the native click. Some WebViews
+            // omit it after a swipe, so only commit a fallback if it never arrives.
+            fallback.current=setTimeout(select,180)
           }}
-          onClick={event=>{event.stopPropagation();action.onSelect();onToggle(false)}}><Icon aria-hidden/></button>
+          onClick={event=>{event.stopPropagation();select()}}><Icon aria-hidden/></button>
       })}
     </div>
     <div className="mw-conversation-foreground" data-dragging={offset!==undefined}

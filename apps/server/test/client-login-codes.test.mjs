@@ -31,6 +31,7 @@ test('browser authorization is scoped to its session, client and proof, and is c
       await assert.rejects(controller.issue(browser,{...request,userId:randomUUID()}), {status:401})
       const {code:oldCode} = await controller.issue(browser,request)
       const {code} = await controller.issue(browser,request)
+      assert.match(code,/^[0-9A-F]{4}(?:-[0-9A-F]{4}){4}$/)
       const issue = async (_db,user) => user.id
       const login = (target,code,proof=verifier) => withClientLogin(target,{code,verifier:proof},issue)
       await assert.rejects(login('dsh',oldCode), {status:401})

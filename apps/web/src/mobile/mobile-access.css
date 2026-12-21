@@ -15,7 +15,10 @@
   text-align: center; text-decoration: none; scroll-margin-block: 12px;
 }
 .mw-access-action small { width: 100%; font-size: 14px; font-weight: 400; }
-.mw-access .mw-access-action + .mw-access-action { background: var(--paper); color: var(--accent); }
+.mw-access button.mw-access-action { width:100%; cursor:pointer; margin-block-start:6px; }
+.mw-access .mw-access-guide .mw-access-action { background:var(--paper); color:var(--accent); }
+.mw-access-remember { display:flex; align-items:center; gap:8px; min-height:var(--mw-touch); margin-top:8px; font-size:14px; cursor:pointer; }
+.mw-access-remember input { width:18px; height:18px; margin:0; accent-color:var(--accent); }
 .mw-access .mw-access-action:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
 .mw-access .mw-auth [role="status"] { color: var(--ink); }
 .mw-access-guide { padding-block-start: 18px; margin-block-start: 20px; border-block-start: 1px solid var(--line); }

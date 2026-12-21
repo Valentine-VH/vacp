@@ -3,7 +3,7 @@ import { setImmediate } from 'node:timers/promises'
 import test from 'node:test'
 import { connectDshChannel } from '../remote-conversations.js'
 
-function fakeChannel(t, controller, packets) {
+function fakeChannel(t, controller, packets, workspaceModels) {
   let socket
   class Socket {
     static OPEN=1
@@ -19,10 +19,28 @@ function fakeChannel(t, controller, packets) {
   t.after(()=>{globalThis.WebSocket=original})
   const shared=new Map([['shared',{id:'shared',groups:[]}]])
   const link=connectDshChannel(controller,null,{address:'http://localhost:3320',token:'test'},'default',
-    ()=>shared,()=>true,{},undefined,()=>false,undefined,()=>[],undefined,undefined,async()=>true,new Map())
+    ()=>shared,()=>true,{},undefined,()=>false,undefined,()=>[],undefined,undefined,async()=>true,new Map(),
+    undefined,undefined,undefined,undefined,undefined,workspaceModels)
   t.after(()=>link.close())
   return {socket,link}
 }
+
+test('registered gateway models cannot enable or serve a picker without the DSH model controller',async t=>{
+  const packets=[]
+  const controller={projections:async()=>({values:{}}),selectModel:t.mock.fn()}
+  const registry={refresh:t.mock.fn(),pickerGroups:t.mock.fn(()=>[{id:'vacp-a',models:[{id:'chat'}]}])}
+  const {socket}=fakeChannel(t,controller,packets,registry)
+  socket.onopen()
+  assert.equal(packets.find(packet=>packet.type==='hello').modelPicker,false)
+  socket.receive({type:'welcome',v:1})
+  socket.receive({type:'model-request',session:'shared',id:'read'})
+  socket.receive({type:'model-request',session:'shared',id:'write',selection:{provider:'vacp-a',model:'chat'}})
+  await setImmediate()
+  for (const id of ['read','write']) assert.equal(packets.find(packet=>packet.id===id)?.result,null)
+  assert.equal(registry.refresh.mock.callCount(),0)
+  assert.equal(registry.pickerGroups.mock.callCount(),0)
+  assert.equal(controller.selectModel.mock.callCount(),0)
+})
 
 // 7 轮对话：每轮一条用户消息 + 一条助手消息，seq 递增。
 function roundRecords() {

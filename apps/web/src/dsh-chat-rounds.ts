@@ -5,12 +5,16 @@ export type RoundMessage = {seq:number;role:'user'|'assistant';text:string;turn?
 type RoundEvent = {seq:number;type:string;turn?:number}
 type ProgressEvent = RoundEvent & {callId?:string;name?:string;detail?:string;duration?:number;result?:string}
 type ProgressItem = {kind:'tool';seq:number;name:string;detail?:string;duration?:number;status?:'loading'|'error'|'success'} |
+  {kind:'wait';seq:number;name:string;detail?:string;duration?:number;status?:'loading'|'error'|'success'} |
   {kind:'agent';seq:number;name:string;detail?:string;duration?:number;status?:'loading'|'error'|'success'} |
   {kind:'command';seq:number;name:string;detail?:string;status?:'loading'|'error'|'success'} |
   {kind:'compaction';seq:number;duration?:number;failed:boolean}
 
 /** 子代理类工具：DSH 的 subagent / subagent_fork / workflow，展示上与普通工具区分。 */
 const agentTools=new Set(['subagent','subagent_fork','workflow'])
+export function progressKind(name:string):'wait'|'agent'|'tool' {
+  return name==='wait_agent'?'wait':agentTools.has(name)?'agent':'tool'
+}
 
 // 已开始输出正文时，同一轮保留的推理片段和快照中的 thinking 标记不再代表当前阶段。
 export function dshThinking(active:boolean,reported:boolean,draft:string,reasoning:string) {
@@ -64,12 +68,12 @@ export function dshProgress(replies:readonly RoundMessage[],rows:readonly Progre
     if (row.type==='tool/result') {
       const call=row.callId ? calls.get(row.callId) : undefined
       const name=call?.name || row.name || '工具'
-      items.push({kind:agentTools.has(name)?'agent':'tool',seq:call ? call.seq : row.seq,name,
+      items.push({kind:progressKind(name),seq:call ? call.seq : row.seq,name,
         detail:row.detail ?? call?.detail,
         duration:row.duration,status:row.result==='error'?'error':'success'})
     }
     if (row.type==='tool/call' && !completed.has(row.callId)) {
-      items.push({kind:agentTools.has(row.name??'')?'agent':'tool',seq:row.seq,name:row.name??'工具',
+      items.push({kind:progressKind(row.name??''),seq:row.seq,name:row.name??'工具',
         detail:row.detail,status:active?'loading':undefined})
     }
     if (row.type==='command/run') {

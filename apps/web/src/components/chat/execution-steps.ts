@@ -8,6 +8,7 @@ export type TurnProgress={
 const agentTitles:Record<string,string>={subagent:'委派子代理',subagent_fork:'续聊子代理',workflow:'多代理工作流'}
 
 export function stepTitle(item:Step) {
+  if(item.kind==='wait')return '等待消息'
   if(item.kind==='compaction')return item.failed?'上下文整理失败':'已整理上下文'
   if(item.kind==='agent')return agentTitles[item.name]??item.name
   return (item.kind==='command'?'执行命令 · ':'调用工具 · ')+item.name

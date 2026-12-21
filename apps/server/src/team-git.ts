@@ -45,7 +45,7 @@ export function parallelPlan(value:unknown,primary:string|null) {
 // The summary waits for every child and is run with the DSH read-only preset.
 // Only task-bound workers on the sender's own host may share a parallel batch.
 export async function queueParallel(db:PoolClient,plan:NonNullable<ReturnType<typeof parallelPlan>>,parent:{
-  id:string;node:string;room:string;workspace:string;owner:string;primary:string;boardId:string;message:string
+  id:string;node:string;room:string;workspace:string;owner:string;primary:string;projectId:string|null;boardId:string|null;message:string
   input:string;modelAlias?:string;sender:string;quotedMessages:unknown[]
 }) {
   const {rows}=await db.query(`SELECT a.member_id,a.display_name,a.instructions,a.config_version,a.duty,
@@ -66,7 +66,9 @@ export async function queueParallel(db:PoolClient,plan:NonNullable<ReturnType<ty
       sender:{kind:'human',id:parent.owner,displayName:parent.sender},quotedMessages:parent.quotedMessages,
       canDelegate:false,memberName:member.display_name,memberVersion:member.config_version,binding:'task',
       duty:member.duty,roles:member.roles,instructions:member.instructions,
-      boardTaskId:parent.boardId,gitMode:'worktree',modelAlias:parent.modelAlias,
+      ...(parent.projectId && {projectId:parent.projectId}),
+      // The plugin keys worktrees by task and member. Boardless batches use the server-generated message UUID.
+      boardTaskId:parent.boardId ?? parent.message,gitMode:'worktree',modelAlias:parent.modelAlias,
     }
     await db.query(`INSERT INTO vacp_mock_tasks(id,node_id,input,is_chat,team_context,dispatch_until,parent_task_id,delegation_key)
       VALUES($1,$2,$3,true,$4,now()+interval '10 minutes',$5,$6)`,[randomUUID(),parent.node,input,context,parent.id,item.agentId])

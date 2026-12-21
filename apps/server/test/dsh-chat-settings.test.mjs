@@ -23,7 +23,8 @@ test('Chat settings require an authorized managing role and a live acknowledgeme
     ws:{readyState:1,bufferedAmount:0,send(packet){
       const request=JSON.parse(packet)
       calls.push(request)
-      groups[0].enabled=request.enabled
+      const {id,type,group,...patch}=request
+      Object.assign(groups[0],patch)
       device.chatChange.finish(true)
     }}}
   const key=deviceKey(workspace,route)
@@ -41,6 +42,20 @@ test('Chat settings require an authorized managing role and a live acknowledgeme
   assert.deepEqual(calls.map(({type,group,enabled})=>({type,group,enabled})),[
     {type:'chat-configure',group:'main',enabled:true},
   ])
+  const edit=patch=>controller.setChatSettings(req(),workspace,route,{group:'main',...patch})
+  await assert.rejects(edit({memberAccess:'operate'}),{status:409})
+  Object.assign(groups[0],{memberAccess:'off',membersCanChangePermissions:false,canCreate:false})
+  await assert.rejects(edit({membersCanChangePermissions:true}),{status:409})
+  await assert.rejects(edit({memberAccess:'bad'}),{status:400})
+  await assert.rejects(edit({enabled:true,canCreate:true}),{status:400})
+  await assert.rejects(edit({shared:true}),{status:400})
+  assert.equal((await edit({memberAccess:'operate'}))[0].memberAccess,'operate')
+  assert.equal((await edit({membersCanChangePermissions:true}))[0].membersCanChangePermissions,true)
+  assert.equal((await edit({canCreate:true}))[0].canCreate,true)
+  await put('main',false)
+  for(const patch of [{memberAccess:'off'},{membersCanChangePermissions:false},{canCreate:false}])
+    await assert.rejects(edit(patch),{status:409})
+  assert.equal((await put('main',true))[0].canCreate,true)
   device.chatSettings.webAllowed=false
   role='admin'
   await assert.rejects(put('main',false),{status:403})

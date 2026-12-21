@@ -9,7 +9,9 @@ import { readGitReport } from './team-git.js'
 import { uuid } from './identity.js'
 import type { PoolClient } from 'pg'
 
-type Context = {dshTeamwork?:boolean;workspaceId:string;roomId:string;messageId:string;targetAgentId:string;requestedByUserId:string;binding?:'fixed'|'task';canDelegate?:boolean;delegated?:boolean;modelAlias?:string;executingModel?:string;gitMode?:'worktree'|'diff';parallel?:boolean}
+import { projectSession } from './team-project-session.js'
+
+type Context = {projectId?:string;dshTeamwork?:boolean;workspaceId:string;roomId:string;messageId:string;targetAgentId:string;requestedByUserId:string;binding?:'fixed'|'task';canDelegate?:boolean;delegated?:boolean;modelAlias?:string;executingModel?:string;gitMode?:'worktree'|'diff';parallel?:boolean}
 type TeamTask = {id:string;input:string;context:Context;parentId:string|null;workspace:string;lease:string}
 type Role = {id:string;name:string}
 type Peer = {id:string;node_id:string;host:string|null;roleCapable:boolean;name:string;binding:'fixed'|'task';duty:'worker'|'reviewer';
@@ -37,6 +39,9 @@ export async function missingTeamImages(node:string) {
   const limits=await readFileRelaySettings(pool)
   if (!limits.enabled) return []
   const {rows}=await pool.query(`SELECT t.id,r.id AS room,roster.member_id AS member,t.team_context->>'binding' AS binding,
+    t.team_context->>'projectId' AS "projectId",
+    CASE WHEN t.team_context->>'nativeSessionId'='session-vacp-team-' || (t.team_context->>'projectSessionKey')
+      THEN t.team_context->>'projectSessionKey' END AS "projectSessionKey",
     t.team_context->>'nativeSessionId' AS session,t.team_context->>'requestedByUserId' AS requester,t.input,t.result
     ${recoverableImages} ORDER BY t.created_at DESC LIMIT 8`,[node,defaultTTLHours])
   return rows.map(({result,input,...job})=>({...job,limits,inputDigest:createHash('sha256').update(input).digest('hex'),digest:createHash('sha256').update(result).digest('hex')}))
@@ -166,6 +171,7 @@ export async function delegateTeamDshTask(node:string,id:string,lease:string,act
           sender:{kind:'agent',id:parent.context.targetAgentId,displayName:roster.leaderName},
           ...(role && {requestedRoleId:role.id,requestedRoleName:role.name}),
           canDelegate:false,dshDelegation:true,memberName:peer.name,memberVersion:peer.config_version,binding:peer.binding,
+          ...projectSession(parent.context.projectId,parent.context.workspaceId,parent.context.roomId,peer.id,peer.binding==='task'),
           duty:peer.duty,roles:peer.roles,instructions:peer.instructions}
         await db.query(`INSERT INTO vacp_mock_tasks (id,node_id,input,is_chat,team_context,dispatch_until,parent_task_id,delegation_key)
           VALUES($1,$2,$3,true,$4,now()+interval '10 minutes',$5,$6)`,
@@ -301,11 +307,13 @@ export async function claimTeamDshTask(node:string) {
         SELECT m.id AS "messageId",left(m.body,600) AS content,m.sequence,
           jsonb_build_object('kind','human','id',m.sender_id,'displayName',COALESCE(u.nickname,u.email)) AS sender
         FROM vacp_chat_messages m JOIN vacp_users u ON u.id=m.sender_id
-        WHERE m.room_id=$1 AND m.sequence<(SELECT sequence FROM vacp_chat_messages WHERE id=$2 AND room_id=$1)
+        WHERE m.room_id=$1 AND NOT EXISTS (SELECT 1 FROM vacp_mock_tasks scoped
+          WHERE scoped.id=m.task_id AND scoped.team_context ? 'projectId')
+          AND m.sequence<(SELECT sequence FROM vacp_chat_messages WHERE id=$2 AND room_id=$1)
           AND m.sequence>COALESCE((
           SELECT max(prior.sequence) FROM vacp_chat_messages prior JOIN vacp_mock_tasks processed ON processed.id=prior.task_id
           WHERE prior.room_id=$1 AND prior.sequence<(SELECT sequence FROM vacp_chat_messages WHERE id=$2 AND room_id=$1)
-            AND processed.team_context->>'targetAgentId'=$3 AND
+            AND NOT (processed.team_context ? 'projectId') AND processed.team_context->>'targetAgentId'=$3 AND
             processed.status='succeeded' AND processed.runtime_error IS NULL
         ),0) ORDER BY m.sequence DESC LIMIT 10
       ) recent ORDER BY sequence
@@ -335,7 +343,8 @@ export async function finishTeamDshTask(node:string,id:string,result:string|null
     const {rows:[updated]} = await db.query<{room:string;workspace:string;message:string}>(`
     UPDATE vacp_mock_tasks t SET status='succeeded',result=$3,runtime_error=$4,live_text=NULL,team_process=COALESCE($7::jsonb,t.team_process),
       team_git=CASE WHEN t.team_context ? 'gitMode' AND t.lease=$6::uuid THEN $8::jsonb END,
-      team_context=CASE WHEN $5::text='session-vacp-team-' || CASE WHEN t.team_context->>'binding'='task'
+      team_context=CASE WHEN $5::text='session-vacp-team-' || (t.team_context->>'projectSessionKey')
+        OR $5::text='session-vacp-team-' || CASE WHEN t.team_context->>'binding'='task'
           THEN t.id::text ELSE (t.team_context->>'roomId') || '-' || (t.team_context->>'targetAgentId') END
         THEN t.team_context || jsonb_build_object('nativeSessionId',$5::text) ELSE t.team_context END
     FROM vacp_mock_nodes n JOIN vacp_plugin_accounts a ON a.id=n.dsh_account_id
@@ -343,15 +352,18 @@ export async function finishTeamDshTask(node:string,id:string,result:string|null
     WHERE t.id=$1 AND t.node_id=$2 AND n.id=$2 AND t.status='running'
       AND (t.lease_until>=now() OR (t.lease=$6::uuid AND t.lease_until>=now()-interval '10 minutes' AND EXISTS (
         SELECT 1 FROM vacp_chat_messages msg
-        JOIN vacp_project_tasks b ON b.id=msg.project_task_id AND b.last_message_id=msg.id
-        JOIN vacp_chat_rooms r ON r.id=b.room_id AND r.id=msg.room_id
+        LEFT JOIN vacp_project_tasks b ON b.id=msg.project_task_id AND b.last_message_id=msg.id
+          AND b.room_id=msg.room_id AND b.owner_id=msg.sender_id
+        JOIN vacp_chat_rooms r ON r.id=msg.room_id
+        JOIN vacp_chat_people person ON person.room_id=r.id AND person.user_id=msg.sender_id
         JOIN vacp_available_team_nodes host ON host.id=t.node_id AND host.workspace_id=r.workspace_id
         JOIN vacp_team_roster_v2 roster ON roster.room_id=r.id AND roster.node_id=host.id
           AND roster.member_id::text=t.team_context->>'targetAgentId'
-        JOIN vacp_effective_members requester ON requester.user_id=b.owner_id AND requester.workspace_id=r.workspace_id
+        JOIN vacp_effective_members requester ON requester.user_id=msg.sender_id AND requester.workspace_id=r.workspace_id
         JOIN vacp_mock_tasks root ON root.id=msg.task_id
         WHERE msg.task_id=COALESCE(t.parent_task_id,t.id) AND b.accepted_at IS NULL AND requester.role<>'viewer'
-          AND (host.owner_id=b.owner_id OR (r.kind='group' AND host.dsh_team_shared))
+          AND (msg.project_task_id IS NULL OR b.id IS NOT NULL)
+          AND (host.owner_id=msg.sender_id OR (r.kind='group' AND host.dsh_team_shared))
           AND (t.parent_task_id IS NULL OR root.status='queued')
       )))
       AND (t.lease=$6::uuid OR ($6 IS NULL AND NOT t.team_context ? 'delegated')) AND a.expires_at>now()

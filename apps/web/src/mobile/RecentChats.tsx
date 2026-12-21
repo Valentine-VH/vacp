@@ -3,7 +3,7 @@ import { Button, Skeleton } from 'antd'
 import { FormOutlined, MessageOutlined, TeamOutlined } from '@ant-design/icons'
 import { RecentConversations, type RecentConversation } from '../components/chat/ConversationList'
 import { deletionPrefix } from '../components/chat/local-message-deletion'
-import { deviceLabel } from '../components/device-label'
+import type { ChatAgent as Device } from '../dsh-chat-agents'
 import { createCatalogueCache, loadCatalogues, mergeCatalogueSessions } from '../dsh-catalogue'
 import { dshSessionStatus } from '../dsh-session-status'
 import { usePolling } from '../usePolling'
@@ -13,7 +13,6 @@ import { hasDraft, roomKey, roomMark, sessionKey, type DshTail, type RoomTail, t
 type Room={id:string;kind:'group'|'direct';createdBy?:string;memberChat?:boolean;name?:string|null;personalLabel?:string|null
   updatedAt?:string;activityStatus?:'running'|'error'|null;participants:{id:string;name:string}[];tail?:RoomTail|null}
 
-type Device={id:string;name:string;serviceAlias?:string|null;hostName?:string|null;instanceId?:string;online?:boolean;catalogueBatch?:boolean;groups:{id:string;name:string}[]}
 type Session=DshTail & {id:string;scope:string;title:string;updatedAt?:number;group?:string;blank?:boolean;writable?:boolean
   running?:boolean;outcome?:'completed'|'stopped'|'error';question?:boolean}
 type HomeItem=RecentConversation & {target:ChatTarget|{kind:'room';id:string};channel:string}
@@ -35,8 +34,8 @@ export function ListSkeleton({rows=2}:{rows?:number}) {
   </div>
 }
 
-export function RecentChats({devices,workspace,user,source,api,view,origin,onOpen}:{
-  devices:Device[];workspace?:string;user:string;source:string;api:Api;view:'mine'|'space';origin:string;onOpen:(target:ChatTarget)=>void
+export function RecentChats({devices,labels,workspace,user,source,api,view,origin,onOpen}:{
+  devices:Device[];labels:Map<string,string>;workspace?:string;user:string;source:string;api:Api;view:'mine'|'space';origin:string;onOpen:(target:ChatTarget)=>void
 }) {
   const {conversations:index,drafts,openRoom,pullRefresh}=useWorkbench()
   const marks=useSyncExternalStore(index?.subscribe??noop,index?.snapshot??emptySnapshot)
@@ -57,13 +56,6 @@ export function RecentChats({devices,workspace,user,source,api,view,origin,onOpe
     return devices.filter(d=>d.groups.length && d.online!==false).sort((a,b)=>rank(a)-rank(b))
       .filter((d,i)=>i<3 || pinned.has(encodeURIComponent(d.id)))
   },[devices,marks])
-  // Preserve room for the workspace name. Include the service alias when
-  // two clients share a host name, or a client has no host name of its own.
-  const labels=useMemo(()=>{
-    const hosts=new Map<string,number>()
-    for(const d of devices)if(d.hostName)hosts.set(d.hostName,(hosts.get(d.hostName)??0)+1)
-    return new Map(ranked.map(d=>[d.id,d.hostName && hosts.get(d.hostName)===1 ? d.hostName : deviceLabel(d,d.name)]))
-  },[devices,ranked])
   // Reordering pins on the same devices is local. Restart discovery only
   // when the selected set or a displayed label actually changes.
   const key=useMemo(()=>JSON.stringify([source,user,origin,workspace,view,
@@ -137,15 +129,18 @@ export function RecentChats({devices,workspace,user,source,api,view,origin,onOpe
     setResult({key,items:actual.length?actual:items.slice(0,1)})
   },{interval:30000,pauseWhenHidden:true,restartKey:refresh})
   const rows=result?.key===key?result.items:[]
-  const cap=Math.max(4,Math.min(12,rows.filter(r=>index?.get(r.channel)?.pin).length))
+  // Leave room for the Agent picker on short screens. The expanded list
+  // retains the complete pin-first order, unread indicators and drafts.
+  const cap=2
   const expanded=limit>cap
   if(!rows.length)return null
   const quickStart=rows[0].blank && !hasDraft(drafts?.get(rows[0].channel))
   return <div className={'mw-recent-home'+(quickStart?' mw-start-chat':'')}>
     <RecentConversations items={rows} title={quickStart?'快速开始':'最近会话'} listKey="home" visible={expanded?limit:cap}
       flat searchable={false} empty={{title:'暂无会话'}}
-      actions={rows.length>cap?<Button type="link" onClick={()=>setLimit(expanded?0:cap+10)}>{expanded?'收起':'查看更多'}</Button>:undefined}
-      footer={expanded && <Button type="text" block onClick={()=>setLimit(n=>n+10)}>加载更多</Button>}
+      actions={rows.length>cap?<Button type="link" aria-expanded={expanded} onClick={()=>setLimit(expanded?0:cap+10)}>
+        {expanded?'收起':'查看更多（'+(rows.length-cap)+'）'}</Button>:undefined}
+      footer={expanded && rows.length>limit && <Button type="text" block onClick={()=>setLimit(n=>n+10)}>加载更多</Button>}
       onSelect={key=>{
         const target=rows.find(item=>item.id===key)?.target
         if(target?.kind==='chat')onOpen(target)

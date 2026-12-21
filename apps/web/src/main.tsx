@@ -8,7 +8,7 @@ import chatZhCN from '@ant-design/x/es/locale/zh_CN'
 import { ConnectionRecoveryContext, ConnectionWait, useAppearance, useMobileViewport } from '@vacp/mobile-ui'
 import zhCN from 'antd/locale/zh_CN'
 import { consoleDirectory } from '../../server/src/console-directory'
-import { addressStore, webEntry } from './mobile/entry'
+import { addressStore, rememberHttpChoice, restoreHttpChoice, webEntry } from './mobile/entry'
 import 'antd/dist/reset.css'
 import './console.css'
 import '@vacp/mobile-ui/style.css'
@@ -30,8 +30,13 @@ function Console() {
   useLayoutEffect(() => {
     if (narrow && window.matchMedia('(pointer: coarse)').matches) setPhone(true)
   }, [narrow])
-  const [httpAccepted, acceptHttp] = useState(false)
+  const [httpAccepted, acceptHttp] = useState(()=>restoreHttpChoice(address))
   const entry = webEntry(address, narrow || phone, window.isSecureContext, consoleDirectory, httpAccepted)
+  useLayoutEffect(()=>{
+    // A fresh visit (including a new tab with copied sessionStorage) must
+    // make its own choice before a subsequent reload can restore it.
+    if(entry==='access')rememberHttpChoice(address,false)
+  },[entry])
   const mobile = narrow || entry === 'workbench' || entry === 'access'
   const { mode } = useAppearance()
   const night = mobile && mode === 'night'
@@ -54,7 +59,10 @@ function Console() {
     <ConnectionRecoveryContext.Provider value={attempt>0}>
       <Suspense fallback={<div className="console-opening" role="status">正在打开 VACP…</div>}>
         {entry === 'authorization' && <ClientAuthorization key={hash} hash={hash}/>}
-        {entry === 'access' && <MobileAccess hash={hash} onContinue={()=>acceptHttp(true)}/>}
+        {entry === 'access' && <MobileAccess hash={hash} onContinue={remember=>{
+          rememberHttpChoice(address,remember)
+          acceptHttp(true)
+        }}/>}
         {entry === 'workbench' && <Workbench httpAccepted={httpAccepted}/>}
         {entry === 'console' && <App/>}
       </Suspense>

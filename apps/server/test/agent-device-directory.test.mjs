@@ -35,7 +35,7 @@ test('members see joined instances; closing a device disconnects only the permit
   for(const space of [w,w2])await auth.assign(root.req,space,{email:host.info.email,role:'member'})
   await auth.assign(root.req,w,{email:manager.info.email,role:'admin'})
   await auth.assign(root.req,w,{email:reader.info.email,role:'member'})
-  const grant=await accounts.login({...host.credentials,device:'DSH Desktop',plugin:'dsh',version:'0.0.1'})
+  const grant=await accounts.login({...host.credentials,device:'DSH Desktop',plugin:'dsh',version:'0.0.1',console:true})
   const a=randomUUID(),b=randomUUID()
   const server=createServer().listen(0,'127.0.0.1')
   await once(server,'listening')
@@ -65,6 +65,16 @@ test('members see joined instances; closing a device disconnects only the permit
   const instanceJoinedAt=record.instances[0].joinedAt
   assert.ok(Number.isFinite(Date.parse(instanceJoinedAt)))
   assert.equal(record.canManage,false)
+  const {session}=await accounts.consoleSession({headers:{authorization:'Bearer '+grant.accountToken}},{grant:grant.consoleGrant})
+  const consoleReq={headers:{cookie:'vacp_session='+session,'x-vacp-console-instance':a}}
+  const [current]=await directory.list(consoleReq,w,'members')
+  assert.equal(current.currentLogin,true)
+  assert.deepEqual(current.instances.filter(i=>i.currentInstance).map(i=>i.id),[a])
+  const [web]=await directory.list({headers:{...host.req.headers,'x-vacp-console-instance':a}},w,'members')
+  assert.equal(web.currentLogin,false)
+  assert.equal(web.instances.some(i=>i.currentInstance),false)
+  const [chatInventory]=await directory.list(consoleReq,w)
+  assert.equal(chatInventory.instances.some(i=>i.currentInstance),false)
   const [inventory]=await directory.list(manager.req,w,'members')
   assert.deepEqual(new Map(inventory.instances.map(i=>[i.id,[i.canManage,i.inventoryOnly]])),
     new Map([[a,[true,false]],[b,[false,true]]]))

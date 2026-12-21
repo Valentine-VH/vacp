@@ -4,12 +4,14 @@ import { pathToFileURL } from 'node:url'
 import { createVacpClient } from './account-client.js'
 
 const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
-// These profiles bypass DSH's config parser. Leave 2 MiB of the gateway's
-// 8 MiB request limit for messages, tool definitions and JSON overhead.
+// We construct profiles directly, bypassing DSH's conversion from the provider
+// setting (requestImageMaxBytes) to the normalized profile field (maxImageBytes).
+const requestImageMaxBytes = 1024 * 1024
 const requestImageBudget = {
   requestImagePixelBudget: 2048 * 2048,
-  requestImageMaxBytes: 1024 * 1024, // older adapters
-  maxImageBytes: 1024 * 1024, // resolved field used by newer pi-ai adapters
+  requestImageMaxBytes,
+  maxImageBytes: requestImageMaxBytes,
+  // Leave 2 MiB of the 8 MiB gateway limit for text, tools and JSON overhead.
   maxRequestImageBytes: 6 * 1024 * 1024,
   requestImageBudgetCount: 4,
   maxRequestImages: 50,
@@ -75,7 +77,7 @@ export async function createWorkspaceModels(ctx) {
     auth: noAmbientAuth,
     resolveApiKey: sessionFor,
     // 声明 image 输入后 pi-ai 在发送含图请求时要求宿主持久附件服务；缺失内核会拒绝图片。
-    resolveAttachments: typeof ctx.get === 'function' ? () => ctx.get('attachments') : undefined,
+    resolveAttachments: () => ctx.get('attachments'),
   })
 
   function rename(name) {

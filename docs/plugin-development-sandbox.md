@@ -4,7 +4,7 @@
 
 ## DeepSeek Harness Desktop
 
-从 [DeepSeek Harness 官方仓库](https://github.com/deepseek-ai/deepseek-harness) 单独检出需要验证的版本，记录版本或提交。使用该版本要求的 Node.js 和 pnpm。在源码根目录设置独立的 Harness 数据目录和 Electron 数据目录。全新检出的 `dsh-v0.2.3-alpha.2` 需要先生成工作区产物，再用 `start:desktop` 启动。[DSH Desktop 开发文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md#develop)
+从 [DeepSeek Harness 官方仓库](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.4) 单独检出本次适配的 `dsh-v0.3.0-rc.4`，使用该版本要求的 Node.js 和 pnpm。在源码根目录设置独立的 Harness 数据目录和 Electron 数据目录。先生成工作区产物，再用 `start:desktop` 启动。[DSH Desktop 开发文档](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/apps/desktop/README.md#develop)
 
 ```powershell
 $lab = 'C:\dev\vacp-host-lab\dsh'
@@ -22,13 +22,25 @@ pnpm run start:desktop
 
 首次启动时保持日常 DSH Desktop 打开。核对开发版打开了独立窗口，启动日志指向测试目录，并用测试会话确认日常 DSH 未出现该会话。完成这一步后，在开发版加载测试插件。开发版和 VACP 同机运行时，可使用 [VACP 本地开发地址](http://127.0.0.1:5176/)。
 
+### 验证 DSH 模型接口
+
+在 VACP 仓库根目录用 Node 26 运行下列命令。测试从隔离目录加载官方 DSH 的模型目录和推理适配器，检查模型、思考等级、图片限制和登录状态。未设置 `DSH_LLMPiAI_DIR` 时，这组宿主测试会跳过。
+
+```powershell
+$sdk = 'C:\dev\vacp-host-lab\dsh\sdk'
+npm install --prefix $sdk --ignore-scripts --no-audit --no-fund '@deepseek-ai/dsh@0.3.0-rc.4'
+if ($LASTEXITCODE -ne 0) { throw 'DSH 测试依赖安装失败' }
+$env:DSH_LLMPiAI_DIR = Join-Path $sdk 'node_modules/@deepseek-ai/dsh-llm-pi-ai'
+node --test plugins/dsh/test/provider-alias.test.mjs plugins/dsh/test/account-login.test.mjs
+```
+
 ### 开启 DSH 续聊
 
 安装并启用 VACP DSH 插件后，登录 VACP 即可看到 **VACP → Chat / Team 授权**。选择 VACP 工作空间，再手动打开对应 DSH 工作区的共享开关。页面显示可复制的实例识别号，可与 Web「已登录设备」核对。VACP 工作空间的所有者、管理员和普通成员可在 Web **Chat** 选择已共享的客户端和会话。支持附件的客户端可接收每条最多 3 个、合计不超过 256 KiB 的普通文件。文件保存在原 DSH 会话的宿主存储，Web 消息显示文件卡片。撤销授权后，Web 中对应会话的访问结束。
 
 工作空间所有者和管理员可在 **VACP → 模型网关 → 平台 Key** 保存平台地址和认证信息，选择「保存并拉取模型」后勾选模型并设置别名。后续从「模型 → 添加网关模型」复用已保存的 Key。保存后，DSH 模型选择器会在 `VACP · 工作空间名称` 分组中显示该模型，调用使用 VACP 的工作空间凭据和 `/v1/chat/completions`。VACP 管理员可在 Web 的模型网关停用模型或更换绑定的平台 Key。
 
-在 Web 的 **模型网关 → 编辑模型** 保存上下文窗口、最大输出、DSH 压缩预留和上游支持的思考强度。DSH 插件 `0.4.7` 通过 **VACP → 模型网关 → 同步模型** 更新上下文窗口、最大输出及可选的思考档位。思考强度用于支持 OpenAI Chat Completions `reasoning_effort` 的上游，关闭对应 `none`。复制编辑页的已保存压缩策略，将条目合并到开发版对应 Agent 预设中 `compaction-basic` 插件的 `config.modelPolicies`，随后重新加载开发版会话。保留预设中的其他插件和现有模型策略。
+在 Web 的 **模型网关 → 编辑模型** 保存上下文窗口、最大输出、DSH 压缩预留和上游支持的思考强度。DSH 插件 通过 **VACP → 模型网关 → 同步模型** 更新上下文窗口、最大输出及可选的思考档位。思考强度用于支持 OpenAI Chat Completions `reasoning_effort` 的上游，关闭对应 `none`。复制编辑页的已保存压缩策略，将条目合并到开发版对应 Agent 预设中 `compaction-basic` 插件的 `config.modelPolicies`，随后重新加载开发版会话。保留预设中的其他插件和现有模型策略。
 
 插件通过 `/api/v1/dsh-connector/ws` 主动连接 VACP。部署时反向代理需要对此路径转发 WebSocket Upgrade，并对会话的 SSE 路径关闭代理缓冲。续聊转发用户和助手文本，最近消息和生成中的文本来自原 DSH 会话。浏览器断线后重新加载该会话的快照。服务端持久化消息请求 ID 和投递状态。连接中断且未收到回执时显示投递结果未知，重连不会自动重发。
 

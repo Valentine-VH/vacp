@@ -119,3 +119,15 @@ export function chatFrames(thread: Session, live?: Playback) {
     ...(live ? [{type: 'draft', thinking, reasoning: summary}] : []),
   ]
 }
+
+export function demoWorkers(leader:Room['leader']) {
+  return [leader,leader+'-peer'].map((id,index)=>({
+    id,name:index?'测试助手':people[leader],nodeId:leader,online:true,kind:'agent',runtime:'dsh',canParallel:true,canInvoke:true,
+  }))
+}
+
+export function demoParallelReply(leader:Room['leader'],plan:{agentId:string;instruction:string}[]) {
+  const workers=demoWorkers(leader)
+  return ['本地演示 · 独立工作树分工',...plan.map(item=>
+    workers.find(worker=>worker.id===item.agentId)?.name+' · '+item.instruction)].join('\n')
+}

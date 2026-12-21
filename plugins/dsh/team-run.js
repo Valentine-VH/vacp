@@ -9,6 +9,11 @@ const textLimit = 8000
 export const teamSessionPrefix = 'session-vacp-team-'
 const activeTurns=new Map()
 
+function projectKey(workspace,room,member,projectId) {
+  if (!uuid.test(projectId)) return null
+  return 'p-'+createHash('sha256').update([workspace,room,member,projectId].join(':')).digest('hex')
+}
+
 export const teamPresets = ['workspace-write','auto','danger-full-access']
 
 export function isTeamDirectory(root, path) {
@@ -77,7 +82,8 @@ export function imageBytes(file) {
 export async function recoverTeamImages(controller,directory,workspace,job,readMessage,signal) {
   const {id,room,member,binding,session,digest,limits}=job
   if (![id,room,member,workspace].every(value=>uuid.test(value)) || !/^[0-9a-f]{64}$/.test(digest) ||
-      !limits?.enabled || session!==teamSessionPrefix+(binding==='task'?id:room+'-'+member)) return []
+      !limits?.enabled || (job.projectSessionKey && job.projectSessionKey!==projectKey(workspace,room,member,job.projectId)) ||
+      session!==teamSessionPrefix+(job.projectSessionKey || (binding==='task'?id:room+'-'+member))) return []
   const {items}=await controller.list({},signal)
   const cwd=items.find(s=>s.sessionId===session)?.cwd
   const root=join(directory,'vacp-team'), legacy=join(root,workspace,room,member)
@@ -219,16 +225,20 @@ async function configureTeamPermissions(controller, sessionId, preset, permissio
     const {agent}=await controller.resolveAgent(sessionId)
     await agent.runMaintenance(async()=>{
       let applied
-      if (permissions?.setPreset) applied=permissions.setPreset({sessionId,preset}).currentValue
-      else if (permissions?.set && permissions?.current) {
-        permissions.set(agent.session,preset)
-        applied=permissions.current(agent.session)
+      // Only use the legacy API when the modern setter is absent.
+      if (typeof permissions?.setPreset==='function') {
+        applied=(await permissions.setPreset({sessionId,preset}))?.currentValue
+        if (applied===preset && typeof permissions.current==='function')
+          applied=await permissions.current(agent.session)
+      } else if (permissions?.setPreset===undefined && typeof permissions?.set==='function' && typeof permissions.current==='function') {
+        await permissions.set(agent.session,preset)
+        applied=await permissions.current(agent.session)
       }
       if (applied!==preset) throw new Error('Preset unavailable')
       // DSH decides "never" before dispatching to any interactive answerer.
       // Keep the selected sandbox while denying requests for additional access.
       const approval=agent.ctx.get('approval')
-      approval.setPolicy(agent,'never')
+      await approval.setPolicy(agent,'never')
       if ((approval.overrideOf(agent.session)??approval.config?.policy)!=='never') {
         throw new Error('Cannot disable interactive Team approvals')
       }
@@ -254,6 +264,25 @@ export async function sessionTeamwork(controller, session, enabled, signal, vali
   })
 }
 
+export function waitAgentPartial(summary,local=false) {
+  const note=local?'【未完成】等待 wait_agent 时达到插件时限，子任务状态待确认。':'【未完成】wait_agent 等待超时，本轮受阻。'
+  return {incomplete:true,reason:'wait-agent-timeout',text:(note+'\n'+(summary?.trim() || '暂无可汇总的助手回复，请核实子任务状态。')).slice(0,textLimit)}
+}
+
+function waitTimedOut(data) {
+  const content=data.message?.content
+  const values=[data.result,data.output,content]
+  if (Array.isArray(content)) {
+    for (const part of content) if (part?.type==='text') values.push(part.text)
+  }
+  return values.some(value=>{
+    if (typeof value==='string') {
+      try { value=JSON.parse(value) } catch { return false }
+    }
+    return value?.timedOut===true || value?.timed_out===true
+  })
+}
+
 function teamTurnError(reason) {
   const authCodes=['auth','invalid_api_key','authentication_error','unauthorized','401']
   const auth=[reason?.kind,reason?.code,reason?.error?.code,reason?.error?.status,reason?.status].some(code=>authCodes.includes(String(code).toLowerCase()))
@@ -267,7 +296,10 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
     !Array.isArray(files) || (!input.trim() && !files.length)) throw new Error('Invalid Team task')
   const root=join(directory,'vacp-team')
   const memberDirectory=join(root,workspace,context.roomId,context.targetAgentId)
-  const perTask=context.binding==='task'
+  const key=context.projectSessionKey
+  if (key && (context.gitMode || key!==projectKey(workspace,context.roomId,context.targetAgentId,context.projectId)))
+    throw new Error('Invalid Team project session')
+  const perTask=context.binding==='task' && !key
   const legacy=perTask ? join(memberDirectory,id) : memberDirectory
   const room=settings.room
   const shared=roomDirectory(root,workspace,context.roomId)
@@ -275,7 +307,7 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
     ? (!perTask && room.soleFixedMember===context.targetAgentId ? memberDirectory : shared)
     : shared
   signal.throwIfAborted()
-  const requested=teamSessionPrefix+(perTask?id:context.roomId+'-'+context.targetAgentId)
+  const requested=teamSessionPrefix+(key || (perTask?id:context.roomId+'-'+context.targetAgentId))
   const {items}=await controller.list({},signal)
   const existing=items.find(item=>item.sessionId===requested)
   let cwd=existing?.cwd===legacy ? legacy : roomPath
@@ -317,8 +349,8 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
     if (opening.done || opening.value.type!=='snapshot') throw new Error('Team session unavailable')
     const lastTurn=opening.value.records.findLast(record=>['turn/start','turn/end'].includes(record.event?.type))
     if (opening.value.assistantStream?.activeAttempt || lastTurn?.event.type==='turn/start') throw new Error('Team session already running')
-    const preset=context.duty==='reviewer'?'read-only':settings.preset??'workspace-write'
-    if (context.duty!=='reviewer' && !teamPresets.includes(preset)) throw new Error('Unknown Team permission preset')
+    const preset=context.duty==='reviewer'?'read-only':settings.preset===undefined?'workspace-write':settings.preset
+    if (context.duty!=='reviewer' && !teamPresets.includes(preset)) throw Object.assign(new Error('Unknown Team permission preset'),{code:'VACP_TEAM_PERMISSION'})
     await configureTeamPermissions(controller,sessionId,preset,permissions)
     if (typeof context.dshTeamwork==='boolean') {
       await sessionTeamwork(controller,sessionId,context.dshTeamwork,signal)
@@ -364,6 +396,8 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
     signal.throwIfAborted()
     await controller.prompt({sessionId,requestId,mode:'queue',content:[{type:'text',text},...attachments]},signal)
     let completed='', partial='', started=false
+    const waits=new Set()
+    let timeout=false, lastSummary=''
     const process=[]
     function addProcess(kind,text) {
       if (!text || process.length>=24) return
@@ -392,6 +426,20 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
       if (!started) continue
       if (value.event?.type==='tool/call' && /^[\w./:-]{1,100}$/.test(value.event.data?.name??''))
         addProcess('tool',value.event.data.name)
+      const data=value.event.data
+      if (value.event.type==='tool/call' && data?.name==='wait_agent') {
+        timeout=false
+        waits.add(data.callId)
+        settings.onWait?.(true,lastSummary)
+      }
+      if (value.event.type==='tool/result' && data) {
+        const callId=data.message?.source?.callId ?? data.message?.toolCallId ?? data.callId
+        if ((callId && waits.delete(callId)) || (!callId && (data.name==='wait_agent' || data.message?.toolName==='wait_agent'))) {
+          if (!callId) waits.delete(undefined)
+          timeout=waitTimedOut(data)
+          settings.onWait?.(timeout || waits.size>0,lastSummary)
+        }
+      }
       if (value.event?.type==='deliverables/presented' && Array.isArray(value.event.data?.files)) {
         for (const item of value.event.data.files) {
           if (typeof item?.path==='string' && presented.size<4) presented.add(item.path)
@@ -399,6 +447,7 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
       }
       const entry=readMessage(value)
       if (entry?.role==='assistant' && value.event?.type==='assistant/message') {
+        if (entry.text?.trim()) lastSummary=entry.text.slice(0,textLimit)
         if (entry.thinking) addProcess('thinking','模型推理')
         if (entry.tools) {
           addProcess('progress',completed)
@@ -413,6 +462,11 @@ export async function runTeamPrompt(controller, directory, workspace, job, signa
       }
       if (value.event?.type==='turn/end') {
         const reason=value.event.data?.reason
+        signal.throwIfAborted()
+        if (reason?.kind==='blocked' && timeout && teamTurnError(reason).code!=='VACP_MODEL_AUTH') {
+          const summary=combined().trim() || lastSummary
+          return waitAgentPartial(summary)
+        }
         if (reason?.kind!=='completed') {
           throw teamTurnError(reason)
         }

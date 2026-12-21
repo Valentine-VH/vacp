@@ -1,3 +1,4 @@
+import {MemberName} from '../components/MemberName'
 import {deviceLabel} from '../components/device-label'
 import {usePageVisible} from '../usePageVisible'
 import {usePolling} from '../usePolling'
@@ -5,11 +6,12 @@ import { useNativeBack } from '@vacp/mobile-ui'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Alert, Button, Empty, Modal, Space, Typography } from 'antd'
 import { ArrowLeftOutlined, ControlOutlined, EditOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
-import { DeviceSummary } from './DeviceSummary'
+import { AgentDeviceSummary, DeviceSearch, LoginPicker, date } from '../AgentDeviceSummary'
+import { filterDevices, groupDevices, loginKey, deviceStatus, statuses } from '../agent-devices'
 import { MobileSheet } from './MobileSheet'
 import { TeamHostSettings } from '../TeamHostSettings'
 import { SwipeActions } from '../components/SwipeActions'
-import { AgentDeviceViewSwitch, deviceIdentity, loginDevices, statuses, closeDevicePath, closeDeviceDescription,
+import { AgentDeviceViewSwitch, loginDevices, closeDevicePath, closeDeviceDescription,
   type AgentDeviceView, type PluginLogin } from '../AgentPluginLogins'
 import { useWorkbench, type Api } from './transport'
 import { ListSkeleton } from './RecentChats'
@@ -18,14 +20,13 @@ import {AgentChatSettings,type AgentChatTarget} from '../AgentChatSettings'
 import {AgentTagLabel,AgentTagManager} from '../AgentTags'
 
 type Device={id:string; groups:{id:string;name:string}[]; scopes:{id:string}[]}
-const date=(value:string)=>new Date(value).toLocaleString('zh-CN')
 
 export function AgentDevices({api,workspaceId,userId,open,webAuthorization,canManageTags,teamWorkspace}:{
   api:Api;workspaceId:string;userId:string;open:(device:string,view:AgentDeviceView)=>void;webAuthorization?:boolean;canManageTags?:boolean
   teamWorkspace?:string
 }) {
   const visible=usePageVisible()
-  const {pullRefresh}=useWorkbench()
+  const {pullRefresh,invalidateDevices}=useWorkbench()
   const [online,setOnline]=useState<Device[]>([])
   const [sessions,setSessions]=useState<PluginLogin[]>([])
   const [error,setError]=useState('')
@@ -34,8 +35,11 @@ export function AgentDevices({api,workspaceId,userId,open,webAuthorization,canMa
   const [detail,setDetail]=useState<string>()
   const [openActions,setOpenActions]=useState<string>()
   const [view,setView]=useState<AgentDeviceView>('space')
+  const [query,setQuery]=useState('')
+  const [onlineOnly,setOnlineOnly]=useState(false)
   const [loaded,setLoaded]=useState(false)
-  const [revision,refresh]=useState(0)
+  const [revision,setRevision]=useState(0)
+  function refresh(){invalidateDevices?.();setRevision(n=>n+1)}
   const [editing,setEditing]=useState<AgentChatTarget>()
   const [managingTags,setManagingTags]=useState(false)
   const [teamOpen,setTeamOpen]=useState(false)
@@ -48,6 +52,7 @@ export function AgentDevices({api,workspaceId,userId,open,webAuthorization,canMa
     if(space.current===workspaceId)return
     space.current=workspaceId
     setEditing(undefined);setDetail(undefined);setOpenActions(undefined);setManagingTags(false);setTeamOpen(false)
+    setQuery('');setOnlineOnly(false);setConfirm(undefined)
     setSessions([]);setOnline([]);setLoaded(false);setError('');setActionError('')
   },[workspaceId])
   useNativeBack('overlay',teamOpen,()=>setTeamOpen(false))
@@ -70,15 +75,18 @@ export function AgentDevices({api,workspaceId,userId,open,webAuthorization,canMa
     const routeId=row.instanceId===row.id?row.id:row.id+'~'+row.instanceId
     const device=row.status==='active' && row.plugin==='dsh' ? online.find(d=>d.id===routeId) : undefined
     const connected=device?.scopes.some(scope=>scope.id===workspaceId)?device:undefined
-    return {...row,key:row.id+'/'+row.instanceId,connected}
+    return {...row,key:loginKey(row),connected}
   })
+  const groups=groupDevices(rows)
+  const devices=filterDevices(groups,query,onlineOnly)
   const selected=rows.find(row=>row.key===detail)
+  const group=selected && groups.find(item=>item.records.includes(selected))
   function editChat(row:typeof rows[number]) {
     setEditing({id:row.id,instanceId:row.instanceId,label:deviceLabel(row,row.device)})
   }
   // A successful inventory refresh may also drop one device or its permissions.
   const canEdit=!editing || rows.some(row=>row.canEditChat && row.id===editing.id && row.instanceId===editing.instanceId)
-  const canAct=!openActions || rows.some(row=>row.canEditChat && row.key===openActions)
+  const canAct=!openActions || devices.some(({primary,records})=>records.length===1 && primary.canEditChat && primary.key===openActions)
   useLayoutEffect(()=>{
     if(detail && !selected)setDetail(undefined)
     if(!canEdit)setEditing(undefined)
@@ -92,7 +100,7 @@ export function AgentDevices({api,workspaceId,userId,open,webAuthorization,canMa
     setBusy(true);setActionError('')
     try {
       await api(closeDevicePath(base,selected),'DELETE')
-      setDetail(undefined);refresh(n=>n+1)
+      setDetail(undefined);refresh()
     }catch(e){setActionError(e instanceof Error?e.message:'关闭记录失败')}
     finally{setBusy(false)}
   }
@@ -102,7 +110,7 @@ export function AgentDevices({api,workspaceId,userId,open,webAuthorization,canMa
     try {
       await api(base+'/'+selected.id,'DELETE')
       setSessions(current=>current.map(s=>s.id===selected.id?{...s,status:'revoked'}:s))
-      refresh(n=>n+1)
+      refresh()
     }catch(e){setActionError(e instanceof Error?e.message:'撤销访问失败')}
     finally{setBusy(false)}
   }
@@ -117,24 +125,28 @@ export function AgentDevices({api,workspaceId,userId,open,webAuthorization,canMa
     </div>
     <div className="mw-toolbar">
       <AgentDeviceViewSwitch value={view} onChange={value=>{setDetail(undefined);setOpenActions(undefined);setView(value)}}/>
-      <Button type="text" icon={<ReloadOutlined/>} aria-label="刷新设备" disabled={!workspaceId} onClick={()=>refresh(n=>n+1)}>刷新</Button>
+      <Button type="text" icon={<ReloadOutlined/>} aria-label="刷新设备" disabled={!workspaceId} onClick={refresh}>刷新</Button>
     </div>
     {webAuthorization && <Space wrap className="mw-inline-actions">
       <Button type="text" href="#authorize">客户端授权</Button>
       {canManageTags && <Button type="text" onClick={()=>setManagingTags(true)}>管理标签</Button>}
     </Space>}
+    <DeviceSearch query={query} onQuery={setQuery} onlineOnly={onlineOnly} onOnlineOnly={setOnlineOnly}/>
   </>}
     {error&&<Alert type="warning" title={error}/>}
     {selected ? <section className="mw-block mw-device-detail">
+      {group && <LoginPicker records={group.records} selected={selected} disabled={busy}
+        onSelect={key=>{setDetail(key);setActionError('');setConfirm(undefined)}}/>}
       {(selected.connected || selected.canEditChat) && <Space wrap className="mw-device-actions">
         {selected.connected && <Button type="primary" onClick={()=>open(selected.connected!.id,selected.userId===userId?'mine':'space')}>查看设备会话</Button>}
         {selected.canEditChat && <Button onClick={()=>editChat(selected)}>编辑 Chat 工作区</Button>}
       </Space>}
       <dl className="mw-device-info">
-        <div><dt>用户</dt><dd>{[selected.nickname,selected.email].filter(Boolean).join(' · ')}</dd></div>
+        <div><dt>用户</dt><dd><MemberName person={selected} showEmail/></dd></div>
         <div><dt>客户端</dt><dd>{selected.device} · {selected.pluginVersion}</dd></div>
-        {selected.plugin==='dsh' && <div><dt>设备连接</dt><dd>{selected.inventoryOnly?'未接入此空间':selected.online?'在线':'离线'}</dd></div>}
-        <div><dt>登录状态</dt><dd>{statuses[selected.status]}</dd></div>
+        {selected.plugin==='dsh' && selected.status==='active' && <div><dt>设备连接</dt><dd>{deviceStatus(selected)}</dd></div>}
+        <div><dt>登录状态</dt><dd>{statuses[selected.status]}{selected.currentLogin && ' · 当前登录'}</dd></div>
+        <div><dt>登录编号</dt><dd><Typography.Text code copyable={{text:selected.id}}>{selected.id.slice(0,8)}</Typography.Text></dd></div>
         <div className="mw-instance"><dt>实例识别号</dt><dd><Typography.Text copyable>{selected.instanceId}</Typography.Text></dd></div>
         <div><dt>登录时间</dt><dd>{date(selected.createdAt)}</dd></div>
         <div><dt>最近活跃</dt><dd>{date(selected.lastSeen)}</dd></div>
@@ -153,18 +165,19 @@ export function AgentDevices({api,workspaceId,userId,open,webAuthorization,canMa
             await (confirm==='revoke'?revoke():closeDevice())
             setConfirm(undefined)
           }}>
-          {confirm==='revoke' && <strong>{deviceLabel(selected,selected.device)}</strong>}
+          <strong>{deviceLabel(selected,selected.device)} · 登录 {selected.id.slice(0,8)}</strong>
           <p>{confirm==='revoke'?'同一登录下的所有实例都将失去此工作空间的访问权限。':closeDeviceDescription(selected)}</p>
         </Modal>
       </div>}
     </section> : <>
-      {!!rows.length && <div className="mw-device-list">{rows.map(row=>{
+      {!!devices.length && <div className="mw-device-list">{devices.map(group=>{
+        const row=group.primary
         const label=deviceLabel(row,row.device)
         const device=<button type="button" className="mw-row" onClick={()=>{setOpenActions(undefined);setDetail(row.key);setActionError('')}}>
-          <DeviceSummary option={deviceIdentity(row)}/>
+          <AgentDeviceSummary group={group} showOwner={view==='space'} compact/>
           <RightOutlined aria-hidden/>
         </button>
-        return <div className="mw-device-row" key={row.key}>{row.canEditChat
+        return <div className="mw-device-row" key={group.key}>{group.records.length===1 && row.canEditChat
           ? <SwipeActions open={openActions===row.key} onToggle={open=>setOpenActions(current=>open?row.key:current===row.key?undefined:current)}
               actions={[{kind:'edit',label:'编辑 '+label+' 的 Chat 工作区',icon:EditOutlined,onSelect:()=>editChat(row)}]}>
               {device}
@@ -173,11 +186,11 @@ export function AgentDevices({api,workspaceId,userId,open,webAuthorization,canMa
       })}</div>}
       {!workspaceId && <div className="mw-empty">加入工作空间后可查看 Agent 设备。</div>}
       {!!workspaceId && !loaded && !error && <ListSkeleton/>}
-      {loaded&&!rows.length&&<Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-        description={view==='mine'?'暂无自己的 Agent 登录设备':'暂无可见的 Agent 登录设备'}/>}</>}
+      {loaded&&!devices.length&&<Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
+        description={rows.length?'没有匹配的设备':view==='mine'?'暂无自己的 Agent 登录设备':'暂无可见的 Agent 登录设备'}/>}</>}
     {editing && <AgentChatSettings key={base+'/'+editing.instanceId} workspaceId={workspaceId} target={editing}
-      api={api} onClose={()=>setEditing(undefined)} onSave={()=>refresh(n=>n+1)}/>}
-    {managingTags && canManageTags && <AgentTagManager base={base} api={api} onClose={()=>setManagingTags(false)} onChange={()=>refresh(n=>n+1)}/>}
+      api={api} onClose={()=>setEditing(undefined)} onSave={refresh}/>}
+    {managingTags && canManageTags && <AgentTagManager base={base} api={api} onClose={()=>setManagingTags(false)} onChange={refresh}/>}
     {teamWorkspace!==undefined && <MobileSheet title="Team 执行" open={teamOpen} onClose={()=>setTeamOpen(false)}>
       <TeamHostSettings compact workspaceId={workspaceId} workspaceName={teamWorkspace} api={api}/>
     </MobileSheet>}

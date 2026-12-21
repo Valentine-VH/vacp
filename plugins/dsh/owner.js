@@ -1,7 +1,14 @@
 export function isDshOwner(connection, request, peer) {
-  if (peer !== undefined) return peer?.principal?.kind === 'owner'
-  // DSH Desktop 0.2.2 authenticates requests through the connection service
-  // but does not pass the admitted Peer to WebServer route handlers.
-  const admission = connection.admit?.(request)
-  return admission?.peer?.principal?.kind === 'owner'
+  // The WebServer handler's peer is optional. Only DSH can authenticate the
+  // original request, and an explicit peer must never be replaced.
+  if (peer === undefined) {
+    try {
+      const admission = connection?.admit(request)
+      if (!admission || 'rejection' in admission) return false
+      peer = admission.peer
+    } catch {
+      return false
+    }
+  }
+  return peer?.principal?.kind === 'owner' && !peer.signal?.aborted
 }

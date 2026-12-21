@@ -117,7 +117,7 @@ export async function gatewayUsage(workspace: string, hours: number, model: stri
   const {rows} = await pool.query(`
     SELECT CASE WHEN GROUPING(s.user_id)=0 THEN 'user'
                 WHEN GROUPING(s.use_case)=0 THEN 'useCase' ELSE 'total' END AS dimension,
-      s.user_id AS "userId",u.email,s.use_case AS "useCase",
+      s.user_id AS "userId",u.email,u.nickname,s.use_case AS "useCase",
       COALESCE(sum(s.requests),0)::float8 AS requests,COALESCE(sum(s.failed),0)::float8 AS failed,
       COALESCE(sum(s.cancelled),0)::float8 AS cancelled,COALESCE(sum(s.reported),0)::float8 AS reported,
       COALESCE(sum(s.input_tokens),0)::float8 AS "inputTokens",COALESCE(sum(s.output_tokens),0)::float8 AS "outputTokens",
@@ -125,7 +125,7 @@ export async function gatewayUsage(workspace: string, hours: number, model: stri
     FROM vacp_gateway_usage_hourly s LEFT JOIN vacp_users u ON u.id=s.user_id
     WHERE s.workspace_id=$1 AND s.bucket>=date_trunc('hour',statement_timestamp(),'UTC')
       - ($2::int-1)*interval '1 hour' AND ($3::text IS NULL OR s.model=$3)
-    GROUP BY GROUPING SETS ((),(s.user_id,u.email),(s.use_case))
+    GROUP BY GROUPING SETS ((),(s.user_id,u.email,u.nickname),(s.use_case))
     ORDER BY requests DESC, s.user_id, s.use_case
   `, [workspace,hours,model])
   return {

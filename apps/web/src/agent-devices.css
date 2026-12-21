@@ -1,0 +1,69 @@
+.agent-directory-toolbar {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap;
+  gap:10px 16px; margin-bottom:14px;
+}
+.agent-directory-toolbar :is(.ant-space,.ant-space-item) { max-width:100%; min-width:0; }
+.agent-directory-search { display:flex; min-width:0; align-items:center; gap:12px; }
+.agent-directory-search .ant-input-affix-wrapper { min-width:0; flex:1; }
+.agent-directory-toolbar .agent-directory-search { width:min(340px,100%); }
+.agent-directory-search .ant-input-prefix { color:var(--muted,var(--console-muted,#53617a)); margin-inline-end:6px; }
+.agent-directory-search .ant-checkbox-wrapper { flex:none; white-space:nowrap; }
+.agent-directory-search .ant-checkbox-label { padding-inline-end:0; }
+.mw-page .agent-directory-search { margin-block-start:10px; }
+.mw-page .agent-directory-search input::placeholder { color:var(--muted); }
+.mw-page .agent-directory-search .ant-input-affix-wrapper { min-height:40px; }
+.agent-directory-open {
+  width:100%; padding:0; border:0; background:transparent; text-align:start; cursor:pointer; color:inherit; font:inherit;
+}
+.agent-directory-open:hover .agent-directory-name strong { color:var(--accent,#254ad6); }
+.agent-directory-summary {
+  display:flex; align-items:center; min-width:0; gap:12px;
+  color:inherit; font-size:14px; line-height:1.5;
+}
+.agent-device-table .agent-directory-summary { padding:4px 0; }
+.agent-directory-icon {
+  display:inline-flex; align-items:center; justify-content:center;
+  flex:none; width:34px; height:34px; border-radius:10px; font-size:18px;
+  background:var(--ant-color-fill-quaternary,#808a9c10); color:var(--muted,var(--console-muted,#53617a));
+}
+.agent-directory-summary[data-local=true] .agent-directory-icon {
+  color:var(--accent,#254ad6); background:var(--tint,#eaf0ff);
+}
+.agent-directory-body { display:grid; gap:4px; min-width:0; }
+.agent-directory-name,.agent-directory-meta { display:flex; align-items:center; gap:4px 9px; flex-wrap:wrap; overflow-wrap:anywhere; }
+.agent-directory-name strong { font-size:15px; font-weight:600; }
+.agent-directory-name .ant-tag,.agent-login-picker .ant-tag { margin:0; }
+.agent-connection {
+  display:inline-flex; align-items:center; gap:5px; white-space:nowrap;
+  font-size:12px; color:var(--muted,var(--console-muted,#53617a));
+}
+.agent-connection::before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor; }
+.agent-connection[data-online=true] { color:var(--connected,#077e64); }
+
+.agent-directory-tag {
+  border-inline-start:3px solid; border-radius:3px; padding:1px 6px;
+  color:var(--muted,var(--console-muted,#53617a)); background:var(--ant-color-fill-quaternary,#808a9c10); font-size:12px;
+}
+.agent-directory-meta,.agent-device-table time { color:var(--muted,var(--console-muted,#53617a)); font-size:13px; }
+.agent-directory-meta code,.agent-login-picker code { font:12px ui-monospace,monospace; }
+.agent-directory-meta b { color:var(--accent,#254ad6); font-weight:500; }
+.agent-device-table .ant-btn-link,.agent-login-actions .ant-btn-link { padding-inline:5px; }
+.agent-login-picker { display:grid; gap:8px; margin-block-end:18px; }
+.agent-login-picker button {
+  display:grid; gap:5px; text-align:start; cursor:pointer; font:inherit; padding:10px 12px;
+  color:inherit; background:transparent; border:1px solid var(--line,var(--console-border,#dce3ec)); border-radius:9px;
+}
+.agent-login-picker button[aria-pressed=true] {
+  background:var(--tint,#eaf0ff); border-color:var(--accent,#254ad6);
+}
+.agent-login-picker button > span {
+  display:flex; flex-wrap:wrap; gap:6px; align-items:center; font-size:13px;
+  overflow-wrap:anywhere; color:var(--muted,var(--console-muted,#53617a));
+}
+.agent-login-picker code { margin-inline-start:auto; }
+.agent-login-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-top:16px; }
+@media(max-width:480px) {
+  .agent-directory-summary { gap:8px; }
+  .agent-directory-icon { width:28px; height:28px; font-size:16px; }
+  .agent-directory-meta { font-size:12px; gap:2px 7px; }
+}

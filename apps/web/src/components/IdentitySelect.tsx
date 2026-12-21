@@ -21,7 +21,7 @@ export type IdentityOption = {
 
 type AgentIdentity = {
   id:string; name:string; hostName?:string|null; serviceAlias?:string|null
-  instanceId?:string|null; email?:string|null; memberName?:string|null
+  instanceId?:string|null; email?:string|null; memberName?:string|null;nickname?:string|null
   client:string; online?:boolean; status?:string; tags?:AgentTag[]
 }
 
@@ -31,8 +31,8 @@ export function agentOption(agent:AgentIdentity):IdentityOption {
   return {
     value:agent.id,kind:'agent',name,instance,online:agent.online,status:agent.status,tags:agent.tags,
     label:[name,instance?.slice(0,8)].filter(Boolean).join(' · '),
-    owner:agent.memberName || agent.email || undefined,
-    detail:[agent.memberName || agent.email,agent.client].filter(Boolean).join(' · '),
+    owner:agent.nickname?.trim() || agent.memberName || agent.email || undefined,
+    detail:[agent.nickname?.trim() || agent.memberName || agent.email,agent.client].filter(Boolean).join(' · '),
   }
 }
 
@@ -48,7 +48,7 @@ export function IdentityOptionRow({option,prefix,suffix,statusAtEnd=false}:{
       <span className="identity-option-heading"><strong>{prefix}{name??label}</strong>{instance && <code>{instance.slice(0,8)}</code>}</span>
       {device && <span className="identity-option-detail">{device}</span>}
       <span className="identity-option-meta">
-        {detail && <span className="identity-option-detail">{detail}</span>}
+        {detail && <span className="identity-option-detail">{option.owner && <UserOutlined aria-hidden/>} {detail}</span>}
         {!statusAtEnd && statusLabel}
         {suffix && <span className="identity-option-detail">{suffix}</span>}
       </span>

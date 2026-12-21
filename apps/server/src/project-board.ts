@@ -6,8 +6,8 @@ import { rootProblemCases } from './team-room-activity.js'
 type User = {id:string;platformRole:string}
 type Db = Pool|PoolClient
 type Task = {
-  id:string;roomId:string;agentId:string;title:string;goal:string;criteria:string;context:string
-  status:string;revision:number;lastMessageId:string|null;previousResult:string|null;requestedModel:string|null;needsDispatch:boolean
+  id:string;roomId:string;projectId:string|null;previousProjectId:string|null;agentId:string;title:string;goal:string;criteria:string;context:string
+  runtimeError:string|null;status:string;revision:number;lastMessageId:string|null;previousResult:string|null;requestedModel:string|null;needsDispatch:boolean
 }
 
 const briefChanged = 'm.project_requirements IS DISTINCT FROM jsonb_build_array(b.goal,b.criteria,b.context)'
@@ -16,6 +16,12 @@ const taskQuery = (view:'board'|'detail'|'counts'='board') => `
   SELECT ${view==='counts'?'':`b.id,b.room_id AS "roomId",r.name AS "roomName",b.agent_id AS "agentId",
     COALESCE(a.display_name,t.team_context->>'memberName',n.name) AS "agentName",
     b.project_id AS "projectId",b.title,b.revision,b.updated_at AS "updatedAt",b.accepted_at AS "acceptedAt",
+    left(COALESCE(NULLIF(trim(t.runtime_error),''),
+      CASE WHEN t.team_context ? 'parallel' THEN (
+        SELECT NULLIF(trim(c.runtime_error),'') FROM vacp_mock_tasks c
+        WHERE c.parent_task_id=t.id AND NULLIF(trim(c.runtime_error),'') IS NOT NULL
+        ORDER BY c.id LIMIT 1
+      ) END),1000) AS "runtimeError",
     t.team_context->>'closedAt' AS "closedAt",`}
     CASE WHEN b.accepted_at IS NOT NULL THEN 'accepted' WHEN b.last_message_id IS NULL THEN 'todo'
       WHEN t.status='succeeded' AND EXISTS (SELECT 1 FROM vacp_mock_tasks c WHERE c.parent_task_id=t.id
@@ -28,7 +34,7 @@ const taskQuery = (view:'board'|'detail'|'counts'='board') => `
       WHEN t.status='succeeded' THEN 'review'
       WHEN t.id IS NULL THEN 'failed' ELSE 'running' END AS status
     ${view==='detail'?`,b.goal,b.criteria,b.context,b.last_message_id AS "lastMessageId",left(t.result,3000) AS "previousResult",
-      t.team_context->>'modelAlias' AS "requestedModel",
+      t.team_context->>'projectId' AS "previousProjectId",t.team_context->>'modelAlias' AS "requestedModel",
       (b.accepted_at IS NULL AND m.id IS NOT NULL AND ${briefChanged}) AS "needsDispatch"`:''}
   FROM vacp_project_tasks b JOIN vacp_chat_rooms r ON r.id=b.room_id
   JOIN vacp_chat_people p ON p.room_id=b.room_id AND p.user_id=b.owner_id
@@ -139,6 +145,7 @@ export async function trackDelivery(db:PoolClient,room:string,owner:string,messa
 }
 
 export function taskPrompt(task:Task,instruction:string) {
+  if (task.status==='unknown') throw new ConflictException('执行结果待核实，请先确认执行已停止并结束本轮，避免重复派发')
   if (!['todo','review','expired','failed'].includes(task.status)) throw new ConflictException('当前任务状态不能派发')
   const prompt=['任务目标\n'+task.goal,task.criteria && '验收标准\n'+task.criteria,
     task.context && '长期上下文\n'+task.context,task.lastMessageId && '本次要求\n'+instruction].filter(Boolean).join('\n\n')

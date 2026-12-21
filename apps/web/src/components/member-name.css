@@ -1,0 +1,12 @@
+.vacp-member {
+  display:inline-flex;
+  align-items:baseline;
+  vertical-align:baseline;
+  gap:.36em;
+  min-width:0;
+  max-width:100%;
+  font-weight:550;
+}
+.vacp-member > .anticon { flex:none; color:var(--accent,var(--ant-color-primary,#4764cc)); }
+.vacp-member-text { min-width:0; overflow-wrap:anywhere; }
+.vacp-member-text > small { display:block; color:var(--muted,var(--ant-color-text-secondary,#667085)); font-size:12px; font-weight:400; }

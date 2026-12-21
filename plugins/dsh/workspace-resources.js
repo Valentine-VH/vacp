@@ -52,30 +52,32 @@ function skillStatus(items) {
   return items.map(item=>({id:item.id,name:skillCandidate(item).name,version:item.version}))
 }
 
-export function createWorkspaceResources(ctx) {
+export function createWorkspaceResources(ctx,mcpOnly=false) {
+  const additional=new Map()
   let current
+  let globalSkills=[]
   let invalidate=()=>{}
   let mcpHost
   const mounts=new Map()
   let state={workspace:null,skills:[],mcps:[]}
   let installedSignature=''
 
-  ctx.inject(['skills'],scope=>{
+  if(!mcpOnly)ctx.inject(['skills'],scope=>{
     scope.skills.registerProvider(control=>{
       invalidate=control.invalidate
       return {
         name:'vacp-workspace',
         async list() {
           // The reviewed body is fetched only when invoked.
-          return current?.skills.map(skillCandidate)??[]
+          return [...new Map([...(current?.skills??[]),...globalSkills.flatMap(entry=>entry.skills)].map(item=>[item.id,item])).values()].map(skillCandidate)
         },
         async get(candidate,{signal}) {
-          const binding=current
+          const binding=globalSkills.find(entry=>entry.skills.some(item=>item.id===candidate.locator))??current
           const chosen=binding?.skills.find(item=>item.id===candidate.locator)
           if (!chosen || signal?.aborted) return
           try {
             const response=await readSelectedSkill(binding.client,binding.token,chosen)
-            if (current!==binding || signal?.aborted) return
+            if ((current!==binding && !globalSkills.includes(binding)) || signal?.aborted) return
             return {...skillCandidate(chosen),content:response.content}
           } catch { return undefined }
         },
@@ -83,8 +85,9 @@ export function createWorkspaceResources(ctx) {
     })
   })
 
-  async function clear() {
+  async function reset() {
     current=undefined
+    globalSkills=[]
     installedSignature=''
     invalidate()
     const active=[...mounts.values()]
@@ -117,7 +120,7 @@ export function createWorkspaceResources(ctx) {
   }
 
   async function sync(account,workspace,defaults,configs) {
-    if (!account || !workspace) { await clear();return state }
+    if (!account || !workspace) { await reset();return state }
     const client=createVacpClient(account.address)
     try {
       const same=current?.workspace===workspace && current.account===account.token && current.address===account.address
@@ -131,7 +134,7 @@ export function createWorkspaceResources(ctx) {
       const {skills,mcps}=selectedResources(defaults ? {...config,defaults} : config,workspace)
       const signature=JSON.stringify([workspace,account.address,token,mcps])
       if (installedSignature!==signature) {
-        await clear()
+        await reset()
         installedSignature=signature
         state={workspace,skills:skillStatus(skills),
           mcps:mcps.map(item=>({id:item.id,name:item.name,status:'connecting'}))}
@@ -149,11 +152,47 @@ export function createWorkspaceResources(ctx) {
       state={...state,workspace,skills:skillStatus(skills)}
       return state
     } catch {
-      await clear()
+      await reset()
       state={...state,workspace,error:'无法验证工作空间资源，已停用此配置'}
       return state
     }
   }
 
-  return {sync,clear,status:()=>state}
+  async function syncSkills(account,selections,configs) {
+    const next=[]
+    if(account)for(const [workspace,skillIds] of Object.entries(selections??{})) {
+      if(!skillIds.length)continue
+      try {
+        const client=createVacpClient(account.address)
+        const token=await workspaceResourceSession(client,account.token,workspace)
+        let pending=configs?.get(token)
+        if(!pending){pending=client.listResources(token);configs?.set(token,pending)}
+        const config=await pending
+        const {skills}=selectedResources({...config,defaults:{skillIds,mcpIds:[]}},workspace)
+        next.push({workspace,client,token,skills})
+      } catch { /* Unavailable or revoked resources must not remain callable. */ }
+    }
+    globalSkills=next
+    invalidate()
+  }
+
+  async function syncMcps(account,selections,configs) {
+    for(const [workspace,manager] of additional){
+      if(account && selections?.[workspace]?.length)continue
+      await manager.clear()
+      additional.delete(workspace)
+    }
+    if(!account)return
+    for(const [workspace,mcpIds] of Object.entries(selections??{})){
+      if(!mcpIds.length)continue
+      if(!additional.has(workspace))additional.set(workspace,createWorkspaceResources(ctx,true))
+      await additional.get(workspace).sync(account,workspace,{skillIds:[],mcpIds},configs)
+    }
+  }
+  async function clear(){
+    await syncMcps(null)
+    await reset()
+  }
+  return {sync,syncSkills,syncMcps,clear,status:()=>({...state,
+    mcps:[...state.mcps,...Array.from(additional.values()).flatMap(manager=>manager.status().mcps)]})}
 }

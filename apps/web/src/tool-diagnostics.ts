@@ -20,7 +20,7 @@ export function toolDiagnostics(rows:readonly Event[]) {
       streaks.clear()
       open.clear()
     }
-    if (row.type==='tool/call' && row.name) {
+    if (row.type==='tool/call' && row.name && row.name!=='wait_agent') {
       const run={seq:row.seq,time:row.time,name:row.name,turn,input:row.detail,callId:row.callId,streak:0}
       runs.push(run)
       if (row.callId) open.set(row.callId,run)

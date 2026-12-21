@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Card, Checkbox, Drawer, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Table, Tabs, Tag, Typography } from 'antd'
+import { Alert, Button, Card, Checkbox, Drawer, Form, Input, Popconfirm, Select, Space, Table, Tabs, Tag, Typography } from 'antd'
 import { ModelGatewayUsage } from './ModelGatewayUsage'
 import { serviceOrigin } from './service-origin'
 import { type Api } from './mobile/transport'
@@ -8,12 +8,11 @@ type ModelLimits = { contextWindow:number;maxOutputTokens:number;compactionHeadr
 type Upstream = {id:string;label:string;baseUrl:string;modelCount:number}
 type Route = ModelLimits & { id:string;alias:string;upstreamId:string;baseUrl:string;upstreamModel:string;enabled:boolean;isDefault:boolean;supportsImage:boolean }
 type Key = { id:string;routeId:string;label:string;useCase:string|null;shared:boolean;prefix:string;rpm:number;createdAt:string;revokedAt:string|null }
-type Dialog = { kind:'route'; upstreamId?:string } | { kind:'upstream'; source?:Upstream } | { kind:'issue' } | { kind:'edit'; route:Route } | { kind:'useCase'; key:Key }
+type Dialog = { kind:'route'; upstreamId?:string } | { kind:'upstream'; source?:Upstream } | { kind:'edit'; route:Route }
 type TokenField = 'contextWindow' | 'maxOutputTokens' | 'compactionHeadroomTokens'
 type LimitFieldsValue = Record<TokenField,number|string> & Pick<ModelLimits,'reasoningEfforts'> & {supportsImage:boolean}
 type RouteFields = LimitFieldsValue & {alias:string;upstreamId:string;upstreamModel:string}
 type UpstreamFields = {label:string;baseUrl:string;upstreamKey?:string;clearUpstreamAuth?:boolean}
-type KeyFields = {routeId:string;label:string;rpm:number;useCase?:string}
 
 const defaultLimits: ModelLimits & { supportsImage:boolean } =
   { contextWindow:32768,maxOutputTokens:4096,compactionHeadroomTokens:4096,reasoningEfforts:[],supportsImage:false }
@@ -198,7 +197,6 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
   const [keys,setKeys] = useState<Key[]>([])
   const [tab,setTab] = useState('routes')
   const [dialog,setDialog] = useState<Dialog>()
-  const [issued,setIssued] = useState('')
   const [revision,setRevision] = useState(0)
   const [busy,setBusy] = useState(true)
   const [saving,setSaving] = useState(false)
@@ -253,7 +251,6 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
     {tab==='routes' && upstreams.length>0 && <Button type="primary" disabled={busy} onClick={()=>open({kind:'route'})}>添加模型</Button>}
     {(tab==='upstreams'||(tab==='routes'&&!upstreams.length)) &&
       <Button type="primary" disabled={busy} onClick={()=>open({kind:'upstream'})}>添加平台 Key</Button>}
-    {tab==='keys' && <Button type="primary" disabled={!routes.some(route=>route.enabled)} onClick={()=>open({kind:'issue'})}>签发网关 Key</Button>}
   </Space>}>
     <Typography.Paragraph copyable={{text:baseUrl}}>OpenAI 兼容 API 地址 · <code>{baseUrl}</code></Typography.Paragraph>
     {error && !dialog && <Alert type="error" title={error} showIcon />}
@@ -295,27 +292,20 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
           </Popconfirm>
         </Space>},
       ]}/>},
-      {key:'keys',label:'网关 Key',children:<Table<Key> rowKey="id" dataSource={keys} loading={busy} scroll={{x:780}} columns={[
+      {key:'keys',label:'网关 Key（只读）',children:<Table<Key> rowKey="id" dataSource={keys} loading={busy} scroll={{x:660}}
+        locale={{emptyText:'暂无网关 Key。DSH 使用工作空间会话自动认证。'}} columns={[
         {title:'名称',dataIndex:'label'},
         {title:'用例',render:(_,row)=>row.shared ? row.useCase ?? row.label : '按插件类型'},
         {title:'绑定模型',dataIndex:'routeId',render:(id:string)=>routes.find(route=>route.id===id)?.alias??'—'},
         {title:'Key 前缀',dataIndex:'prefix',render:(prefix:string)=><code>{prefix}…</code>},
         {title:'请求/分钟',dataIndex:'rpm'},
         {title:'状态',dataIndex:'revokedAt',render:(revokedAt:string|null)=><Tag color={revokedAt?undefined:'green'}>{revokedAt?'已撤销':'有效'}</Tag>},
-        {title:'操作',render:(_,row)=>!row.revokedAt&&<Space wrap>
-          {row.shared && <Button type="link" onClick={()=>open({kind:'useCase',key:row})}>编辑用例</Button>}
-          <Popconfirm title="撤销这个网关 Key？" onConfirm={()=>action(async()=>{
-          await api(path+'/keys/'+row.id+'/revoke','POST')
-        },'网关 Key 已撤销')}>
-          <Button type="link" danger disabled={saving}>撤销</Button>
-        </Popconfirm></Space>},
       ]}/>},
       {key:'usage',label:'用量统计',destroyOnHidden:true,
         children:<ModelGatewayUsage path={path} api={api} revision={revision} models={routes.map(route=>route.alias)}/>},
     ]}/>
     <Drawer title={dialog?.kind==='route'?'添加模型':dialog?.kind==='upstream'?(dialog.source?'编辑平台 Key':'添加平台 Key'):
-      dialog?.kind==='edit'?'编辑模型 · '+dialog.route.alias:dialog?.kind==='issue'?'签发网关 Key':
-      dialog?.kind==='useCase'?'编辑用例 · '+dialog.key.label:undefined}
+      dialog?.kind==='edit'?'编辑模型 · '+dialog.route.alias:undefined}
       size="min(560px, 100vw)" open={Boolean(dialog)} destroyOnHidden onClose={()=>{if(!saving){setDialog(undefined);setError('')}}}>
       {error && <Alert type="error" title={error} showIcon />}
       {dialog?.kind==='upstream' && <Form<UpstreamFields> layout="vertical" initialValues={dialog.source} disabled={saving}
@@ -357,28 +347,6 @@ export function ModelGateway({workspaceId,api}:{workspaceId:string;api:Api}) {
         </Card>
         <Button type="primary" htmlType="submit" loading={saving}>保存模型</Button>
       </Form>}
-      {dialog?.kind==='issue' && <Form<KeyFields> layout="vertical" initialValues={{rpm:30}} disabled={saving}
-        onFinish={values=>action(async()=>{const item=await api<{token:string}>(path+'/keys','POST',values);setIssued(item.token)},'网关 Key 已签发')}>
-        <Form.Item name="label" label="Key 名称" rules={[{required:true,whitespace:true}]}><Input maxLength={80}/></Form.Item>
-        <Form.Item name="useCase" label="统计用例" extra="可填写业务用途。留空时按 Key 名称归类。"><Input maxLength={80}/></Form.Item>
-        <Form.Item name="routeId" label="绑定模型" rules={[{required:true}]}>
-          <Select options={routes.filter(route=>route.enabled).map(route=>({value:route.id,label:route.alias}))}/>
-        </Form.Item>
-        <Form.Item name="rpm" label="每分钟请求数" rules={[{required:true,type:'integer',min:1,max:600}]}><InputNumber min={1} max={600} precision={0}/></Form.Item>
-        <Button type="primary" htmlType="submit" loading={saving}>生成 Key</Button>
-      </Form>}
-      {dialog?.kind==='useCase' && <Form<{useCase?:string}> layout="vertical" disabled={saving}
-        initialValues={{useCase:dialog.key.useCase??''}} onFinish={values=>action(async()=>{
-          await api(path+'/keys/'+dialog.key.id+'/use-case','PATCH',{useCase:values.useCase??''})
-        },'用例已保存')}>
-        <Form.Item name="useCase" label="统计用例" extra="修改后从下一次调用起生效。留空时按 Key 名称归类。"><Input maxLength={80}/></Form.Item>
-        <Button type="primary" htmlType="submit" loading={saving}>保存用例</Button>
-      </Form>}
     </Drawer>
-    <Modal title="复制网关 Key" open={Boolean(issued)} onCancel={()=>setIssued('')} onOk={()=>setIssued('')} cancelButtonProps={{style:{display:'none'}}}
-      okText="完成" destroyOnHidden>
-      <Typography.Paragraph>此 Key 只显示一次。客户端使用它作为 Bearer Token。</Typography.Paragraph>
-      <Typography.Paragraph copyable code style={{overflowWrap:'anywhere'}}>{issued}</Typography.Paragraph>
-    </Modal>
   </Card>
 }

@@ -264,7 +264,7 @@ export class IdentityController {
     if (!uuid.test(id)) throw new NotFoundException()
     const { rows: [result] } = await pool.query(`
       SELECT CASE WHEN $3 THEN 'admin' ELSE actor.role END AS role, COALESCE((
-        SELECT json_agg(json_build_object('email',u.email,'role',m.role) ORDER BY u.email)
+        SELECT json_agg(json_build_object('email',u.email,'nickname',u.nickname,'role',m.role) ORDER BY u.email)
         FROM vacp_members m JOIN vacp_users u ON u.id=m.user_id WHERE m.workspace_id=w.id
       ),'[]'::json) AS members
       FROM vacp_workspaces w LEFT JOIN vacp_members actor ON actor.workspace_id=w.id AND actor.user_id=$1

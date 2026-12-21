@@ -5,10 +5,10 @@ import { findPages, preferredSpace, rememberSpace, visiblePages } from '../src/n
 
 const keys = pages => pages.map(page => page.key)
 
-test('the console directory keeps unique page links and includes the project board', () => {
+test('the console directory keeps unique page links without a separate project board', () => {
   const ids = keys(consoleDirectory)
   assert.equal(new Set(ids).size, ids.length)
-  assert.ok(ids.includes('projects'))
+  assert.ok(!ids.includes('projects'))
   assert.ok(ids.every(id => /^[a-z-]+$/.test(id)))
   assert.deepEqual(ids.filter(id => id.startsWith('system-')), keys(systemSections))
 })
@@ -19,7 +19,7 @@ test('navigation separates platform privileges from workspace access', () => {
   const superOnly = keys(visiblePages(consoleDirectory, true))
   assert.deepEqual(superOnly, [...signedIn, ...keys(systemSections)])
   const member = keys(visiblePages(consoleDirectory, false, ['workspace:read']))
-  assert.ok(member.includes('projects') && member.includes('mcp'))
+  assert.ok(member.includes('agent-teams') && member.includes('mcp'))
   assert.ok(!member.includes('models') && !member.includes('system-status'))
   const owner = keys(visiblePages(consoleDirectory, false, ['members:manage']))
   assert.ok(owner.includes('models') && !owner.includes('system-users'))
@@ -27,7 +27,7 @@ test('navigation separates platform privileges from workspace access', () => {
 
 test('finder matches task names and mixed-case keywords within the visible pages only', () => {
   const member = visiblePages(consoleDirectory, false, ['workspace:read'])
-  assert.deepEqual(keys(findPages(member, '验收')), ['projects'])
+  assert.deepEqual(keys(findPages(member, '重新派发')), ['agent-teams'])
   assert.equal(findPages(member, 'Agent')[0].key, 'agent')
   assert.equal(findPages(member, 'MCP服务')[0].key, 'mcp')
   assert.deepEqual(findPages(member, '白名单'), [])

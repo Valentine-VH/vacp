@@ -101,9 +101,10 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
   assert.deepEqual(await baseline,[{member:0,leader:0}])
   const reviewed=nextCounts()
   await finishTeamDshTask(node,review.id,'通过',null,session)
-  const firstTarget={kind:'task',id:waiting.boardTaskId}
-  assert.ok(queued.boardTaskId && waiting.boardTaskId)
-  assert.deepEqual(await reviewed,[{member:1,leader:0,targets:{member:{kind:'task',id:queued.boardTaskId}}}])
+  const firstTarget={kind:'room',id:room}
+  assert.equal(queued.boardTaskId,null)
+  assert.equal(waiting.boardTaskId,null)
+  assert.deepEqual(await reviewed,[{member:1,leader:0,targets:{member:firstTarget}}])
   const tail=(await api.list(request,space)).find(r=>r.id===room).tail
   assert.deepEqual(tail,{id:queued.id,sequence:Number(queued.sequence),senderId:user,reply:true,preview:'通过',
     recent:[{sequence:Number(queued.sequence),mine:true,reply:true},{sequence:Number(waiting.sequence),mine:true,reply:false}]})
@@ -182,6 +183,24 @@ test('Team dispatches by member identity, preserves legacy bindings and serializ
     const send=overrides=>api.send(request,space,group,{boardTaskId:id,clientMessageId:randomUUID(),
       revision:1,agentId:primary,content:'执行',modelAlias:'test-dev',gitMode:'worktree',...overrides})
     const parallel=workers.slice(0,4).map((agentId,i)=>({agentId,instruction:'分工'+i}))
+    await t.test('Team composer can dispatch and collect isolated Git workers without a board',async()=>{
+      const payload={clientMessageId:randomUUID(),agentId:primary,content:'并行测试',gitMode:'worktree',parallel:parallel.slice(0,2)}
+      const round=await api.send(request,space,group,payload)
+      assert.deepEqual(await api.send(request,space,group,payload),round)
+      for(let i=0;i<2;i++){
+        const job=(await claimTeamDshTask(node)).packet
+        assert.equal(job.context.parentTaskId,round.taskId)
+        assert.equal(job.context.boardTaskId,round.id)
+        assert.equal(job.context.gitMode,'worktree')
+        await finishTeamDshTask(node,job.id,'done',null,null,job.lease)
+      }
+      const root=(await claimTeamDshTask(node)).packet
+      assert.equal(root.id,round.taskId)
+      assert.equal(root.context.childResults.length,2)
+      assert.equal(root.context.duty,'reviewer')
+      await finishTeamDshTask(node,root.id,'summary',null,null,root.lease)
+      assert.equal((await pool.query('SELECT project_task_id FROM vacp_chat_messages WHERE id=$1',[round.id])).rows[0].project_task_id,null)
+    })
     await assert.rejects(send({parallel:[parallel[0],parallel[0]]}),/不能重复/)
     await assert.rejects(send({modelAlias:'unknown'}),/模型/)
     await assert.rejects(send({parallel,gitMode:'diff'}),/独立工作树/)

@@ -3,15 +3,17 @@ import { useNativeBack, useServiceRecovering, AppearanceSettings } from '@vacp/m
 import { Suspense, useCallback, useContext, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Form, Input, Modal } from 'antd'
 import { FolderAddOutlined, LinkOutlined, LogoutOutlined, RightOutlined, UserOutlined } from '@ant-design/icons'
-import { CachedTab, TabNavigation, WorkbenchBar, type WorkbenchSession } from '@vacp/mobile-workbench'
-import { mobilePage, type MobilePage as Page } from '@vacp/mobile-workbench/routes'
+import { CachedTab, WorkbenchBar, type WorkbenchSession } from '@vacp/mobile-workbench'
+import type { MobilePage as Page } from '@vacp/mobile-workbench/routes'
+import { tabs } from '@vacp/mobile-workbench/navigation'
+import { mobilePage } from './entry'
 import { preferredSpace, rememberSpace } from '../navigation'
 import { isAccessDenied } from './access-denied'
 import ChatWorkbench from '../ChatWorkbench'
-import { useProjectFeed } from '../project-feed'
-import { AgentDevices, AgentTeams, ProjectBoard } from './secondary-pages'
-import { conversationIndex, type MobileTarget } from './conversation-index'
+import { AgentDevices, AgentTeams } from './secondary-pages'
+import { conversationIndex, notificationDestination, type MobileTarget } from './conversation-index'
 import { PullIndicator, useRefreshRequests } from './pull-refresh'
+import { createDeviceRequests } from './device-requests'
 import type { WorkbenchProps } from './MobileWorkbench'
 import { useTeamCompletionNotifications, type TeamCompletion } from './TeamCompletionNotifications'
 import { teamFeed } from './team-refresh'
@@ -48,7 +50,6 @@ export default function WorkbenchPages({user,transport,api:serviceApi,service,ma
   type Visit={id:string;visit:number;workspaceId:string}
   const [initialDevice,setInitialDevice]=useState<Visit & {view:'mine'|'space';session?:{id:string;group:string}}>()
   const [initialRoom,setInitialRoom]=useState<Visit>()
-  const [initialTask,setInitialTask]=useState<Visit>()
   const [returnTo,setReturnTo]=useState<Page>()
   const [notice,setNotice]=useState('')
   // A visit belongs to one workspace. A notification may switch workspaces
@@ -57,15 +58,11 @@ export default function WorkbenchPages({user,transport,api:serviceApi,service,ma
     if(next===spaceId)return
     setInitialDevice(undefined)
     setInitialRoom(undefined)
-    setInitialTask(undefined)
     setReturnTo(undefined)
     setNotice('')
     setSpaceId(next)
   },[spaceId])
   const space=spaces.find(item=>item.id===spaceId)
-  const writable=!!space && space.role!=='viewer'
-  const projectFeed=useProjectFeed(space?.id??'',api,writable,page==='projects',page==='projects'?pullRefresh:0)
-  const {counts}=projectFeed
   const selection=useWorkbenchSelection(user.id,spaceId)
   const conversations=useMemo(()=>conversationIndex(selection),[selection])
   const go=useCallback((next:Page,source?:Page)=>{
@@ -94,21 +91,10 @@ export default function WorkbenchPages({user,transport,api:serviceApi,service,ma
   useEffect(()=>()=>chatStream?.close(),[chatStream])
   const roomFeed=useMemo(()=>teamFeed(transport,api,serviceOrigin,user.id,mobileBackgroundGraceMs),[transport,api,spaceId,serviceOrigin,user.id])
   const retryTeamNotifications=useTeamCompletionNotifications({workspaceId:space?.id,transport,notify:notifyTeam})
-  const ctx=useMemo(()=>({...baseContext,chatStream,conversations,openRoom,returnToSource,pullRefresh}),[baseContext,chatStream,conversations,openRoom,returnToSource,pullRefresh])
-  const deviceCache=useRef(0)
-  const refresh=useCallback(()=>{deviceCache.current=0;return pull()},[pull])
-  const tabApi:Api=useMemo(()=>{
-    let devices:Promise<unknown>|undefined
-    return <T,>(path:string,method?:string,body?:object):Promise<T>=>{
-      if(path!=='dsh-conversations/devices' || (method && method!=='GET'))return api<T>(path,method,body)
-      if(!devices || Date.now()>=deviceCache.current){
-        deviceCache.current=Infinity
-        devices=api<T>(path).then(result=>{deviceCache.current=Date.now()+1500;return result},
-          error=>{devices=undefined;throw error})
-      }
-      return devices as Promise<T>
-    }
-  },[api,spaceId])
+  const {read:tabApi,invalidate:invalidateDevices}=useMemo(()=>createDeviceRequests(api),[api,spaceId])
+  const ctx=useMemo(()=>({...baseContext,chatStream,conversations,openRoom,returnToSource,pullRefresh,invalidateDevices}),
+    [baseContext,chatStream,conversations,openRoom,returnToSource,pullRefresh,invalidateDevices])
+  const refresh=useCallback(()=>{invalidateDevices();return pull()},[pull,invalidateDevices])
   const applySpaces=useEffectEvent((items:Space[])=>{
     setSpaces(items)
     switchWorkspace(preferredSpace(items,serviceOrigin,user.id,spaceId)?.id ?? '')
@@ -156,16 +142,14 @@ export default function WorkbenchPages({user,transport,api:serviceApi,service,ma
     const scope=workspaceId || spaceId
     switchWorkspace(scope)
     const visit=(prev?:Visit)=>({id:target.id,workspaceId:scope,visit:(prev?.visit??0)+1})
-    if(target.kind==='chat'){
-      setInitialDevice(prev=>({...visit(prev),id:target.deviceId,view:target.view,session:target}))
-      go('chat')
-    }else if(target.kind==='room'){
-      setInitialRoom(visit)
-      go('agent-teams')
+    const destination=notificationDestination(target)
+    if(destination.page==='chat'){
+      const {session}=destination
+      setInitialDevice(prev=>({...visit(prev),id:session.deviceId,view:session.view,session}))
     }else{
-      setInitialTask(visit)
-      go('projects')
+      setInitialRoom(destination.roomId ? visit : undefined)
     }
+    go(destination.page)
   },[notificationTarget,consumeNotification,loading,error,serviceOrigin,user.id,spaces,spaceId,switchWorkspace,go])
   async function createSpace(values:{name:string}) {
     setSavingSpace(true)
@@ -195,10 +179,6 @@ export default function WorkbenchPages({user,transport,api:serviceApi,service,ma
         initialDeviceView={initialDevice?.workspaceId===spaceId ? initialDevice?.view : undefined} workspace={space} user={user} feed={roomFeed}/></CachedTab>
       <CachedTab active={page==='agent-teams'}><PullIndicator refresh={refresh}/>{space ? <AgentTeams key={initialRoom?.visit} initialRoom={initialRoom?.workspaceId===space.id?initialRoom.id:undefined} workspaceId={space.id} userId={user.id} userName={user.nickname??user.email}
         writable={space.role!=='viewer'} canManage={space.permissions.includes('members:manage')} canMaintain={space.permissions.includes('team:manage')} api={api} feed={roomFeed}/> : <p>{loading?'正在读取工作空间…':'加入工作空间后可使用 Team。'}</p>}</CachedTab>
-      <CachedTab active={page==='projects'}><PullIndicator refresh={refresh}/>{space ? <ProjectBoard key={initialTask?.visit} workspaceId={space.id} api={api} writable={writable} shared={projectFeed}
-        initialTask={initialTask?.workspaceId===space.id?initialTask.id:undefined}
-        onChat={session=>{setInitialDevice(prev=>({id:session.deviceId,workspaceId:space.id,view:'space',visit:(prev?.visit??0)+1,session}));go('chat','projects')}}/>
-        : <p>{loading?'正在读取工作空间…':'加入工作空间后可使用项目。'}</p>}</CachedTab>
       <CachedTab active={page==='agent'}><PullIndicator refresh={refresh}/><AgentDevices api={tabApi} workspaceId={spaceId} userId={user.id} webAuthorization={web && accountActions}
         teamWorkspace={space && space.role!=='viewer' ? space.name : undefined}
         canManageTags={web && !!space?.permissions.includes('members:manage')} open={(id,view)=>{
@@ -261,9 +241,12 @@ export default function WorkbenchPages({user,transport,api:serviceApi,service,ma
         </section>}
       </CachedTab>
     </section>
-    <TabNavigation page={page} onSelect={go} badges={writable && counts.total?{projects:{
-      count:counts.total,description:'待确认 '+counts.approval+'，待验收 '+counts.review+'，异常 '+counts.issues
-    }}:undefined}/>
+    <nav className="mw-nav" aria-label="应用导航">
+      {tabs.map(({id,label,Icon})=>
+        <button key={id} type="button" aria-current={page===id?'page':undefined} onClick={()=>go(id)}>
+          <span className="mw-tab-icon" aria-hidden="true"><Icon/></span>{label}
+        </button>)}
+    </nav>
   </WorkbenchContext.Provider>
 }
 

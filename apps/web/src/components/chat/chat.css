@@ -235,8 +235,9 @@
 }
 .vacp-chat-footer-pet:empty { display: none; }
 .vacp-chat-footer-pet .vacp-pet-body {
-  width: clamp(48px, 16vw, 72px);
-  height: 44px;
+  width: clamp(58px, 18vw, 78px);
+  height: 30px;
+  position: relative;
   align-items: end;
   border: none;
   border-radius: 0;
@@ -250,8 +251,10 @@
 }
 .vacp-chat-footer-pet .vacp-pet-body:focus:not(:focus-visible) { outline: none; }
 .vacp-chat-footer-pet .vacp-pet canvas {
+  position: absolute;
+  inset: auto 0 -1px auto;
   width: 100%;
-  height: 100%;
+  height: clamp(54px, 16vw, 68px);
   min-height: 0;
   object-fit: contain;
   object-position: right bottom;
@@ -298,7 +301,6 @@
 }
 .desktop-chat-controls { grid-area: 1 / 1; }
 .desktop-chat-context { grid-area: 2 / 1; padding-top: 0; }
-.desktop-chat-fields:not([hidden]) { display: grid; gap: 8px; }
 .desktop-chat-source {
   display: flex;
   align-items: center;
@@ -314,18 +316,13 @@
   cursor: pointer;
 }
 .desktop-chat-source > span:first-child { display: grid; min-width: 0; }
-.desktop-chat-source :is(strong, small) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.desktop-chat-source strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .desktop-chat-source small { color: var(--console-muted); }
 .desktop-chat-source[aria-expanded="true"] > .anticon { transform: rotate(180deg); }
 .desktop-chat-search-tools { display: flex; align-items: baseline; gap: 4px; }
 .desktop-chat-search-tools .vacp-chat-search { flex: 1; min-width: 0; }
 .desktop-chat-controls h1 { margin: 0; font-size: 18px; line-height: 1.4; }
 .desktop-chat-controls .chat-channel-switch { justify-self: start; margin: 0; }
-.desktop-chat-context .dsh-agent-view { gap: 4px; }
-.desktop-chat-context .dsh-agent-tag { flex: 1; min-width: 78px; }
-.desktop-chat-field { display: grid; min-width: 0; gap: 3px; }
-.desktop-chat-field label { color: var(--console-muted); font-size: 12px; }
-.desktop-chat-field .ant-select { min-width: 0; }
 .desktop-chat-workbench > .vacp-chat-layout { display: contents; }
 .desktop-chat-workbench .vacp-chat-conversations {
   grid-area: 3 / 1;

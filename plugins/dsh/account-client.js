@@ -3,9 +3,13 @@ const authPath = '/api/v1/agent-plugin-auth'
 export function createVacpClient(serverAddress) {
   const server = new URL(serverAddress)
   const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(server.hostname)
-  if ((server.protocol !== 'https:' && !(server.protocol === 'http:' && loopback)) ||
-      server.username || server.password || server.search || server.hash || server.pathname !== '/') {
-    throw new Error('请输入 VACP 的 HTTPS 服务地址，本机开发可使用回环 HTTP')
+  if (!['http:', 'https:'].includes(server.protocol) || server.username || server.password ||
+      server.search || server.hash || server.pathname !== '/') {
+    throw new Error('请填写 HTTP 或 HTTPS 服务地址，只包含协议、主机和端口。')
+  }
+  // HTTP service origins reach this client through the verified local tunnel.
+  if (server.protocol === 'http:' && !loopback) {
+    throw new Error('此 HTTP 服务尚未建立加密连接。请在 VACP 设置中核对证书指纹后重新连接。')
   }
 
   async function send(path, { method = 'GET', token, body, raw = false, purpose, signal } = {}) {

@@ -10,6 +10,7 @@ const mobileCalls = new WeakSet<IncomingMessage>()
 const id = '[A-Za-z0-9_.~%:-]+'
 const workspace = 'workspaces/[0-9a-fA-F-]{36}/'
 const chat = '(?:' + workspace + ')?dsh-conversations/'
+const subagentRead = 'subagents/[a-zA-Z0-9_-]{1,160}(?:[.][a-zA-Z0-9_-]{1,160}){0,7}/(?:stream|history)'
 const rooms = workspace + 'agent-teams/rooms'
 const board = workspace + 'agent-teams/board'
 const boardItems = board + '/(?:projects|tasks)'
@@ -19,7 +20,7 @@ const taskPath = 'workspaces/' + uuid + '/agent-teams/board/tasks/' + uuid
 const taskHistory = new RegExp('^app/' + taskPath + '\\?(?:before=' + uuid + '(?:&reports=summary)?|reports=summary)$')
 const routes: Record<string, RegExp> = {
   GET: new RegExp('^(?:auth/me|workspaces|' + board + '|' + taskPath + '(?:/reports/' + uuid + ')?|' + workspace + 'dsh-conversations/(?:pending|team-hosts)|' + chat + '(?:devices|devices/' + id + '/catalogue|file-relay-settings)|' +
-    chat + id + '/' + id + '/(?:stream|history|changes|model|messages/[0-9a-fA-F-]{36}|images/[0-9]{1,16}/[0-9]{1,2}/preview|files/[0-9]{1,16}/(?:[0-9]|1[01])(?:/(?:preview|info))?)|' + workspace + '(?:projects|agent-plugin-sessions|dsh-conversations/' + id + '/chat-settings|agent-teams/(?:directory|file-relay-settings|notifications/updates))|' +
+    chat + id + '/' + id + '/(?:stream|history|' + subagentRead + '|changes|model|messages/[0-9a-fA-F-]{36}|images/[0-9]{1,16}/[0-9]{1,2}/preview|files/[0-9]{1,16}/(?:[0-9]|1[01])(?:/(?:preview|info))?)|' + workspace + '(?:projects|agent-plugin-sessions|dsh-conversations/' + id + '/chat-settings|agent-teams/(?:directory|file-relay-settings|notifications/updates))|' +
     rooms + '(?:/' + id + '/(?:messages|updates|files/' + id + '(?:/preview)?))?)$'),
   POST: new RegExp('^(?:workspaces|' + boardItems + '|' + workspace + 'projects|' + chat + 'devices/' + id + '/catalogue|' + chat + id + '/sessions|' + chat + id + '/' + id + '/(?:uploads|messages|command|fork|cancel|status-refresh)|' + rooms + '(?:/' + id + '/(?:uploads|messages|sync|agent-members|participants))?)$'),
   PUT: new RegExp('^(?:' + chat + id + '/' + id + '/(?:permission|model|question|teamwork|title|archive|queue)|' + workspace + 'dsh-conversations/'+id+'/(?:team-execution|chat-settings)|' +

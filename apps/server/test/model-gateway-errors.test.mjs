@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { Module } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
 import { FastifyAdapter } from '@nestjs/platform-fastify'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
 import test from 'node:test'
@@ -76,7 +76,11 @@ test('gateway relays upstream client errors and distinguishes context overflow',
     await gateway.createBatch(adminReq,workspace,{...connection,
       models:[{alias:'flash',upstreamModel:'model-a'}],defaultAlias:'flash',supportsImage:true})
     const {routes}=await gateway.list(adminReq,workspace)
-    const key=await gateway.issue(adminReq,workspace,{routeId:routes[0].id,label:'test',rpm:60})
+    // Simulate a shared key issued before the management API became read-only.
+    const key={id:randomUUID(),token:'vacp_gw_'+randomBytes(32).toString('base64url')}
+    await pool.query(`INSERT INTO vacp_gateway_keys(id,workspace_id,route_id,label,prefix,token_hash,rpm)
+      VALUES ($1,$2,$3,'existing',$4,$5,60)`,
+      [key.id,workspace,routes[0].id,key.token.slice(0,14),createHash('sha256').update(key.token).digest('hex')])
     const gatewayChat=new ModelGatewayController()
     const chat=async (content='hi') => {
       const reply=mockReply()
@@ -99,11 +103,30 @@ test('gateway relays upstream client errors and distinguishes context overflow',
     const adapter=new FastifyAdapter()
     allowGatewayImageRequests(adapter)
     class GatewayTestModule {}
-    Module({controllers:[ModelGatewayController]})(GatewayTestModule)
+    Module({controllers:[ModelGatewayController,ModelGatewayAdminController]})(GatewayTestModule)
     const app=await NestFactory.create(GatewayTestModule,adapter,{logger:false})
     try {
       await app.init()
       const http=adapter.getInstance()
+      const path='/api/v1/workspaces/'+workspace+'/model-gateway'
+      const listKeys=async()=>{
+        const result=await http.inject({method:'GET',url:path,headers:{cookie}})
+        assert.equal(result.statusCode,200)
+        return result.json().keys
+      }
+      const before=await listKeys()
+      assert.deepEqual(before.map(k=>k.id),[key.id])
+      assert.equal(before[0].revokedAt,null)
+      for (const [method,suffix,payload] of [
+        ['POST','/keys',{label:'new',routeId:routes[0].id,rpm:60}],
+        ['PATCH','/keys/'+key.id+'/use-case',{useCase:'edited'}],
+        ['POST','/keys/'+key.id+'/revoke',{}],
+      ]) {
+        const denied=await http.inject({method,url:path+suffix,headers:{cookie},payload})
+        assert.equal(denied.statusCode,403)
+        assert.match(denied.json().message,/网关 Key 仅供查看/)
+      }
+      assert.deepEqual(await listKeys(),before)
       const request={method:'POST',url:'/v1/chat/completions',headers:{authorization:'Bearer '+key.token}}
       const message={role:'user',content:[{type:'image_url',image_url:{url:'data:image/png;base64,'+'A'.repeat(2*1024*1024)}}]}
       const response=await http.inject({...request,payload:{model:'flash',messages:[message]}})

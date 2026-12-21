@@ -3,7 +3,7 @@ import { AppstoreOutlined, DownOutlined, FolderOutlined, MessageOutlined, RobotO
 import { mobilePages, type MobilePage } from './routes'
 
 const icons = {
-  chat: MessageOutlined, 'agent-teams': TeamOutlined, projects: FolderOutlined,
+  chat: MessageOutlined, 'agent-teams': TeamOutlined,
   agent: RobotOutlined, more: AppstoreOutlined,
 }
 export const tabs = mobilePages.map(page => ({ ...page, Icon: icons[page.id] }))

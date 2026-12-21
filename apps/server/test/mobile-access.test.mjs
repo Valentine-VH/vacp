@@ -41,6 +41,8 @@ test('mobile Chat, Team and device requests use existing workspace handlers', ()
     ['GET', 'workspaces/' + workspace + '/dsh-conversations/client/session/messages/' + room],
     ['GET', 'dsh-conversations/client~instance/session/history?before=246'],
     ['GET', 'workspaces/' + workspace + '/dsh-conversations/client/session/history?before=246'],
+    ['GET', 'dsh-conversations/client/session/subagents/child-a/stream'],
+    ['GET', 'workspaces/' + workspace + '/dsh-conversations/client/session/subagents/child-a.child_2/history?before=246'],
     ['GET', 'dsh-conversations/client/session/images/42/0/preview'],
     ['GET', 'workspaces/' + workspace + '/dsh-conversations/client/session/images/42/0/preview'],
     ['GET', 'dsh-conversations/client~instance/session/files/940/1'],
@@ -112,6 +114,11 @@ test('mobile operations expose only their declared methods and resources', () =>
     ['POST', 'app/dsh-conversations/client/session/queue'],
     ['DELETE', 'app/dsh-conversations/client/session/cancel'],
     ['GET', 'app/dsh-conversations/client/session/history?before=-1'],
+    ['GET', 'app/dsh-conversations/client/session/subagents/a..b/stream'],
+    ['GET', 'app/dsh-conversations/client/session/subagents/a.b.c.d.e.f.g.h.i/history'],
+    ['GET', 'app/dsh-conversations/client/session/subagents/child/files/1/0'],
+    ['POST', 'app/dsh-conversations/client/session/subagents/child/messages'],
+    ['PUT', 'app/dsh-conversations/client/session/subagents/child/question'],
     ['GET', 'app/dsh-conversations/client/session/history?before=10&before=1'],
   ]) assert.equal(mobileRoute(method, mobilePrefix + path), undefined)
 })

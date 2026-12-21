@@ -3,6 +3,7 @@ import { StreamableFile } from '@nestjs/common'
 import { previewMaxBytes, previewAttachment, downloadAttachment } from './file-preview.js'
 import { Body, Controller, Delete, GoneException, ForbiddenException, Get, Header, HttpCode, NotFoundException, Query, Param, Patch, Post, Put, Req, Res, BadRequestException, ConflictException } from '@nestjs/common'
 import {agentOnline} from './agent-presence.js'
+import { projectSession } from './team-project-session.js'
 import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import type { Pool, PoolClient } from 'pg'
@@ -20,6 +21,20 @@ import { activityStatus, roomActivityFields, rootProblemCases, childProblemCases
 import { deleteChatRoom, teamChanged, watchTeam, watchTeamCompletions } from './team-updates.js'
 
 type Request = WorkspaceRequest
+// Rebuild ordinary text turns through send. Project dispatches and attachments
+// need their own execution options or file grants and cannot be replayed as text.
+const retryableTurn = `(
+  CASE ${rootProblemCases} ELSE t.status END IN ('failed','expired')
+  AND (t.status='succeeded' OR (t.runtime_error IS NULL AND t.dispatch_until<=now()))
+  AND t.parent_task_id IS NULL AND m.target_node_id=t.node_id
+  AND t.team_context->>'targetAgentId' IS NOT NULL
+  AND NOT (t.team_context ?| ARRAY['closedAt','gitMode','parallel','projectId','boardTaskId','handoffFrom'])
+  AND NOT EXISTS (SELECT FROM vacp_team_files f WHERE f.message_id=m.id AND f.task_id IS NULL)
+  AND NOT EXISTS (SELECT FROM vacp_mock_tasks c WHERE c.parent_task_id=t.id AND c.status<>'succeeded')
+  AND (m.project_task_id IS NULL OR ((m.project_task_id=m.id OR t.team_context ? 'retryOf')
+    AND EXISTS (SELECT FROM vacp_project_tasks b WHERE b.id=m.project_task_id AND b.room_id=m.room_id
+      AND b.owner_id=m.sender_id AND b.last_message_id=m.id AND b.accepted_at IS NULL)))
+)`
 type Room = { dshTeamwork:boolean; id:string; kind:'group'|'direct'; name:string|null; createdBy:string|null; replyMode:'mention'|'leader'; leaderId:string|null }
 type Participant = { id:string; name:string; kind:'human'|'agent'; online:boolean; runtime:'mock'|'dsh'|null; canInvoke?:boolean }
 const checkId = (id:string) => { if (!uuid.test(id)) throw new NotFoundException() }
@@ -99,8 +114,8 @@ async function eligibleParticipants(db:PoolClient,workspace:string,user:string,h
 }
 
 const rosterSql = `
-  SELECT p.room_id,u.id,COALESCE(u.nickname,u.email) AS name,'human' AS kind,true AS online,NULL::uuid AS account,NULL AS runtime,false AS "canInvoke",
-    NULL::uuid AS "nodeId",NULL AS "hostName",NULL AS "serviceAlias",NULL::uuid AS "instanceId",NULL AS "memberName",NULL AS email,
+  SELECT p.room_id,u.id,COALESCE(u.nickname,u.email) AS name,'human' AS kind,true AS online,NULL::uuid AS account,NULL AS runtime,false AS "canInvoke",false AS "canParallel",
+    NULL::uuid AS "nodeId",NULL AS "hostName",NULL AS "serviceAlias",NULL::uuid AS "instanceId",NULL AS "memberName",NULL AS email,u.nickname AS nickname,
     NULL AS duty,NULL AS binding,NULL AS instructions,NULL::integer AS version,NULL::integer AS "configVersion",'[]'::jsonb AS roles FROM vacp_chat_people p
   JOIN vacp_chat_rooms r ON r.id=p.room_id JOIN vacp_users u ON u.id=p.user_id
   JOIN vacp_effective_members m ON m.workspace_id=r.workspace_id AND m.user_id=u.id WHERE p.room_id=ANY($1::uuid[])
@@ -110,11 +125,14 @@ const rosterSql = `
     CASE WHEN n.dsh_account_id IS NULL THEN 'mock' ELSE 'dsh' END,
     n.dsh_account_id IS NULL OR (v.id IS NOT NULL AND (v.owner_id=$2 OR (r.kind='group' AND v.dsh_team_shared))
       AND (a.config_version=0 OR n.dsh_team_members)),
+    COALESCE(n.dsh_account_id IS NOT NULL AND v.owner_id=$2 AND n.dsh_team_members AND a.duty<>'reviewer',false),
     n.id,COALESCE(v.host_name,n.name),v.service_alias,v.dsh_instance_id,NULLIF(a.display_name,n.name),
     CASE WHEN v.owner_id=$2 OR (v.dsh_team_shared AND vacp_can_maintain_workspace(r.workspace_id,$2)) THEN v.owner_email END,
+    CASE WHEN v.owner_id=$2 OR (v.dsh_team_shared AND vacp_can_maintain_workspace(r.workspace_id,$2)) THEN owner_user.nickname END,
     a.duty,a.binding,a.instructions,a.version,a.config_version,${memberRoles('a')}
   FROM vacp_team_roster_v2 a JOIN vacp_mock_nodes n ON n.id=a.node_id
   JOIN vacp_chat_rooms r ON r.id=a.room_id LEFT JOIN vacp_available_team_nodes v ON v.id=n.id
+  LEFT JOIN vacp_users owner_user ON owner_user.id=v.owner_id
   WHERE a.room_id=ANY($1::uuid[])`
 
 @Controller('api/v1/workspaces/:workspaceId/agent-teams')
@@ -307,13 +325,13 @@ export class AgentTeamsController {
     if (access.role === 'viewer') throw new ForbiddenException()
     const {rows} = await pool.query<Participant & {account:string|null;instanceId:string|null}>(`
       SELECT u.id,COALESCE(u.nickname,u.email) AS name,'human' AS kind,true AS online,NULL AS runtime,false AS "sessionMembers",
-        u.email,NULL AS "hostName",NULL::uuid AS "instanceId",false AS "sharedDevice",NULL AS "serviceAlias",NULL::uuid AS account,true AS "canInvite"
+        u.email,u.nickname,NULL AS "hostName",NULL::uuid AS "instanceId",false AS "sharedDevice",NULL AS "serviceAlias",NULL::uuid AS account,true AS "canInvite"
       FROM vacp_members m JOIN vacp_users u ON u.id=m.user_id WHERE m.workspace_id=$1 AND u.id<>$2
       UNION ALL SELECT n.id,n.name,'agent',COALESCE(n.last_seen > now()-interval '20 seconds',false),
         CASE WHEN n.dsh_account_id IS NULL THEN 'mock' ELSE 'dsh' END,n.dsh_team_members,
-        n.owner_email,n.host_name,n.dsh_instance_id,n.owner_id IS NOT NULL AND n.owner_id<>$2,n.service_alias,n.dsh_account_id,
+        n.owner_email,owner_user.nickname,n.host_name,n.dsh_instance_id,n.owner_id IS NOT NULL AND n.owner_id<>$2,n.service_alias,n.dsh_account_id,
         n.dsh_account_id IS NULL OR n.owner_id=$2 OR (n.dsh_team_shared AND $3)
-      FROM vacp_available_team_nodes n
+      FROM vacp_available_team_nodes n LEFT JOIN vacp_users owner_user ON owner_user.id=n.owner_id
       WHERE n.workspace_id=$1 AND (n.dsh_account_id IS NULL OR n.owner_id=$2 OR n.dsh_team_shared) ORDER BY kind,name
     `,[workspace,user.id,['owner','admin','maintainer'].includes(access.role)])
     return rows.map(({account,...p})=>({...p,online:account ? p.online && agentOnline(workspace,account,p.instanceId??undefined) : p.online}))
@@ -671,6 +689,9 @@ export class AgentTeamsController {
         SELECT m.id,COALESCE(u.nickname,u.email) AS sender,m.sender_id AS "senderId",m.body,
           m.created_at AS "createdAt",m.sequence::text AS sequence,m.reply_to_message_id AS "replyToMessageId",
           CASE WHEN m.sender_id=$3 THEN m.project_task_id END AS "boardTaskId",
+          m.sender_id=$3 AND ${retryableTurn} AND NOT EXISTS (
+            SELECT FROM vacp_chat_messages x WHERE x.room_id=m.room_id AND x.sender_id=m.sender_id
+              AND x.client_message_id=m.id) AS "canRetry",
           COALESCE(t.team_context->>'executingModel',t.team_context->>'modelAlias') AS "modelAlias",
           t.team_context->>'handoffFrom' AS "handoffFrom",
           m.task_id AS "taskId",COALESCE(t.team_context->>'targetAgentId',m.target_node_id::text,n.id::text) AS "targetAgentId",
@@ -738,9 +759,7 @@ export class AgentTeamsController {
         const {rows:[counts]}=await pool.query(`
           SELECT COALESCE(c.member_count,0)::text AS member,COALESCE(c.leader_count,0)::text AS leader,
             (SELECT jsonb_object_agg(dest.category,
-              CASE WHEN msg.sender_id=m.user_id AND msg.project_task_id IS NOT NULL
-                THEN jsonb_build_object('kind','task','id',msg.project_task_id)
-                ELSE jsonb_build_object('kind','room','id',msg.room_id) END)
+              jsonb_build_object('kind','room','id',msg.room_id))
              FROM (VALUES ('member',c.member_message_id),('leader',c.leader_message_id)) dest(category,message_id)
              JOIN vacp_chat_messages msg ON msg.id=dest.message_id
              JOIN vacp_chat_rooms r ON r.id=msg.room_id AND r.workspace_id=m.workspace_id
@@ -858,20 +877,22 @@ export class AgentTeamsController {
     const user = await actor(req)
     const input=(body ?? {}) as Record<string,unknown>
     const hasFiles = input.files!==undefined && !(Array.isArray(input.files) && input.files.length===0)
-    let content = hasFiles && typeof input.content==='string' && !input.content.trim() ? '' : field(body,'content',1,16000)
-    const selected=optionalId(input,'agentId')
-    const clientMessageId=optionalId(input,'clientMessageId')
+    const retryId=optionalId(input,'retryMessageId')
+    if (retryId && Object.keys(input).some(key=>key!=='retryMessageId')) throw new BadRequestException('重试不能修改消息')
+    let content = retryId || (hasFiles && typeof input.content==='string' && !input.content.trim()) ? '' : field(body,'content',1,16000)
+    let selected=optionalId(input,'agentId')
+    const clientMessageId=retryId ?? optionalId(input,'clientMessageId')
     let replyId=optionalId(input,'replyToMessageId')
     const boardId=optionalId(input,'boardTaskId')
     const modelAlias=boardId && input.modelAlias!=null ? field(input,'modelAlias',1,80) : undefined
     const handoff=boardId && input.handoff===true
-    const gitMode=boardId && input.gitMode!==undefined ? field(input,'gitMode',1,10) : undefined
+    const gitMode=(boardId || input.parallel!==undefined) && input.gitMode!==undefined ? field(input,'gitMode',1,10) : undefined
     if (gitMode && !['diff','worktree'].includes(gitMode)) throw new BadRequestException('无效的 Git 设置')
     const parallel=parallelPlan(input.parallel,selected)
     if (parallel && gitMode!=='worktree') throw new BadRequestException('并行执行必须使用独立工作树')
-    if (boardId && (!clientMessageId || replyId || hasFiles || !selected)) throw new BadRequestException('任务派发参数无效')
-    const digest=digestBytes(JSON.stringify(boardId?[content,selected,replyId,boardId,input.revision,modelAlias,handoff,gitMode,parallel]:
-      hasFiles?[content,selected,replyId,input.files]:[content,selected,replyId]))
+    if ((boardId || parallel) && (!clientMessageId || replyId || hasFiles || !selected)) throw new BadRequestException('任务派发参数无效')
+    const digest=digestBytes(JSON.stringify(retryId?['retry',retryId]:boardId?[content,selected,replyId,boardId,input.revision,modelAlias,handoff,gitMode,parallel]:
+      parallel?[content,selected,replyId,gitMode,parallel]:hasFiles?[content,selected,replyId,input.files]:[content,selected,replyId]))
     const saved = await inTransaction(async db=>{
       await member(db,workspace,user.id,true)
       const current = await room(db,workspace,id,user.id,true)
@@ -884,6 +905,28 @@ export class AgentTeamsController {
           return {id:prior.id,taskId:prior.taskId}
         }
       }
+      let retryNode:string|undefined
+      let retryBoard
+      if (retryId) {
+        const {rows:[source]}=await db.query(`
+          SELECT m.body,m.reply_to_message_id,m.project_task_id,t.node_id,t.team_context->>'targetAgentId' AS agent,
+            ${retryableTurn} AS allowed
+          FROM vacp_chat_messages m JOIN vacp_mock_tasks t ON t.id=m.task_id
+          JOIN vacp_mock_nodes n ON n.id=t.node_id AND n.workspace_id=$4
+          WHERE m.id=$1 AND m.room_id=$2 AND m.sender_id=$3 FOR UPDATE OF m,t
+        `,[retryId,id,user.id,workspace])
+        if (!source) throw new NotFoundException()
+        if (!source.allowed) throw new ConflictException('仅可重试失败或超时的普通文本消息')
+        selected=source.agent
+        retryNode=source.node_id
+        content=source.body
+        replyId=source.reply_to_message_id
+        if (source.project_task_id) {
+          retryBoard=await getTask(db,workspace,user.id,source.project_task_id,true)
+          if (retryBoard.roomId!==id || retryBoard.lastMessageId!==retryId || retryBoard.agentId!==selected ||
+              !['failed','expired'].includes(retryBoard.status)) throw new ConflictException('任务已更新')
+        }
+      }
       const files = hasFiles ? await resolveFiles(db,[workspace,user.id,'team:'+id],input.files,await readFileRelaySettings(db),true) : []
       const requested=current.kind==='direct' ? null : selected ?? (current.replyMode==='leader' ? current.leaderId : null)
       const {rows:[targetAgent]} = await db.query(`
@@ -894,6 +937,7 @@ export class AgentTeamsController {
         WHERE roster.room_id=$1 AND ($2 OR roster.member_id=$3) FOR SHARE OF n
       `,[id,current.kind==='direct',requested])
       const target = targetAgent?.member_id ?? requested
+      if (retryId && (!targetAgent || target!==selected || targetAgent.node_id!==retryNode)) throw new NotFoundException('原 Agent 不可用')
       if (target && !targetAgent) throw new NotFoundException('Agent 不在会话中')
       const execute=targetAgent && (!targetAgent.is_dsh || targetAgent.owner===user.id || (current.kind==='group' && targetAgent.dsh_team_shared))
       if ((selected || current.kind==='direct') && targetAgent && !execute) {
@@ -902,6 +946,9 @@ export class AgentTeamsController {
       if (execute && targetAgent.is_dsh && !targetAgent.authorized) throw new ForbiddenException('宿主授权已失效')
       if (execute && targetAgent.is_dsh && targetAgent.config_version && !targetAgent.capable) throw new ConflictException('宿主需要更新 Team 插件')
       if (files.length && execute && !targetAgent.accepts_files) throw new BadRequestException('该 Agent 当前不支持 Team 附件')
+      if (parallel && current.kind!=='group') throw new BadRequestException('请在 Team 群聊中使用并行开发')
+      if (parallel && (!execute || !targetAgent.is_dsh || targetAgent.owner!==user.id))
+        throw new ForbiddenException('Git 工作区仅限设备所有者使用')
       const board=boardId ? await getTask(db,workspace,user.id,boardId,true) : null
       if (board) {
         if (board.roomId!==current.id || !execute || (!handoff && board.agentId!==target) || selected!==target)
@@ -909,12 +956,11 @@ export class AgentTeamsController {
         checkRevision(board,input)
         if (gitMode && (!targetAgent.is_dsh || targetAgent.owner!==user.id))
           throw new ForbiddenException('Git 工作区仅限设备所有者使用')
-        if (parallel && current.kind!=='group') throw new BadRequestException('请在 Team 群聊中使用并行开发')
         if (modelAlias && (!targetAgent.is_dsh || !(await db.query(
           'SELECT 1 FROM vacp_gateway_routes WHERE workspace_id=$1 AND alias=$2 AND enabled FOR SHARE',[workspace,modelAlias])).rowCount))
           throw new BadRequestException('当前 Agent 或工作空间不支持该模型')
         content=taskPrompt(board,content)
-        replyId=board.lastMessageId
+        replyId=!targetAgent.is_dsh || board.previousProjectId===(board.projectId ?? board.id) ? board.lastMessageId : null
       }
       let quoted
       if (replyId) {
@@ -941,33 +987,38 @@ export class AgentTeamsController {
         `,[randomUUID(),targetAgent.node_id,workspace,content,{
           workspaceId:workspace,roomId:id,messageId:mid,dshTeamwork:!gitMode && current.dshTeamwork,sequence:sequence.next_sequence,
           sender:{kind:'human',id:user.id,displayName:user.nickname??user.email},requestedByUserId:user.id,
+          ...(retryId ? {retryOf:retryId} : {}),
           targetAgentId:target,canDelegate:!gitMode && current.kind==='group' && target===current.leaderId,quotedMessages:quoted ? [quoted] : [],
           memberName:targetAgent.display_name,duty:target===current.leaderId?'leader':targetAgent.duty,
           ...(targetAgent.config_version ? {memberVersion:targetAgent.config_version,roles:targetAgent.roles,
             binding:targetAgent.binding,instructions:targetAgent.instructions} : {}),
+          ...(board && targetAgent.is_dsh && projectSession(board.projectId ?? board.id,workspace,id,target,
+            targetAgent.binding==='task' || !!modelAlias || !!gitMode)),
           ...(board && board.agentId!==target ? {handoffFrom:board.agentId} : {}),
           ...(modelAlias ? {modelAlias,binding:'task'} : {}),
-          ...(gitMode ? {binding:'task',boardTaskId:boardId,
+          ...(gitMode ? {binding:'task',boardTaskId:boardId ?? mid,
             ...(parallel ? {parallel:true,delegated:true,duty:'reviewer'} : {gitMode})} : {}),
         }])
         if (!task) throw new NotFoundException('Agent 不可用')
         taskId = task.id
-        if (parallel && board) {
+        if (parallel) {
           await db.query("UPDATE vacp_mock_tasks SET dispatch_until=now()+interval '25 minutes' WHERE id=$1",[taskId])
           await queueParallel(db,parallel,{id:taskId,node:targetAgent.node_id,room:id,workspace,owner:user.id,
-            primary:target,boardId:board.id,message:mid,input:content,modelAlias,sender:user.nickname??user.email,quotedMessages:quoted?[quoted]:[]})
+            primary:target,projectId:board?.projectId ?? board?.id ?? null,boardId,message:mid,input:content,modelAlias,sender:user.nickname??user.email,quotedMessages:quoted?[quoted]:[]})
         }
       }
       await db.query(`INSERT INTO vacp_chat_messages
         (id,room_id,sender_id,body,task_id,sender_name,sequence,client_message_id,request_digest,reply_to_message_id,target_node_id)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
         [mid,id,user.id,content,taskId,user.nickname??user.email,sequence.next_sequence,clientMessageId,digest,replyId,execute ? targetAgent.node_id : null])
-      if (taskId && board) {
+      if (taskId && retryBoard) {
+        await db.query('UPDATE vacp_project_tasks SET last_message_id=$2,updated_at=now(),revision=revision+1 WHERE id=$1',[retryBoard.id,mid])
+        await db.query(`UPDATE vacp_chat_messages m SET project_task_id=s.project_task_id,project_requirements=s.project_requirements
+          FROM vacp_chat_messages s WHERE m.id=$1 AND s.id=$2`,[mid,retryId])
+      } else if (taskId && board) {
         await db.query(`UPDATE vacp_project_tasks SET last_message_id=$2,agent_id=$3,updated_at=now(),revision=revision+1 WHERE id=$1`,[board.id,mid,target])
         await db.query(`UPDATE vacp_chat_messages SET project_task_id=$2,project_requirements=$3::jsonb WHERE id=$1`,
           [mid,board.id,JSON.stringify([board.goal,board.criteria,board.context])])
-      } else if (taskId) {
-        await trackDelivery(db,id,user.id,mid,target,content)
       }
       if (files.length) await cacheTeamFiles(db,workspace,mid,files)
       return { id:mid,taskId }

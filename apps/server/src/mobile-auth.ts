@@ -65,7 +65,7 @@ export class AppConnectionsController {
   async list(@Req() req: MobileRequest) {
     const user=await actor(req)
     const {rows}=await pool.query(
-      `SELECT s.id,s.device,u.email,s.connected_at AS "lastSeen"
+      `SELECT s.id,s.device,u.email,u.nickname,s.connected_at AS "lastSeen"
        FROM vacp_mobile_sessions s JOIN vacp_users u ON u.id=s.user_id
        WHERE s.expires_at>now() AND s.connected_at>now()-interval '65 seconds'
          AND (s.user_id=$1 OR $2::boolean) ORDER BY s.connected_at DESC`,

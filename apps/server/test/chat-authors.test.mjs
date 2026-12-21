@@ -47,7 +47,7 @@ test('a shared DSH history names the authenticated sender for both viewers', {
   const native={isEnabled:agent=>modes.get(agent.id)??false,setEnabled:(agent,value)=>modes.set(agent.id,value)}
   const controller={
     resolveAgent:async id=>({agent:{id,runMaintenance:fn=>fn(),ctx:{get:key=>key==='agentTeams'?native:undefined}}}),
-    modelCatalog:async()=>({groups:[]}),projections:async()=>({values:{}}),selectModel:async()=>null,
+    projections:async()=>({values:{}}),selectModel:async()=>null,
     async prompt({requestId,content}) {
       records.push({event:{type:'user/message',seq:records.length+1,data:{source:{kind:'user',rpcId:requestId},content}}})
     },
@@ -65,7 +65,8 @@ test('a shared DSH history names the authenticated sender for both viewers', {
   const sessions=['one','two'].map(id=>[id,{id,title:id,groups:['shared']}])
   const link=connectDshChannel(controller,{}, {address:origin,token},space,()=>new Map(sessions),()=>true,
     undefined,undefined,()=>false,undefined,()=>[{id:'shared',name:'Shared',workspaceShared:true,membersCanChangePermissions:true}],
-    undefined,undefined,async()=>true,new Map())
+    undefined,undefined,async()=>true,new Map(),undefined,undefined,undefined,undefined,undefined,
+    {modelController:{catalog:async()=>({groups:[]})}})
   try {
     for(let i=0;i<100 && !(await chat.discover(sender.req,space)).length;i++) await delay(20)
     const catalogue=()=>chat.catalogue(sender.req,space,device,'shared')

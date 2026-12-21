@@ -100,7 +100,9 @@ export function WorkbenchShell({ transport, service, manage, updateSettings, ser
       colorTextPlaceholder:night?'#9eb2b3':'#64738b',
       ...(night&&{colorBgBase:'#0c151a',colorBgContainer:'#132329',colorBgElevated:'#1a2a30'})}}}>
     <div ref={shell} className="mobile-workbench" data-mode={mode}>
-      {insecureWeb ? <div className="mw-auth" role="alert">请通过 HTTPS 或已配对的 App 访问工作台。</div> :
+      {insecureWeb ? <div className="mw-auth" role="alert">
+        请先在<a href="/m/">移动工作台入口</a>核对服务地址并选择连接方式。
+      </div> :
         !view ? <div className="mw-auth" role="status">正在连接工作台…</div> :
         'user' in view ? children(view) :
         <div className="mw-auth"><span className="mw-brand"><span className="vacp-whale" aria-hidden="true"/>VACP</span><div className="mw-auth-form">

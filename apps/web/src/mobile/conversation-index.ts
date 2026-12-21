@@ -3,6 +3,12 @@ import type { Draft } from './transport'
 export type ChatTarget={kind:'chat';deviceId:string;group:string;id:string;view:'mine'|'space'}
 export type MobileTarget=ChatTarget|{kind:'room'|'task';id:string}
 export type NotificationTarget={origin:string;userId:string;workspaceId:string;target:MobileTarget}
+
+// A legacy task ID cannot identify a Team room.
+export function notificationDestination(target:MobileTarget) {
+  if(target.kind==='chat')return {page:'chat',session:target} as const
+  return {page:'agent-teams',roomId:target.kind==='room'?target.id:undefined} as const
+}
 export type RoomTail={id:string;sequence:number;reply:boolean;preview:string;senderId:string
   recent?:{sequence:number;mine:boolean;reply:boolean}[]}
 export type DshTail={preview?:string;replySeqs?:number[];lastSeq?:number}

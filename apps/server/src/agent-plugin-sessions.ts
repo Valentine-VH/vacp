@@ -1,7 +1,8 @@
 import { Body, Controller, Delete, ForbiddenException, Get, Header, HttpCode, NotFoundException, Param, Post, Put, Query, Req, UnauthorizedException, BadRequestException } from '@nestjs/common'
 import { randomBytes, randomUUID } from 'node:crypto'
 import {agentChatEditable,agentOnline,closeConnections} from './agent-presence.js'
-import { field, uuid } from './identity.js'
+import { browserSessionHash, field, uuid } from './identity.js'
+import { isMobileRequest } from './mobile-access.js'
 import { digest } from './crypto.js'
 import { publicOrigin } from './deployment-pairing.js'
 import { lockClientSlots, requireClientSlot } from './client-limits.js'
@@ -70,13 +71,18 @@ export class AgentPluginSessionsController {
   }
   @Get()
   @Header('Cache-Control','no-store')
-  async list(@Req() req:WorkspaceRequest,@Param('workspaceId') workspace:string,@Query('inventory') inventory?:string) {
+  async list(@Req() req:WorkspaceRequest & {headers:{'x-vacp-console-instance'?:string}},@Param('workspaceId') workspace:string,@Query('inventory') inventory?:string) {
     const user = await requireWorkspaceAccess(req,workspace)
+    // The profile hint is only for display. The console login comes from the authenticated session.
+    const session=inventory==='members' && !isMobileRequest(req) ? browserSessionHash(req) : null
+    const instance=req.headers['x-vacp-console-instance']
+    const profile=typeof instance==='string' && uuid.test(instance) ? instance.toLowerCase() : undefined
     const {rows} = await pool.query(`
       WITH viewer AS (
         SELECT CASE WHEN $3 OR vacp_can_manage_workspace($1,$2) THEN 'admin' ELSE (
           SELECT role FROM vacp_members WHERE workspace_id=$1 AND user_id=$2
-        ) END AS role
+        ) END AS role,
+        (SELECT console_account FROM vacp_sessions WHERE token=$5 AND user_id=$2 AND expires_at>now()) AS console_account
       ), devices AS (
         SELECT a.id,a.user_id,u.email,u.nickname,a.plugin,a.device,a.plugin_version,a.created_at,
           GREATEST(a.last_seen,latest.last_seen) AS last_seen,a.expires_at,true AS account,latest.last_seen IS NOT NULL AS used,
@@ -102,6 +108,7 @@ export class AgentPluginSessionsController {
         WHERE s.workspace_id=$1 AND s.account_id IS NULL AND s.hidden_at IS NULL
       )
       SELECT id,user_id AS "userId",email,nickname,plugin,device,plugin_version AS "pluginVersion",
+        COALESCE(d.account AND d.plugin='dsh' AND d.user_id=$2 AND d.id=viewer.console_account,false) AS "currentLogin",
         created_at AS "createdAt",d.last_seen AS "lastSeen",expires_at AS "expiresAt",status,
         (user_id=$2 OR $3 OR (viewer.role='admin' AND (used OR EXISTS(
           SELECT 1 FROM vacp_agent_workspace_devices w
@@ -132,7 +139,7 @@ export class AgentPluginSessionsController {
           SELECT 1 FROM vacp_agent_workspace_devices w WHERE w.workspace_id=$1
           AND w.account_id=d.id AND w.instance_id=d.id AND w.closed_at IS NOT NULL))
       ORDER BY lower(email),d.created_at DESC,d.id
-    `,[workspace,user.id,user.platformRole==='super_admin',inventory==='members'])
+    `,[workspace,user.id,user.platformRole==='super_admin',inventory==='members',session])
     for(const row of rows) {
       const canConfigureChat=row.canConfigureChat
       delete row.canConfigureChat
@@ -140,6 +147,7 @@ export class AgentPluginSessionsController {
       row.online=row.status==='active' && agentOnline(workspace,row.id)
       row.canEditChat=canConfigureChat && row.online && agentChatEditable(workspace,row.id)
       for(const i of row.instances) {
+        if(row.currentLogin && i.id===profile) i.currentInstance=true
         i.online=row.status==='active' && agentOnline(workspace,row.id,i.id)
         i.canEditChat=canConfigureChat && i.online && agentChatEditable(workspace,row.id,i.id)
       }

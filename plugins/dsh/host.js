@@ -8,12 +8,15 @@ import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { createWorkspaceModels } from './models.js'
 import { mountRemoteConversations } from './remote-conversations.js'
-import { createPluginUpdate, installWorkspacePlus, workspacePlusInstallation } from './plugin-update.js'
+import { createPluginUpdate, installWorkspacePlus, isDshIdle, workspacePlusInstallation } from './plugin-update.js'
 import {resourceCommand} from './resource-command.js'
 import {effectiveResources,groupForSession,readBinding,sessionResources,writeBinding} from './resource-bindings.js'
 import { createWorkspaceResources, workspaceIdPattern } from './workspace-resources.js'
 import { discoverRotatedPin, presetVacpAddress, restoreSavedGrant, startEncryptedTransport, transportConfig } from './encrypted-transport.js'
 import { isDshOwner } from './owner.js'
+import { localCodexStatus } from './local-codex.js'
+import { codexSkill } from './codex-skill.js'
+import { startRuntime } from './runtime-update.js'
 import { desktopLauncher,desktopStartup } from './desktop-startup.js'
 import manifest from './package.json' with { type: 'json' }
 
@@ -56,13 +59,19 @@ async function readLogin(req) {
   const { address, email, password, code, verifier, fingerprint='' } = value ?? {}
   if (typeof address !== 'string' || !address.trim() || address.length > 1000 ||
       typeof fingerprint !== 'string' || fingerprint.length>110) throw new Error('invalid input')
+  let normalizedCode
+  if (code !== undefined) {
+    normalizedCode=typeof code==='string' ? code.replace(/[\s-]/g,'').toUpperCase() : ''
+    if (!/^[A-F0-9]{20}$/.test(normalizedCode) || typeof verifier!=='string' || !/^[\w-]{43}$/.test(verifier)) {
+      const request=/^(?:DSH|ANDROID):|#AUTHORIZE\?|^[A-F0-9]{64}$/.test(normalizedCode)
+      throw Object.assign(new Error(request
+        ? '请将授权请求粘贴到 Web 的「Agent → 客户端授权」，确认后再复制网页生成的一次性授权码。'
+        : '请在当前 DSH 发起授权，并填写 Web 生成的 5 组一次性授权码，每组 4 位。'),{code:'vacp_login_code'})
+    }
+  }
   const service = transportConfig(address.trim(),fingerprint,value.routeMode)
   if (value.name!==undefined) service.name=serviceAlias(value.name)
-  if (code !== undefined) {
-    if (typeof code!=='string' || code.length>30 || !/^[a-f\d]{20}$/i.test(code.replace(/[\s-]/g,'')) ||
-        typeof verifier!=='string' || !/^[\w-]{43}$/.test(verifier)) throw new Error('invalid code')
-    return {...service,code,verifier}
-  }
+  if (normalizedCode) return {...service,code:normalizedCode,verifier}
   if (typeof email !== 'string' || !email.trim() || email.length > 254 ||
       typeof password !== 'string' || !password || password.length > 128) throw new Error('invalid input')
   return { ...service, email:email.trim(), password }
@@ -75,6 +84,7 @@ function serviceAlias(value) {
 
 const commandHelp = [
   '/vacp help — 查看用法',
+  '内置技能 codex-plan — 选模型、检测可用性、确认是否终审后，由 Codex 规划、DSH 执行',
   '/vacp status — 查看登录状态及本会话的资源配置',
   '/vacp <skill|mcp> enable <ID> | disable <ID> — 在本会话启停自动使用',
   '/vacp <skill|mcp> list | search <关键词> | use <ID> [任务或工具及参数]',
@@ -84,6 +94,15 @@ const commandHelp = [
 
 export function apply(ctx) {
   const runtime={}
+  if (!ctx.get?.('webServer')) ctx.inject(['profileContext'],async scope=>{await registerPlanner(scope)})
+  const launch=scope=>typeof scope.plugin==='function'
+    ? startRuntime(scope,mountRuntime,manifest,undefined,runtime)
+    : mountRuntime(scope,undefined,runtime)
+  ctx.inject(['webServer','connection','llm','profileContext','pluginPackages'], scope=>{
+    if (!scope.get('connection.authentication')) return launch(scope)
+    scope.inject(['connection.authentication'], launch)
+  })
+  // Keep /vacp available in terminal profiles without the desktop services.
   ctx.inject(['commands'], scope => {
     scope.commands.register({
       definitionId: '@vacp/dsh-vacp/account', name: 'vacp',
@@ -116,23 +135,52 @@ export function apply(ctx) {
       },
     })
   })
-  ctx.inject(['webServer','connection','llm','profileContext','pluginPackages'], scope=>mountDesktop(scope,runtime))
 }
 
-async function mountDesktop(ctx,runtime) {
+export async function registerPlanner(ctx) {
+  const local={serverAddress:'http://localhost',email:'@local'}
+  const profile=ctx.profileContext.dir
+  let enabled=await readBinding(profile,local.serverAddress,local.email,'@planner')!==false
+  let refresh
+  ctx.inject(['skills'],scope=>{
+    let remove
+    refresh=()=>{
+      if(enabled && !remove)remove=scope.skills?.register?.(codexSkill())
+      if(!enabled){remove?.();remove=undefined}
+    }
+    refresh()
+    scope.effect(()=>()=>{refresh=undefined})
+  })
+  return {
+    get enabled(){return enabled},
+    async set(value){
+      await writeBinding(profile,local,'@planner',value)
+      enabled=value
+      refresh?.()
+    },
+  }
+}
+
+export async function mountRuntime(ctx,replace,runtime={}) {
+  const planner=await registerPlanner(ctx)
   const instance = await profileInstance(ctx.profileContext.dir)
+  const needsModelCatalog = () => typeof ctx.get('modelController')?.catalog !== 'function'
+  // Older DSH hosts can authorize workspaces without a remote model picker.
+  const remoteServices = ['sessionController', 'workspaceRegistry', 'fileUploads']
   function accountView(account, workspaces, remoteConversations, reachable=true) {
     return {
+      needsModelCatalog:needsModelCatalog(),
       account: { email: account.email, address: account.serverAddress??account.address,
         encrypted: Boolean(account.fingerprint),consoleReady:Boolean(account.consoleGrant) },
       connection:{reachable,checkedAt:Date.now(),channels:remote?.connectionStatus()},
       instanceId: instance.instanceId,
       remoteConversations,
+      missingRemoteServices: remoteConversations ? [] : remoteServices.filter(name => !ctx.get(name)),
       workspaces: workspaces.map(({ id, name, role, models }) => ({ id, name, role, models: models ?? [] })),
     }
   }
   const providers = await createWorkspaceModels(ctx)
-  const pluginUpdate = createPluginUpdate(ctx)
+  const pluginUpdate = createPluginUpdate(ctx,undefined,replace)
   const activeResources=new Map()
   const groups=()=>ctx.get('workspaceRegistry')?.list()??[]
   const profile=ctx.profileContext.dir
@@ -160,6 +208,14 @@ async function mountDesktop(ctx,runtime) {
     tunnel=undefined
     void previous?.pending.then(bridge=>bridge.close()).catch(()=>{})
   }
+  ctx.effect(()=>ctx.webServer.register({
+    kind:'exact',path:'/api/vacp-plugin/local-codex',auth:'required',
+    async handler(req,res,peer) {
+      if (!isDshOwner(ctx.connection,req,peer)) return send(res,403,{message:'需要 DSH 所有者权限。'})
+      if (req.method!=='GET') return send(res,405,{message:'仅支持检测本机 Codex。'})
+      return send(res,200,await localCodexStatus())
+    },
+  }))
   ctx.effect(()=>ctx.webServer.register({
     kind:'exact',path:'/api/vacp-plugin/desktop-startup',auth:'required',
     async handler(req,res,peer) {
@@ -251,7 +307,7 @@ async function mountDesktop(ctx,runtime) {
             return send(res,409,{message:'登录状态已变更，请重新打开 VACP 面板。'})
           const auth=await createVacpClient(account.address).consoleSession(account.token,account.consoleGrant)
           closeConsole()
-          const bridge=await openConsoleBridge(account.address,auth)
+          const bridge=await openConsoleBridge(account.address,auth,instance.instanceId)
           if (disposed) {bridge.close();return send(res,409,{message:'插件已关闭。'})}
           consoleBridge={...bridge,token:account.token}
           return send(res,200,{origin:bridge.origin,launch:bridge.launch})
@@ -265,13 +321,23 @@ async function mountDesktop(ctx,runtime) {
       const group=groupForSession(groups(),agent.session.id)
       const binding=account && group && await readBinding(profile,account.serverAddress,account.email,group)
       const overrides=binding && await sessionResources(profile,account.serverAddress,account.email,group,binding.workspace,agent.session.id).read()
-      return manager.sync(account,binding?.workspace,binding && effectiveResources(binding,overrides),configs)
+      const mcps=account && await readBinding(profile,account.serverAddress,account.email,'@mcps') || {}
+      // Preserve explicit session choices without promoting old group grants to every session.
+      const workspace=binding?.workspace
+      const effective=binding && effectiveResources({...binding,mcpIds:mcps[workspace]??[]},overrides)
+      await manager.sync(account,workspace,effective && {...effective,skillIds:[]},configs)
+      delete mcps[workspace]
+      await manager.syncMcps(account,mcps,configs)
+      const selections=account && await readBinding(profile,account.serverAddress,account.email,'@skills')
+      await manager.syncSkills(account,selections,configs)
+      return manager.status()
   }
   runtime.refresh=agent=>run(async()=>{
     const manager=activeResources.get(agent)
     if(!manager)throw new Error('会话资源管理尚未就绪')
     return syncAgent(agent,manager,await readAccount())
   })
+  ctx.effect(()=>()=>{delete runtime.refresh})
   async function restoreResources(account) {
     if (!account) return clearResources()
     const configs=new Map()
@@ -391,7 +457,7 @@ async function mountDesktop(ctx,runtime) {
     const timer = setInterval(() => { void run(maintainAccount).catch(() => {}) }, 30_000)
     timer.unref()
     void run(maintainAccount).catch(()=>{})
-    return () => { clearInterval(timer); disposed = true; providers.dispose(); releaseTunnel(); void clearResources() }
+    return () => { clearInterval(timer); disposed = true; providers.dispose(); releaseTunnel(); return clearResources() }
   })
   ctx.inject(['agents','workspaceRegistry'],scope=>{
     function attach(agent) {
@@ -408,7 +474,7 @@ async function mountDesktop(ctx,runtime) {
       if(change.domain==='workspace')void run(async()=>restoreResources(await readAccount())).catch(()=>{})
     },{global:true})
   })
-  ctx.inject(['sessionController', 'workspaceRegistry', 'fileUploads'], remoteCtx => {
+  ctx.inject(remoteServices, remoteCtx => {
     const bridge = mountRemoteConversations(remoteCtx, readAccount, run, instance, prepareSessionModel,
       async (scope,session)=>{
         if (!session) return true
@@ -491,7 +557,7 @@ async function mountDesktop(ctx,runtime) {
   ctx.effect(() => ctx.webServer.register({
     kind:'exact', path:'/api/vacp-plugin/release-preview', auth:'required',
     async handler(req,res,peer) {
-      if (!isDshOwner(ctx.connection,req,peer) || req.headers['x-vacp-account-action']!=='1')
+      if (!isDshOwner(ctx.connection, req, peer) || req.headers['x-vacp-account-action']!=='1')
         return send(res,403,{message:'请在 DSH 所有者会话中检查更新。'})
       if (req.method!=='POST') return send(res,405,{message:'请求方式无效。'})
       let config
@@ -516,6 +582,22 @@ async function mountDesktop(ctx,runtime) {
         return send(res,200,{release})
       } catch { return send(res,502,{message:'更新检查失败，请核对服务地址、证书指纹和网络后重试。'}) }
       finally { bridge?.close() }
+    },
+  }))
+
+  // Only the Desktop shell can choose and install a DSH release. This local
+  // check avoids a full account sync while deciding whether to start a download.
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact', path: '/api/vacp-plugin/desktop-update', auth: 'required',
+    async handler(req,res,peer) {
+      if (!isDshOwner(ctx.connection,req,peer) || req.headers['x-vacp-account-action']!=='1')
+        return send(res,403,{message:'需要 DSH 所有者权限。'})
+      if (req.method!=='GET') return send(res,405,{message:'请求方式无效。'})
+      try {
+        const account=needsModelCatalog() && await savedGrant()
+        if (!account || account.logoutPending) return send(res,200,{state:'inactive'})
+        return send(res,200,{state:isDshIdle(ctx)?'idle':'busy'})
+      } catch { return send(res,503,{message:'无法确认本机任务状态。'}) }
     },
   }))
 
@@ -625,6 +707,45 @@ async function mountDesktop(ctx,runtime) {
   }))
 
   ctx.effect(() => ctx.webServer.register({
+    kind:'exact',path:'/api/vacp-plugin/skill-settings',auth:'required',
+    async handler(req,res,peer) {
+      if(!isDshOwner(ctx.connection,req,peer))return send(res,403,{message:'仅 DSH 所有者可配置资源'})
+      if(!['GET','PUT'].includes(req.method)||(req.method==='PUT'&&req.headers['x-vacp-account-action']!=='1'))
+        return send(res,405,{message:'请求方式无效'})
+      return run(async()=>{
+        try {
+          const account=await readAccount()
+          if(!account)return send(res,401,{message:'请先登录 VACP'})
+          const settings={planner:planner.enabled}
+          for(const key of ['skills','mcps'])
+            settings[key]=await readBinding(profile,account.serverAddress,account.email,'@'+key)??{}
+          if(req.method==='GET')return send(res,200,settings)
+          const {workspace,id,enabled,kind='skills'}=await readJson(req,2048)
+          if(typeof enabled!=='boolean')return send(res,400,{message:'开关参数无效'})
+          if(kind==='planner'){
+            await planner.set(enabled)
+            return send(res,200,{...settings,planner:enabled})
+          }
+          if(!['skills','mcps'].includes(kind)||!workspaceIdPattern.test(workspace??'')||!workspaceIdPattern.test(id??''))
+            return send(res,400,{message:'资源参数无效'})
+          if(enabled){
+            const catalog=await createVacpClient(account.address).listWorkspaceResources(account.token,workspace)
+            if(!catalog[kind].some(item=>item.id===id&&(kind==='mcps'||item.installed)))
+              return send(res,400,{message:'资源未安装或已不可用'})
+          }
+          const selections=settings[kind]
+          const ids=new Set(selections[workspace]??[])
+          if(enabled)ids.add(id);else ids.delete(id)
+          selections[workspace]=[...ids]
+          await writeBinding(profile,account,'@'+kind,selections)
+          await restoreResources(account)
+          return send(res,200,settings)
+        }catch{return send(res,502,{message:'无法保存资源设置，请检查 VACP 连接'})}
+      })
+    },
+  }))
+
+  ctx.effect(() => ctx.webServer.register({
     kind:'exact',path:'/api/vacp-plugin/local-resources',auth:'required',
     async handler(req,res,peer) {
       if (!isDshOwner(ctx.connection,req,peer)) return send(res,403,{message:'仅 DSH 所有者可配置本地资源'})
@@ -639,8 +760,13 @@ async function mountDesktop(ctx,runtime) {
             const binding=entries.some(g=>g.id===group) && await readBinding(profile,account.serverAddress,account.email,group)
             return send(res,200,{groups:entries,binding:binding||null})
           }
-          const {group,workspace,skillIds,mcpIds}=await readJson(req,16384)
+          const {group,workspace,skillIds,mcpIds,expected}=await readJson(req,16384)
           if (!entries.some(g=>g.id===group)) return send(res,400,{message:'请选择已有 DSH 工作区'})
+          if (expected!==undefined) {
+            const current=await readBinding(profile,account.serverAddress,account.email,group)
+            if (JSON.stringify(current)!==JSON.stringify(expected))
+              return send(res,409,{message:'工作区资源已变更，请刷新资源后重试。'})
+          }
           let binding=null
           if (workspace!==null) {
             if(!workspaceIdPattern.test(workspace)) return send(res,400,{message:'工作空间无效'})
@@ -786,7 +912,7 @@ async function mountDesktop(ctx,runtime) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path, auth: 'required',
     async handler(req, res, peer) {
-      if (!isDshOwner(ctx.connection, req, peer)) return send(res, 403, { message: '请在 DSH 所有者会话中管理 VACP 账号。' })
+      if (!isDshOwner(ctx.connection, req, peer)) return send(res, 403, { message: 'DSH 未能确认当前窗口的所有者身份。请在本机 DSH 主窗口重试，或更新 DSH 后重新启动。' })
       if (!['GET', 'POST', 'PUT', 'DELETE'].includes(req.method)) return send(res, 405, { message: '请求方式无效。' })
       const mutation = req.method !== 'GET'
       if (mutation && req.headers['x-vacp-account-action'] !== '1') return send(res, 403, { message: '请求来源无效。' })
@@ -794,7 +920,8 @@ async function mountDesktop(ctx,runtime) {
       if (req.method === 'POST') {
         try {
           loginInput = await readLogin(req)
-        } catch {
+        } catch (error) {
+          if (error.code==='vacp_login_code') return send(res,400,{message:error.message})
           return send(res, 400, { message: '请检查登录信息和服务地址。更换服务地址时，请填写目标 VACP 的证书 SHA-256 指纹。' })
         }
       }

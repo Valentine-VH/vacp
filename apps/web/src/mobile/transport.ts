@@ -20,6 +20,7 @@ type WorkbenchValue = {transport: WorkbenchTransport; compact: boolean; drafts?:
   openRoom?: (id:string)=>void
   returnToSource?: ()=>void
   pullRefresh?: number
+  invalidateDevices?: ()=>void
   chatStream?: import('./chat-completion-stream').ChatCompletionStream}
 export const WorkbenchContext = createContext<WorkbenchValue | null>(null)
 export function useWorkbench() {

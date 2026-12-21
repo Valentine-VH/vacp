@@ -216,7 +216,8 @@ export class SystemController {
     await admin(req)
     const { rows } = await pool.query(`
       SELECT w.id,w.name,count(m.user_id)::int AS "memberCount",
-        max(u.email) FILTER (WHERE m.role='owner') AS "ownerEmail"
+        max(u.email) FILTER (WHERE m.role='owner') AS "ownerEmail",
+        max(u.nickname) FILTER (WHERE m.role='owner') AS "ownerNickname"
       FROM vacp_workspaces w
       LEFT JOIN vacp_members m ON m.workspace_id=w.id
       LEFT JOIN vacp_users u ON u.id=m.user_id

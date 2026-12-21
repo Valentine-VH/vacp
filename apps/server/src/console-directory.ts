@@ -1,12 +1,11 @@
 // Shared by the web navigation and the admin directory. Keep this module data-only.
 export const workspaceSections = [
   { key: 'chat', label: 'Chat', group: '协作', access: '登录用户', description: '新建或继续已授权的 Agent 会话。', keywords: '聊天 对话 消息 DSH' },
-  { key: 'agent-teams', label: 'Team', group: '协作', access: '工作空间成员', description: '与成员和 Agent 群聊、私聊，分派任务。', keywords: '团队 聊天室' },
-  { key: 'projects', label: '项目', group: '协作', access: '工作空间成员', description: '处理待办，跟踪自己发起的任务并验收交付。', keywords: '任务看板 待我处理 个人项目 请求修改 分支 文件版本' },
-  { key: 'workspace', label: '当前空间', group: '空间与资源', access: '登录用户', description: '查看成员角色，管理当前工作空间。', keywords: '权限 所有权 交接 新建 重命名 工作空间设置 空间项目' },
+  { key: 'agent-teams', label: 'Team', group: '协作', access: '工作空间成员', description: '与成员和 Agent 群聊、私聊，分派任务。', keywords: '团队 聊天室 并行协作 重新派发' },
+  { key: 'workspace', label: '当前空间', group: '空间与资源', access: '登录用户', description: '查看成员角色，管理当前工作空间。', keywords: '权限 所有权 交接 新建 重命名 工作空间设置' },
   { key: 'skills', label: 'Skill 技能', group: '空间与资源', access: '工作空间成员', description: '浏览技能库，审核版本并配置空间可用的技能。', keywords: '工具 上传' },
   { key: 'mcp', label: 'MCP 服务', group: '空间与资源', access: '工作空间成员', description: '管理 MCP 服务地址、认证和访问权限。', keywords: '工具 授权' },
-  { key: 'models', label: '模型网关', group: '空间与资源', access: '空间所有者或管理员', description: '配置上游模型、网关密钥和请求频率。', keywords: 'API Key 令牌 限流 TPS' },
+  { key: 'models', label: '模型网关', group: '空间与资源', access: '空间所有者或管理员', description: '管理模型和平台 Key，查看网关 Key 与用量统计。', keywords: 'API Key 令牌 限流 TPS' },
   { key: 'agent', label: 'Agent 设备', group: '设备与接入', access: '工作空间成员', description: '管理客户端登录、Team 执行设备和 DSH 默认资源。', keywords: '授权 标签' },
   { key: 'plugin-market', label: '插件中心', group: '设备与接入', access: '工作空间成员', description: '下载并安装 DeepSeek Harness 或 OpenCode 插件。', keywords: 'DSH 配对 发布 版本' },
   { key: 'apps', label: '移动 App', group: '设备与接入', access: '登录用户', description: '查看已连接的设备，下载 Android 工作台。', keywords: '手机 安卓 APK 配对' },

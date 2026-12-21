@@ -4,7 +4,7 @@ import { once } from 'node:events'
 
 // Only the host knows the upstream Web session. The isolated guest receives
 // an unrelated HttpOnly cookie, bootstrapped by a single navigation header.
-export async function openConsoleBridge(address,{session,origin,expiresAt}) {
+export async function openConsoleBridge(address,{session,origin,expiresAt},instanceId) {
   const upstream=new URL(address)
   const lifetime=Date.parse(expiresAt)-Date.now()
   if (upstream.origin!==address || upstream.protocol!=='http:' || upstream.hostname!=='127.0.0.1' ||
@@ -39,6 +39,11 @@ export async function openConsoleBridge(address,{session,origin,expiresAt}) {
     if (api) {
       headers.cookie='vacp_session='+session
       if (write) headers.origin=origin
+      // Only the authenticated device directory needs this profile's ID.
+      if (instanceId && method==='GET' && /^\/api\/v1\/workspaces\/[\da-f-]+\/agent-plugin-sessions$/i.test(name)
+          && new URL(path,local).searchParams.get('inventory')==='members') {
+        headers['x-vacp-console-instance']=instanceId
+      }
     }
     const target=api?path:'/api/v1/dsh-console/'+(index?'index.html':asset[1])
     const remote=request({hostname:'127.0.0.1',port:upstream.port,path:target,method,headers,agent:false},response=>{

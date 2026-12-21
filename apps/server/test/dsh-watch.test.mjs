@@ -31,15 +31,15 @@ test('two browsers and Android share a follow with independent cache, revocation
     assert.fail(sql)
   })
   const api=new DshConversationsController()
-  async function open(mobile=false,known){
+  async function open(mobile=false,known,branch){
     const headers=mobile?{host:'test.local',authorization:'Bearer vacp_ma_'+'a'.repeat(43),'x-forwarded-proto':'https'}:
       {cookie:'vacp_session='+user[0].repeat(43)}
-    const raw={method:'GET',headers,socket:{remoteAddress:'127.0.0.1'},url:'/api/v1/mobile/app/workspaces/'+workspace+'/dsh-conversations/'+id+'/shared/stream'}
+    const raw={method:'GET',headers,socket:{remoteAddress:'127.0.0.1'},url:'/api/v1/mobile/app/workspaces/'+workspace+'/dsh-conversations/'+id+'/shared/'+(branch?'subagents/'+branch+'/':'')+'stream'}
     if(mobile) rewriteMobileUrl(raw)
     const out=Object.assign(new EventEmitter(),{data:[],writeHead(){},flushHeaders(){},
       write(s){if(s.startsWith('data: '))this.data.push(JSON.parse(s.slice(6)))},
       end(){this.writableEnded=true;this.emit('close')}})
-    await api.stream({raw,headers},{raw:out,hijack(){}},workspace,id,'shared',known)
+    await api.stream({raw,headers},{raw:out,hijack(){}},workspace,id,'shared',known,branch)
     return out
   }
   const a=await open()
@@ -86,5 +86,38 @@ test('two browsers and Android share a follow with independent cache, revocation
   guest.emit('close')
   late.emit('close')
   assert.deepEqual(sent[5],{type:'unwatch',id:sent[4].id})
+  assert.equal(device.watches.size,0)
+  await assert.rejects(open(false,undefined,'child'),{status:409})
+  device.subagents=true
+  for (const path of ['shared','a..b','a.a','a.shared','session-vacp-team-secret','a.b.c.d.e.f.g.h.i'])
+    await assert.rejects(open(false,undefined,path),{status:400})
+  const parent=await open(),child=await open(false,undefined,'a'),nested=await open(false,undefined,'a.b')
+  assert.equal(device.watches.size,3)
+  assert.equal(sent[7].owner,false)
+  assert.equal(sent[8].branch,'a.b')
+  const childWatch=device.watches.get(sent[7].id)
+  childWatch.emit({type:'snapshot',messages:[{seq:1,role:'user',text:'hello'}],draft:''})
+  assert.notEqual(child.data[0].messages[0].cacheTag,a.data[0].messages[0].cacheTag)
+  assert.equal(parent.data.length+nested.data.length,0)
+  let now=1000
+  t.mock.method(Date,'now',()=>now)
+  const current={id:'a',mode:'one-shot',status:'running',duration:6000,
+    runs:[{start:100,end:200},{start:900,end:1000,live:true}]}
+  childWatch.emit({type:'subagents',items:[],current})
+  childWatch.emit({type:'subagents',measuredAt:1000,items:[{...current,id:'b',status:'completed',runs:[{start:50,end:300}]}],current})
+  now+=5000
+  const joined=await open(false,undefined,'a')
+  assert.equal(joined.data.length,2)
+  assert.equal(joined.data[1].current.duration,11000)
+  assert.deepEqual(joined.data[1].current.runs,[{start:100,end:200},{start:900,end:6000,live:true}])
+  assert.equal(joined.data[1].measuredAt,6000)
+  assert.equal(joined.data[1].items[0].runs[0].end,300)
+  assert.equal(child.data.at(-1).current.runs[1].end,1000)
+  assert.equal(joined.data[1].items[0].duration,6000)
+  assert.equal(child.data.at(-1).current.duration,6000)
+  device.sessions.clear()
+  t.mock.timers.tick(5000)
+  await setImmediate()
+  assert.ok(parent.writableEnded && child.writableEnded && nested.writableEnded)
   assert.equal(device.watches.size,0)
 })

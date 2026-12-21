@@ -38,6 +38,14 @@ async function channel(t,ack=true) {
       this.receive({type:'welcome',v:1,...(ack && {teamResultAck:true})})
       await setImmediate()
     }
+    async advance(ms){
+      while (ms>10_000) {
+        t.mock.timers.tick(10_000)
+        await this.beat()
+        ms-=10_000
+      }
+      t.mock.timers.tick(ms)
+    }
     async beat(){this.receive({type:'heartbeat'});await setImmediate()}
     ack({id,lease}){this.receive({type:'team-result-ack',id,lease})}
     close(code=1006) {
@@ -66,6 +74,24 @@ async function channel(t,ack=true) {
       try {
         yield {type:'snapshot',records:[]}
         yield {type:'event',event:{type:'user/message',data:{source:{rpcId:request.requestId}}}}
+        if (state.mode.startsWith('wait')) {
+          if (state.mode!=='wait-empty')
+            yield {type:'event',event:{type:'assistant/message',data:{content:[{type:'text',text:'阶段进度'},{type:'tool-call',name:'wait_agent'}]}}}
+          yield {type:'event',event:{type:'tool/call',data:{callId:'w',name:'wait_agent'}}}
+          if (state.mode==='wait-local' || state.mode==='wait-328') {
+            await new Promise(resolve=>{
+              state.resume=resolve
+              if (state.mode==='wait-328') setTimeout(resolve,328_000)
+            })
+          }
+          const message={source:{callId:state.mode==='wait-other'?'other':'w'},
+            content:[{type:'text',text:JSON.stringify({timedOut:state.mode!=='wait-ready'})}]}
+          yield {type:'event',event:{type:'tool/result',data:{message}}}
+          if (state.mode!=='wait-complete') {
+            yield {type:'event',event:{type:'turn/end',data:{reason:{kind:'blocked'}}}}
+            return
+          }
+        }
         if (state.mode==='interrupt') {
           await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}))
           signal.throwIfAborted()
@@ -103,7 +129,7 @@ async function channel(t,ack=true) {
       ...(mode==='file' && {outputLimits:{enabled:true,maxFiles:1,maxTotalKiB:256}})}
     const {runs,finished}=state
     current().receive(job)
-    await until(()=>mode==='interrupt'?state.runs>runs:state.finished>finished)
+    await until(()=>['wait-local','wait-328'].includes(mode)?!!state.resume:mode==='interrupt'?state.runs>runs:state.finished>finished)
     return job
   }
   async function reconnect(ack=true) {
@@ -255,3 +281,65 @@ for (const code of [1008,4001,'explicit']) {
     assert.equal(socket.results.length,1)
   })
 }
+
+test('blocked wait timeout preserves a marked partial summary across replay',async t=>{
+  const {socket,run,reconnect}=await channel(t)
+  await run('wait-timeout')
+  const [result]=socket.results
+  assert.equal(result.incomplete,true)
+  assert.equal(result.reason,'wait-agent-timeout')
+  assert.match(result.text,/未完成.*\n阶段进度/)
+  assert.deepEqual((await reconnect()).results[0],result)
+})
+
+test('only a correlated timeout followed by blocked produces an incomplete result',async t=>{
+  const {socket,run}=await channel(t)
+  for (const mode of ['wait-ready','wait-other','wait-complete','wait-empty']) {
+    const job=await run(mode)
+    const result=socket.results.at(-1)
+    if (mode==='wait-empty') assert.match(result.text,/未完成.*\n暂无/)
+    else {
+      assert.equal(result.incomplete,undefined)
+      if (mode==='wait-complete') assert.equal(result.text,'done')
+      else assert.equal(result.reason,'turn-failed')
+    }
+    socket.ack(job)
+  }
+})
+
+test('a 328s native turn survives the 300s wait boundary',async t=>{
+  const {socket,run,state}=await channel(t)
+  const job=await run('wait-328')
+  await socket.advance(300_000)
+  socket.receive(job)
+  await setImmediate()
+  assert.equal(socket.results.length,0)
+  await socket.advance(28_000)
+  await until(()=>socket.results.length===1)
+  assert.match(socket.results[0].text,/本轮受阻.*\n阶段进度/)
+  assert.equal(state.runs,1)
+})
+
+test('local deadline publishes before stream cleanup and replacement leases do not repeat work',async t=>{
+  const {socket,run,state}=await channel(t)
+  const job=await run('wait-local')
+  await socket.advance(345_000)
+  await until(()=>socket.results.length===1)
+  const [partial]=socket.results
+  assert.equal(state.finished,0)
+  assert.equal(partial.reason,'wait-agent-timeout')
+  assert.equal(partial.incomplete,true)
+  assert.match(partial.text,/未完成.*插件时限.*\n阶段进度/)
+  socket.ack(job)
+  state.resume()
+  await until(()=>state.finished===1)
+  assert.equal(socket.results.length,1)
+  socket.receive(job)
+  const replacement={...job,lease:randomUUID()}
+  socket.receive(replacement)
+  await until(()=>socket.results.length===2)
+  assert.equal(socket.results[1].lease,replacement.lease)
+  assert.equal(socket.results[1].text,partial.text)
+  assert.equal(socket.results[1].incomplete,true)
+  assert.equal(state.runs,1)
+})

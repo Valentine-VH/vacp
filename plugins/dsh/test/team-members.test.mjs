@@ -148,8 +148,32 @@ test('fixed members resume their own session, tasks share the room directory wit
   await run(perTask)
   assert.deepEqual([...new Set(sessions.map(s=>s.cwd))],[join(base,'vacp-team','rooms',workspace,roomId)])
   assert.equal(new Set(sessions.map(s=>s.sessionId)).size,4)
+  const projectId=randomUUID()
+  const scoped={...perTask,projectId,projectSessionKey:'p-'+createHash('sha256')
+    .update([workspace,roomId,fixed.targetAgentId,projectId].join(':')).digest('hex')}
+  await run(scoped)
+  await run(scoped)
+  assert.equal(prompts.at(-1).sessionId,teamSessionPrefix+scoped.projectSessionKey)
+  assert.equal(prompts.at(-2).sessionId,prompts.at(-1).sessionId)
+  await assert.rejects(run({...scoped,projectId:randomUUID()}),/Invalid Team project/)
+  await assert.rejects(run({...scoped,targetAgentId:randomUUID()}),/Invalid Team project/)
   const reviewer={...fixed,targetAgentId:randomUUID(),duty:'reviewer'}
+  let selected
+  const legacy={set(session,preset){selected={session,preset}},current(session){
+    assert.equal(session,selected.session)
+    return selected.preset
+  }}
+  await run(reviewer,legacy,{preset:'danger-full-access'})
+  assert.equal(selected.preset,'read-only')
+  await run(fixed,{setPreset:async ({preset})=>({currentValue:preset})})
   const before=prompts.length
+  const denied={code:'VACP_TEAM_PERMISSION'}
+  await assert.rejects(run(fixed,{...legacy,current:()=> 'danger-full-access'}),denied)
+  await assert.rejects(run(fixed,{...legacy,setPreset:()=>({currentValue:'auto'})}),denied)
+  await assert.rejects(run(fixed,{...legacy,setPreset(){throw Error('unsupported')}}),denied)
+  await assert.rejects(run(fixed,{setPreset:({preset})=>({currentValue:preset}),current:()=> 'auto'}),denied)
+  await assert.rejects(run(fixed,legacy,{preset:'unknown'}),denied)
+  assert.equal(selected.preset,'workspace-write')
   await assert.rejects(run(reviewer,{}),/read-only/)
   await assert.rejects(run(fixed,{}, {preset:'auto'}),/preset auto/)
   assert.equal(prompts.length,before)

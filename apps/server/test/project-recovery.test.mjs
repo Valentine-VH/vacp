@@ -105,6 +105,8 @@ test('project reviews, uncertain results and lease-bound recovery', {
   await t.test('only matching legacy briefs migrate, including auto-tracked Team messages',async()=>{
     const direct=await api.send(req,space,roomId,{agentId,content:'Original'})
     await finish(await claim())
+    // Recreate a pre-retirement delivery explicitly. Team no longer tracks new messages.
+    await api.addTask(req,space,{roomId,messageId:direct.id})
     const match=await create(),changed=await create(),retry=await create()
     const embedded=(await api.addTask(req,space,{...draft,context:'initial\n\n本次要求\nembedded'})).id
     for (const id of [match,changed,retry,embedded]) {await send(id);await finish(await claim())}
@@ -167,6 +169,33 @@ test('project reviews, uncertain results and lease-bound recovery', {
     }
     assert.equal(await counts(),previous+1)
     await assert.rejects(close(id,round.id),{status:409})
+    const another=await create()
+    await send(another)
+    const partial=await claim()
+    assert.equal(partial.context.projectId,another)
+    assert.notEqual(partial.context.projectSessionKey,job.context.projectSessionKey)
+    push({type:'team-result',id:partial.id,lease:partial.lease,status:'completed',
+      text:'partial summary',incomplete:true,reason:'wait-agent-timeout'})
+    assert.equal((await receive()).id,partial.id)
+    const interrupted=await read(another)
+    assert.equal(interrupted.status,'failed')
+    assert.match(interrupted.runtimeError,/子 Agent 超时/)
+    assert.equal(interrupted.messages[0].agentReply,'partial summary')
+    assert.equal(await counts(),previous+1)
+    await send(another,2)
+    const retry=await claim()
+    assert.equal(retry.context.projectSessionKey,partial.context.projectSessionKey)
+    await finish(retry)
+    await update(another,3,'accept')
+  })
+
+  await t.test('ordinary Team delivery still accepts a matching late lease without a board',async()=>{
+    const msg=await api.send(req,space,roomId,{agentId,content:'Late delivery'})
+    const job=await claim()
+    await expire(job)
+    await finish(job,'late without board')
+    const saved=await pool.query('SELECT m.project_task_id,t.result FROM vacp_chat_messages m JOIN vacp_mock_tasks t ON t.id=m.task_id WHERE m.id=$1',[msg.id])
+    assert.deepEqual(saved.rows[0],{project_task_id:null,result:'late without board'})
   })
 
   await t.test('a missing parallel child holds the summary and can still report back',async()=>{
@@ -249,6 +278,38 @@ test('project reviews, uncertain results and lease-bound recovery', {
     await finish(child)
     assert.equal((await read(id)).status,'failed')
     assert.ok((await checkCounts()).issues>0)
+  })
+
+  await t.test('project retries retain the member session and delegate with independent keys',async()=>{
+    await api.settings(req,space,roomId,{replyMode:'leader',leaderId:agentId})
+    const {id:projectId}=await api.addProject(req,space,{name:'First'})
+    const {id}=await api.addTask(req,space,{...draft,projectId})
+    const key=member=>'p-'+digest([space,roomId,member,projectId].join(':'))
+    await send(id,1,{projectId:uuid()})
+    const root=await claim()
+    assert.equal(root.context.projectSessionKey,key(agentId))
+    assert.deepEqual(root.context.history,[])
+    await delegateTeamDshTask(node,root.id,root.lease,[{targetAgentId:peer,input:'test'}])
+    const child=await claim()
+    assert.equal(child.context.projectSessionKey,key(peer))
+    assert.equal(child.context.targetAgentId,peer)
+    await finish(child)
+    const resumed=await claim()
+    assert.equal(resumed.id,root.id)
+    await finishTeamDshTask(node,resumed.id,'done',null,'session-vacp-team-'+key(agentId),resumed.lease)
+    const stored=await pool.query('SELECT team_context FROM vacp_mock_tasks WHERE id=$1',[root.id])
+    assert.equal(stored.rows[0].team_context.nativeSessionId,'session-vacp-team-'+key(agentId))
+    await send(id,2)
+    const retry=await claim()
+    assert.equal(retry.context.projectSessionKey,key(agentId))
+    await finish(retry)
+    const other=await api.addProject(req,space,{name:'Other'})
+    await update(id,3,'edit',{...draft,projectId:other.id})
+    await send(id,4)
+    const moved=await claim()
+    assert.notEqual(moved.context.projectSessionKey,key(agentId))
+    assert.deepEqual(moved.context.quotedMessages,[])
+    await finish(moved)
   })
 
   await t.test('replaying an expired delegation cannot start new child work',async()=>{

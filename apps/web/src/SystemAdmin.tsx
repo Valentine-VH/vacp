@@ -1,3 +1,4 @@
+import {MemberName} from './components/MemberName'
 import { useEffect, useState } from 'react'
 import { Alert, Button, Card, Form, Input, InputNumber, Modal, Popconfirm, Space, Spin, Switch, Table, Tabs, Tag } from 'antd'
 import { ArrowRightOutlined, CheckCircleOutlined, DatabaseOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
@@ -14,7 +15,7 @@ export const platformRoleLabel = (role: PlatformRole) => ({super_admin:'超管',
 type CacheRow={id:string;name:string;quotaMiB:number;ttlHours:number;usedBytes:number;files:number}
 type Section = typeof systemSections[number]['key']
 type User = {id:string;email:string;nickname:string|null;platformRole:PlatformRole;workspaceCount:number}
-type Workspace = {id:string;name:string;ownerEmail:string|null;memberCount:number}
+type Workspace = {id:string;name:string;ownerEmail:string|null;ownerNickname?:string|null;memberCount:number}
 type Role = {id:string;scope:string;name:string;description:string;count:number}
 type Menu = {id:string;name:string;group:string;access:string}
 type Status = {database:string;users:number;workspaces:number;superAdmins:number}
@@ -145,12 +146,11 @@ function SystemDirectory({ section, api, userId, permissions, onSelfChanged }:Sy
       ]}/>}
     {section==='system-workspaces' && <Table<Workspace> rowKey="id" size="small" scroll={{x:500}} loading={busy} dataSource={spaces} columns={[
       {title:'工作空间',dataIndex:'name'},
-      {title:'所有者',dataIndex:'ownerEmail',render:(value:string|null)=>value ?? '—'},
+      {title:'所有者',render:(_,row)=>row.ownerEmail?<MemberName person={{nickname:row.ownerNickname,email:row.ownerEmail}} showEmail/>:'—'},
       {title:'成员数',dataIndex:'memberCount'},
     ]} />}
     {section==='system-users' && <Table<User> rowKey="id" size="small" scroll={{x:700}} loading={busy} dataSource={users} columns={[
-      {title:'邮箱',dataIndex:'email'},
-      {title:'昵称',dataIndex:'nickname',render:(value:string|null)=>value||'—'},
+      {title:'用户',render:(_,row)=><MemberName person={row} showEmail/>},
       {title:'平台角色',dataIndex:'platformRole',render:(role:PlatformRole)=><Tag color={role==='super_admin'?'purple':undefined}>{platformRoleLabel(role)}</Tag>},
       {title:'工作空间数',dataIndex:'workspaceCount'},
       {title:'操作',render:(_,row)=><Space wrap>
