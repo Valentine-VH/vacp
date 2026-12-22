@@ -14,14 +14,11 @@ type ImportRequest = { source: 'skillhub' | 'clawhub'; owner: string; slug: stri
 type Release = Omit<Content, 'content'> & { id: string; version: string; publisher: string; installed: boolean; origin?: Origin | null; ownedByWorkspace?:boolean }
 type RepositoryEntry = Draft|Release
 const sourceName=(origin?:Origin|null)=>origin?.kind==='clawhub'?'ClawHub':origin?.kind==='skillhub'?'SkillHub':'自有'
-const planner = {
-  id:'builtin:codex-plan', builtin:true, name:'codex-plan', version:'B64+',
-  description:'本机 Codex 规划任务，DSH 执行，可选 Codex 终审。'
-} as const
-type SkillRow = RepositoryEntry | typeof planner
-const rowSource=(row:SkillRow)=>'builtin' in row?'DSH 内置':sourceName(row.origin)
+type Official = { id:string; name:string; description:string; version:string; source:'official'; digest:string }
+type SkillRow = RepositoryEntry | Official
+const rowSource=(row:SkillRow)=>'source' in row?'官方仓库':sourceName(row.origin)
 type RepositorySource = ReturnType<typeof rowSource>
-type Repository = { drafts: Draft[]; installed: (Release & { skillId:string; content: string | null; reviewStatus: string })[] }
+type Repository = { official?:Official[]; drafts: Draft[]; installed: (Release & { skillId:string; content: string | null; reviewStatus: string })[] }
 type ScanReport = { engine: string; findings: { severity: string; rule: string; line: number | null }[] }
 type ReviewMode = 'auto'|'manual'
 type Review = { id: string; name: string; version: string; status: string; content: string; digest: string | null; canApprove: boolean; reason: string | null; scanStatus: string | null; scanReport: ScanReport | null; scanError: string | null; reviewMode:ReviewMode; decisionSource:'scanner'|'human'|null; installRequested:boolean }
@@ -289,11 +286,11 @@ export function Skills({ id, writable, api }: { id: string; writable: boolean; a
   const visible = market.filter(release => [release.name, release.description, release.publisher, release.version]
     .some(value => value.toLowerCase().includes(query.trim().toLowerCase())))
 
-  const repositoryEntries:SkillRow[] = [planner,...repository.drafts,...market.filter(release=>release.ownedByWorkspace===false)]
+  const repositoryEntries:SkillRow[] = [...(repository.official??[]),...repository.drafts,...market.filter(release=>release.ownedByWorkspace===false)]
   const needle=repositoryQuery.trim().toLocaleLowerCase()
   const filteredRepository=repositoryEntries.filter(row=>
     (repositorySource==='all'||rowSource(row)===repositorySource) &&
-    (!needle||[row.name,row.description,rowSource(row),'builtin' in row?undefined:row.origin?.label].some(value=>value?.toLocaleLowerCase().includes(needle))))
+    (!needle||[row.name,row.description,rowSource(row),'source' in row?undefined:row.origin?.label].some(value=>value?.toLocaleLowerCase().includes(needle))))
   const counters = [
     { key:'repository', label:'仓库条目', value:repositoryEntries.length },
     ...(writable ? [{ key:'reviews', label:'待处理版本', value:reviews.filter(item => item.status === 'pending').length }] : []),
@@ -306,7 +303,7 @@ export function Skills({ id, writable, api }: { id: string; writable: boolean; a
             <Input aria-label="搜索仓库技能" placeholder="搜索名称或描述" allowClear
               value={repositoryQuery} onChange={event=>setRepositoryQuery(event.target.value)} />
             <Select<RepositorySource|'all'> aria-label="按来源筛选" value={repositorySource} onChange={setRepositorySource}
-              options={[{value:'all',label:'全部来源'},...(['DSH 内置','ClawHub','SkillHub','自有'] as const).map(label=>({value:label,label}))]} />
+              options={[{value:'all',label:'全部来源'},...(['官方仓库','ClawHub','SkillHub','自有'] as const).map(label=>({value:label,label}))]} />
           </Space>
           {writable && <Space wrap>
             <Upload accept=".zip,application/zip" showUploadList={false} disabled={busy}
@@ -328,14 +325,14 @@ export function Skills({ id, writable, api }: { id: string; writable: boolean; a
           { title:'版本',width:106,render:(_,row)=>!('content' in row) ? row.version
             : row.installedVersion??row.versions[0]??row.origin?.version??'—' },
           { title:'状态',width:126,render:(_,row)=>{
-            if('builtin' in row)return <Tag color="blue">设备端管理</Tag>
+            if('source' in row)return <Tag color="blue">设备端管理</Tag>
             const status=repositoryStatus(row)
             return <Tag color={status.color}>{status.text}</Tag>
           } },
-          { title:'操作',width:174,render:(_,row)=>'builtin' in row?
+          { title:'操作',width:174,render:(_,row)=>'source' in row?
             <Button type="link" size="small" onClick={()=>Modal.info({
               title:'使用 codex-plan',okText:'知道了',content:<>
-                <p>请在运行 DSH 的设备上安装 Node.js 20+ 并登录 Codex CLI。构建 66 起，在 DSH 的 VACP → 技能仓库中启停，无需绑定工作区。</p>
+                <p>请在运行 DSH 的设备上安装 Node.js 20+ 并登录 Codex CLI。使用构建 67 或更新的 DSH 插件，在 VACP → 技能仓库中点击「下载并启用」，无需绑定工作区。</p>
                 <p>在 DSH 会话中发送以下指令，再补充你的任务。</p>
                 <Typography.Paragraph copyable>用 codex-plan 规划并施工</Typography.Paragraph>
                 <p>选择模型并检测可用性后，确认是否需要终审。检测、规划和终审会使用本机 Codex 额度。</p>

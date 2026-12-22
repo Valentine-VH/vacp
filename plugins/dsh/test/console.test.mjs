@@ -451,11 +451,11 @@ test('skill, planner and MCP switches work independently without DSH group bindi
       if(url.includes('/skill-settings')){
         if(method==='PUT'){
           skillSaves.push(body)
-          skillSettings={...skillSettings,[body.kind]:body.kind==='planner'?body.enabled:{[body.workspace]:body.enabled?[body.id]:[]}}
+          skillSettings={...skillSettings,[body.kind]:{...skillSettings[body.kind],[body.id==='p'?'official':body.workspace]:body.enabled?[body.id]:[]}}
         }
         return skillSettings
       }
-      if(url.includes('/resources?'))return {skills:[{id:'s',installed:true,name:'Skill'}],mcps:[{id:'m',name:'MCP'}]}
+      if(url.includes('/resources?'))return {official:[{name:'codex-plan',id:'p',source:'official'}],skills:[{id:'s',installed:true,name:'Skill'}],mcps:[{id:'m',name:'MCP'}]}
       if(method==='PUT')saves.push(body)
       return {groups:[{id:'g',title:'Work'}],binding:saves.at(-1)??null}
     }
@@ -475,16 +475,17 @@ test('skill, planner and MCP switches work independently without DSH group bindi
     walk(root)
     return nodes
   }
-  assert.ok(view('skills',[]).includes('codex-plan'))
-  assert.ok(view().includes('codex-plan'))
+  assert.ok(!view('skills',[]).includes('codex-plan'))
+  view()
   await nextTurn()
+  assert.ok(view().includes('codex-plan'))
   assert.equal(view().filter(n=>n.type==='select').length,1)
   assert.ok(!view().includes('DSH 工作区'))
   const toggle=(kind,name)=>view(kind).find(n=>n.props?.role==='switch'&&n.props['aria-label']===name).props
   await toggle('skills','Skill').onChange()
   assert.equal(toggle('skills','Skill').checked,true)
   await toggle('skills','codex-plan').onChange()
-  assert.equal(toggle('skills','codex-plan').checked,false)
+  assert.equal(toggle('skills','codex-plan').checked,true)
   assert.equal(view('mcps').filter(n=>n.type==='select').length,1)
   await toggle('mcps','MCP').onChange()
   assert.equal(toggle('mcps','MCP').checked,true)
@@ -492,5 +493,5 @@ test('skill, planner and MCP switches work independently without DSH group bindi
   assert.equal(toggle('skills','Skill').checked,false)
   assert.equal(toggle('mcps','MCP').checked,true)
   assert.equal(saves.length,0)
-  assert.deepEqual(skillSaves.map(s=>s.kind),['skills','planner','mcps','skills'])
+  assert.deepEqual(skillSaves.map(s=>s.kind),['skills','skills','mcps','skills'])
 })

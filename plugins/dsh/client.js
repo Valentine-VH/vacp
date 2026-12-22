@@ -252,28 +252,20 @@ window.__ModuleLoader__.load({
         }).catch(error=>{if(!abort.signal.aborted)notice(error.message)})
         return ()=>abort.abort()
       },[revision])
-      function action(item,builtin=false){
-        if(kind==='skills'&&!builtin&&!item.installed)return null
-        const selected=builtin ? state?.planner!==false : !!state?.[kind]?.[workspace]?.includes(item.id)
-        return h('input',{type:'checkbox',role:'switch',className:'vacp-chat-switch',
+      function action(item){
+        if(kind==='skills'&&item.source!=='official'&&!item.installed)return null
+        const selected=!!state?.[kind]?.[item.source==='official'?'official':workspace]?.includes(item.id)
+        const control=h('input',{type:'checkbox',role:'switch',className:'vacp-chat-switch',
           disabled:busy||!state,checked:selected,'aria-label':item.name,onChange:async()=>{
             saving(true);notice('')
             try{
-              const body=builtin?{kind:'planner',enabled:!selected}:{kind,workspace,id:item.id,enabled:!selected}
+              const body={kind,workspace,id:item.id,enabled:!selected}
               set(await request('PUT',body,undefined,url))
             }catch(error){notice(error.message)}finally{saving(false)}
           }})
+        return item.source==='official'?h('label',null,selected?'已启用':'下载并启用',control):control
       }
       return {action,busy,controls:message&&h('p',{role:'status'},message)}
-    }
-
-    function BuiltinPlanner({action}) {
-      return h('div',{className:'vacp-card'},
-        h('div',{style:{display:'flex',alignItems:'center',gap:'8px'}},
-          h('strong',null,'codex-plan'),h('span',{className:'vacp-role',style:{flex:1}},'VACP 内置'),
-          action({name:'codex-plan'},true)),
-        h('p',null,'在 DSH 对话中输入「用 codex-plan 规划并施工」。'),
-        h('p',{className:'vacp-muted'},'选择本机 Codex 模型 → 检测可用性 → 确认是否终审 → DSH 执行。需要已登录的 Codex CLI 和 Node.js。'))
     }
 
     function skillRepositoryStatus(item) {
@@ -363,12 +355,12 @@ window.__ModuleLoader__.load({
         }
       }
 
-      if (!workspace) return kind==='skills' ? h(BuiltinPlanner,{action:defaults.action}) : h('p', { className: 'vacp-card vacp-muted' }, '此账号暂时没有可用的工作空间。')
+      if (!workspace) return h('p', { className: 'vacp-card vacp-muted' }, '此账号暂时没有可用的工作空间。')
       const skills = kind === 'skills'
       const repository = kind === 'plugins'
       const visible = active?.repository === repository ? active : null
       const data = visible?.data
-      const items = data && (repository ? data : skills ? [...(data.skills ?? []), ...(data.skillDrafts ?? [])] : data.mcps)
+      const items = data && (repository ? data : skills ? [...(data.official??[]), ...(data.skills ?? []), ...(data.skillDrafts ?? [])] : data.mcps)
       const label = repository ? '插件仓库' : skills ? '技能仓库' : 'MCP 仓库'
       const empty = repository ? '该工作空间暂无可用插件。' : skills ? '此工作空间暂无额外技能。' : '该空间暂无已启用的 MCP 服务。'
 
@@ -403,15 +395,14 @@ window.__ModuleLoader__.load({
           h('div', { className: 'vacp-workspace-name' },
             h('strong', null, item.name),
             skills && h('span', { className: 'vacp-role' }, ' · ' +
-              (item.source==='clawhub'?'ClawHub':item.source==='skillhub'?'SkillHub':'自有') +
+              (item.source==='official'?'VACP 仓库':item.source==='clawhub'?'ClawHub':item.source==='skillhub'?'SkillHub':'自有') +
               (item.version?' · '+item.version:'')),
             skills && item.description && h('p', { className: 'vacp-muted' }, item.description)),
-          h('span', { className: 'vacp-role' }, skills ? skillRepositoryStatus(item) : authLabels[item.auth] ?? 'MCP'),defaults.action(item))
+          h('span', { className: 'vacp-role' }, skills ? item.source==='official'?null:skillRepositoryStatus(item) : authLabels[item.auth] ?? 'MCP'),defaults.action(item))
       }
 
       return h('section', { className: 'vacp-resource-list', 'aria-label': label },
         h('h2', null, label),
-        skills && h(BuiltinPlanner,{action:defaults.action}),
         h('div', { className: 'vacp-resource-toolbar' },
           h('label', { className: 'vacp-field' },
             h('span', null, '工作空间'),
@@ -1230,7 +1221,7 @@ window.__ModuleLoader__.load({
       return h('div',{className:'vacp-startup-row'},
         h('span',null,h('strong',null,'本机 Codex',info?.version?' · '+info.version:''),
           h('small',{className:'vacp-muted',role:'status'},description),
-          h('small',{className:'vacp-muted'},'内置技能 codex-plan · 在对话中说「用 codex-plan 规划并施工」。选择模型并检测通过后，再确认是否由 Codex 终审。')),
+          h('small',{className:'vacp-muted'},'在技能仓库下载并启用 codex-plan · 在对话中说「用 codex-plan 规划并施工」。选择模型并检测通过后，再确认是否由 Codex 终审。')),
         h(Button,{variant:'outline',disabled:!info,onClick:()=>{setInfo(null);refresh(n=>n+1)}},info?'重新检测':'检测中…'))
     }
 

@@ -4,34 +4,25 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {Readable} from 'node:stream'
-import {runPlanner} from '../codex-plan.js'
-import {apply,registerPlanner} from '../host.js'
+import {runPlanner} from '../../../apps/server/src/codex-plan/plan.mjs'
+import {repositorySkill,officialId} from '../repository-download.js'
+import pkg from '../../../apps/server/src/planner-package.json' with {type:'json'}
 import manifest from '../package.json' with {type:'json'}
 
-test('VACP registers codex-plan for DSH without needing a remote account',async t=>{
+test('planner requires an explicit verified repository download and caches the package',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'vacp-planner-'))
   t.after(()=>rm(dir,{recursive:true,force:true}))
-  const skills=[]
-  let ready
-  const ctx={profileContext:{dir},effect(){},skills:{register(s){skills.push(s);return ()=>skills.pop()}},
-    inject(names,fn){
-      if(names.length===1 && names[0]==='profileContext')ready=fn(ctx)
-      if(names.includes('skills'))fn(ctx)
-    }}
-  apply(ctx)
-  await ready
-  assert.equal(skills.length,1)
-  skills.pop()
-  const planner=await registerPlanner(ctx)
-  assert.equal(skills.length,1)
-  await planner.set(false)
-  assert.equal(skills.length,0)
-  const restored=await registerPlanner(ctx)
-  assert.equal(skills.length,0)
-  await restored.set(true)
-  assert.equal(skills.length,1)
-  assert.equal(skills[0].name,'codex-plan')
-  assert.ok(manifest.files.includes('codex-plan.js') && manifest.files.includes('codex-skill.js'))
+  assert.ok(!manifest.files.some(f=>/^codex-/.test(f)))
+  assert.equal(await repositorySkill(dir),undefined)
+  const client={connectWorkspace:async()=>({accessToken:'ticket',expiresAt:new Date(Date.now()+60000)}),
+    getSkill:async(token,id)=>{assert.equal(token,'ticket');return {id,content:'tampered'}}}
+  const account={token:'repo-test'}
+  await assert.rejects(repositorySkill(dir,client,account,'space'),/校验/)
+  client.getSkill=async()=>({id:officialId,content:JSON.stringify(pkg)})
+  const skill=await repositorySkill(dir,client,account,'space')
+  assert.equal(skill.name,'codex-plan')
+  assert.match(skill.content,/plan.mjs/)
+  assert.deepEqual(await repositorySkill(dir),skill)
 })
 
 test('model confirmation, probe, review choice and single use tickets',async()=>{

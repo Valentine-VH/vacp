@@ -1,3 +1,4 @@
+import {plannerRelease,plannerDownload} from './official-skills.js'
 import { All, BadRequestException, Body, ConflictException, Controller, Get, Header, NotFoundException, Param, Post, Put, Query, Req, Res } from '@nestjs/common'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingHttpHeaders, ServerResponse } from 'node:http'
@@ -226,6 +227,7 @@ export class AgentPluginConfigController {
   @Header('Cache-Control','no-store')
   async skill(@Req() req:PluginRequest,@Param('id') id:string) {
     const session=await requirePluginSession(req)
+    if(session.accountId && session.plugin==='dsh' && id===plannerRelease.id)return plannerDownload
     if (!uuid.test(id)) throw new NotFoundException()
     const {rows:[skill]}=await pool.query(`
       SELECT r.id,r.name,r.version,r.digest,r.description,r.content

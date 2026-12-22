@@ -15,7 +15,7 @@ import { createWorkspaceResources, workspaceIdPattern } from './workspace-resour
 import { discoverRotatedPin, presetVacpAddress, restoreSavedGrant, startEncryptedTransport, transportConfig } from './encrypted-transport.js'
 import { isDshOwner } from './owner.js'
 import { localCodexStatus } from './local-codex.js'
-import { codexSkill } from './codex-skill.js'
+import {officialId,repositorySkill} from './repository-download.js'
 import { startRuntime } from './runtime-update.js'
 import { desktopLauncher,desktopStartup } from './desktop-startup.js'
 import manifest from './package.json' with { type: 'json' }
@@ -84,7 +84,7 @@ function serviceAlias(value) {
 
 const commandHelp = [
   '/vacp help — 查看用法',
-  '内置技能 codex-plan — 选模型、检测可用性、确认是否终审后，由 Codex 规划、DSH 执行',
+  '仓库技能 codex-plan — 选模型、检测可用性、确认是否终审后，由 Codex 规划、DSH 执行',
   '/vacp status — 查看登录状态及本会话的资源配置',
   '/vacp <skill|mcp> enable <ID> | disable <ID> — 在本会话启停自动使用',
   '/vacp <skill|mcp> list | search <关键词> | use <ID> [任务或工具及参数]',
@@ -94,7 +94,6 @@ const commandHelp = [
 
 export function apply(ctx) {
   const runtime={}
-  if (!ctx.get?.('webServer')) ctx.inject(['profileContext'],async scope=>{await registerPlanner(scope)})
   const launch=scope=>typeof scope.plugin==='function'
     ? startRuntime(scope,mountRuntime,manifest,undefined,runtime)
     : mountRuntime(scope,undefined,runtime)
@@ -137,32 +136,17 @@ export function apply(ctx) {
   })
 }
 
-export async function registerPlanner(ctx) {
-  const local={serverAddress:'http://localhost',email:'@local'}
-  const profile=ctx.profileContext.dir
-  let enabled=await readBinding(profile,local.serverAddress,local.email,'@planner')!==false
-  let refresh
+export async function mountRuntime(ctx,replace,runtime={}) {
+  let selectedSkill,refreshSkill
   ctx.inject(['skills'],scope=>{
     let remove
-    refresh=()=>{
-      if(enabled && !remove)remove=scope.skills?.register?.(codexSkill())
-      if(!enabled){remove?.();remove=undefined}
+    refreshSkill=()=>{
+      if(selectedSkill && !remove)remove=scope.skills.register(selectedSkill)
+      if(!selectedSkill){remove?.();remove=undefined}
     }
-    refresh()
-    scope.effect(()=>()=>{refresh=undefined})
+    refreshSkill()
+    scope.effect(()=>()=>{refreshSkill=undefined})
   })
-  return {
-    get enabled(){return enabled},
-    async set(value){
-      await writeBinding(profile,local,'@planner',value)
-      enabled=value
-      refresh?.()
-    },
-  }
-}
-
-export async function mountRuntime(ctx,replace,runtime={}) {
-  const planner=await registerPlanner(ctx)
   const instance = await profileInstance(ctx.profileContext.dir)
   const needsModelCatalog = () => typeof ctx.get('modelController')?.catalog !== 'function'
   // Older DSH hosts can authorize workspaces without a remote model picker.
@@ -185,6 +169,7 @@ export async function mountRuntime(ctx,replace,runtime={}) {
   const groups=()=>ctx.get('workspaceRegistry')?.list()??[]
   const profile=ctx.profileContext.dir
   async function clearResources() {
+    selectedSkill=undefined;refreshSkill?.()
     await Promise.all([...activeResources.values()].map(item=>item.clear()))
   }
   let queue = Promise.resolve()
@@ -329,6 +314,7 @@ export async function mountRuntime(ctx,replace,runtime={}) {
       delete mcps[workspace]
       await manager.syncMcps(account,mcps,configs)
       const selections=account && await readBinding(profile,account.serverAddress,account.email,'@skills')
+      if(selections)delete selections.official
       await manager.syncSkills(account,selections,configs)
       return manager.status()
   }
@@ -340,6 +326,9 @@ export async function mountRuntime(ctx,replace,runtime={}) {
   ctx.effect(()=>()=>{delete runtime.refresh})
   async function restoreResources(account) {
     if (!account) return clearResources()
+    const selected=await readBinding(profile,account.serverAddress,account.email,'@skills')
+    selectedSkill=selected?.official?.includes(officialId) ? await repositorySkill(profile) : undefined
+    refreshSkill?.()
     const configs=new Map()
     for (const [agent,manager] of activeResources) {
       await syncAgent(agent,manager,account,configs)
@@ -716,27 +705,28 @@ export async function mountRuntime(ctx,replace,runtime={}) {
         try {
           const account=await readAccount()
           if(!account)return send(res,401,{message:'请先登录 VACP'})
-          const settings={planner:planner.enabled}
+          const settings={}
           for(const key of ['skills','mcps'])
             settings[key]=await readBinding(profile,account.serverAddress,account.email,'@'+key)??{}
           if(req.method==='GET')return send(res,200,settings)
           const {workspace,id,enabled,kind='skills'}=await readJson(req,2048)
           if(typeof enabled!=='boolean')return send(res,400,{message:'开关参数无效'})
-          if(kind==='planner'){
-            await planner.set(enabled)
-            return send(res,200,{...settings,planner:enabled})
-          }
           if(!['skills','mcps'].includes(kind)||!workspaceIdPattern.test(workspace??'')||!workspaceIdPattern.test(id??''))
             return send(res,400,{message:'资源参数无效'})
           if(enabled){
             const catalog=await createVacpClient(account.address).listWorkspaceResources(account.token,workspace)
-            if(!catalog[kind].some(item=>item.id===id&&(kind==='mcps'||item.installed)))
+            if(kind==='skills' && id===officialId){
+              if(!catalog.official?.some(item=>item.id===id))return send(res,400,{message:'仓库未提供该技能'})
+              try{await repositorySkill(profile,createVacpClient(account.address),account,workspace)}
+              catch{return send(res,502,{message:'仓库技能下载或校验失败，请刷新仓库并检查插件版本'})}
+            }else if(!catalog[kind].some(item=>item.id===id&&(kind==='mcps'||item.installed)))
               return send(res,400,{message:'资源未安装或已不可用'})
           }
           const selections=settings[kind]
-          const ids=new Set(selections[workspace]??[])
+          const key=kind==='skills'&&id===officialId?'official':workspace
+          const ids=new Set(selections[key]??[])
           if(enabled)ids.add(id);else ids.delete(id)
-          selections[workspace]=[...ids]
+          selections[key]=[...ids]
           await writeBinding(profile,account,'@'+kind,selections)
           await restoreResources(account)
           return send(res,200,settings)

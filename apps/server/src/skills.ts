@@ -1,3 +1,4 @@
+import {plannerRelease} from './official-skills.js'
 import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Req, BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common'
 import { createHash, randomUUID } from 'node:crypto'
 import { pool } from './database.js'
@@ -56,7 +57,7 @@ export class SkillsController {
         JOIN vacp_skills s ON s.id=r.skill_id JOIN vacp_workspaces w ON w.id=s.workspace_id
         WHERE i.workspace_id=$1 ORDER BY r.name,r.version`, [workspaceId]),
     ])
-    return { drafts:drafts.rows, installed:installed.rows }
+    return { official:[plannerRelease], drafts:drafts.rows, installed:installed.rows }
   }
 
   @Post('repository')

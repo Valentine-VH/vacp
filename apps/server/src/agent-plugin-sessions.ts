@@ -1,3 +1,4 @@
+import {plannerRelease} from './official-skills.js'
 import { Body, Controller, Delete, ForbiddenException, Get, Header, HttpCode, NotFoundException, Param, Post, Put, Query, Req, UnauthorizedException, BadRequestException } from '@nestjs/common'
 import { randomBytes, randomUUID } from 'node:crypto'
 import {agentChatEditable,agentOnline,closeConnections} from './agent-presence.js'
@@ -499,7 +500,7 @@ export class AgentPluginAccountController {
     `,[hash,workspace])
     if (!result.valid) throw new UnauthorizedException()
     if (!result.allowed) throw new NotFoundException('工作空间不可用')
-    return {skills:result.skills,skillDrafts:result.skillDrafts,mcps:result.mcps}
+    return {official:[plannerRelease],skills:result.skills,skillDrafts:result.skillDrafts,mcps:result.mcps}
   }
 
   @Post('workspaces/:id/session')
