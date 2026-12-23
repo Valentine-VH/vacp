@@ -1,5 +1,6 @@
 {
   "name": "@vacp/connector-mock",
+  "license": "SEE LICENSE IN ../../LICENSE",
   "version": "0.0.0",
   "private": true,
   "type": "module",

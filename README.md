@@ -1,5 +1,7 @@
 # <img src="packages/mobile-ui/brand/whale.svg" width="48" alt=""> VACP
 
+[![License MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-blue.svg)](LICENSE)
+
 **Vector Agent Control Plane · 可自托管的 Agent 协作与资源管理平台**
 
 从浏览器或 Android 手机续聊 DeepSeek Harness（DSH）原会话，在 Team 房间里让成员和多个 Agent 协作，并在工作空间里统一配置模型、Skill 和 MCP。Agent 在接入的宿主上执行，VACP 管理身份、授权、资源分发和消息转发。
@@ -112,3 +114,11 @@ node --test "apps/server/test/*.test.mjs"
 ## Agent 插件账号登录
 
 DSH 与 Android 支持邮箱密码和网页授权码。使用授权码时，在客户端打开授权页，核对八位识别码，在网页确认后将一次性授权码粘回客户端。同一账号可登录多个设备，工作空间访问仍按成员角色校验。[插件认证与资源接口](docs/operations.md#agent-插件账号登录) · [DSH 隔离联调](docs/plugin-development-sandbox.md)
+
+## 许可证
+
+VACP 自有代码和文档采用 [MIT + NO CLAUDE 许可协议（MITNC-1.0）](LICENSE)，协议来自 [the-shop/mitnc](https://github.com/the-shop/mitnc)。
+
+这是带有主体限制的源码可用许可。除第 2 条列明的 Anthropic 等被排除主体外，使用者可在遵守条款的前提下使用、修改和商用。分发时须保留版权和许可声明，衍生作品及再授权仍须遵守第 2 条。
+
+第三方依赖、素材和商标的权利归各自权利人所有，适用其各自的许可或使用条款。

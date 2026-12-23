@@ -1,5 +1,6 @@
 {
   "name": "@vacp/mobile-android",
+  "license": "SEE LICENSE IN ../../LICENSE",
   "version": "0.0.1",
   "private": true,
   "type": "module",

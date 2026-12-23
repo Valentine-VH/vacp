@@ -1,5 +1,6 @@
 {
   "name": "@vacp/dsh-va-workspace-plus",
+  "license": "SEE LICENSE IN LICENSE",
   "version": "0.0.1",
   "vacpBuild": 1,
   "private": true,
