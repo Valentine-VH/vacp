@@ -752,7 +752,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
           composer.current?.focus({cursor:'end'})
         } : undefined}/>
         : <Typography.Text type="secondary">{current && !messageError && loadedRoom!==draftKey?'正在读取消息…':'暂无消息'}</Typography.Text>}
-      petState={petState} assistantAvatarSize={compact ? 26 : undefined}
+      petState={recovering ? 'offline' : petState} assistantAvatarSize={compact ? 26 : undefined}
       status={attachments.progress ? <span role="status">{attachments.progress}</span> : !recovering && !streamAttempt && messageError && <Alert type="warning" title={messageError} showIcon/>}
         composer={current && writable ? { value:text, onChange:edit, onSubmit:value=>void send(value),
         senderRef:composer, submitting:busy, disabled:busy, maxLength:16000, compact,

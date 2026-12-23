@@ -1,4 +1,5 @@
 import { setAppearance, useAppearance } from './preferences'
+import { PetCompanion } from './PetCompanion'
 import { petNames } from './pack'
 
 export function AppearanceSettings() {
@@ -12,11 +13,12 @@ export function AppearanceSettings() {
       onChange={event => setAppearance({ enabled: event.target.checked })} /></label>
     {enabled && <label>虚拟形象<select value={pet} onChange={event=>{
       const id=event.target.value
-      if(id==='whale-girl' || id==='deepy-whale')setAppearance({pet:id})
+      if(id==='lanxi' || id==='xinglan')setAppearance({pet:id})
     }}>
       {Object.entries(petNames).map(([id,name])=><option key={id} value={id}>{name}</option>)}
     </select></label>}
     {enabled && <label className="vacp-pet-switch">启用虚拟形象音效<input type="checkbox" role="switch" checked={petSound}
       onChange={event => setAppearance({petSound:event.target.checked})} /></label>}
+    {enabled && <PetCompanion inspect />}
   </fieldset>
 }

@@ -4,7 +4,7 @@ import { type PetId } from './pack'
 export type ThemeChoice = 'system' | 'paper' | 'night'
 type Preferences = { theme: ThemeChoice; enabled: boolean; pet: PetId; petSound: boolean }
 const key = 'vacp.mobile.appearance.v1'
-const defaults: Preferences = { theme: 'paper', enabled: false, pet: 'whale-girl', petSound: false }
+const defaults: Preferences = { theme: 'paper', enabled: false, pet: 'lanxi', petSound: false }
 
 function read(): Preferences {
   try {
@@ -15,7 +15,7 @@ function read(): Preferences {
       theme: saved.theme === 'night' || saved.theme === 'system' ? saved.theme : defaults.theme,
       enabled: saved.enabled === true,
       petSound: saved.petSound === true,
-      pet: saved.pet === 'deepy-whale' ? saved.pet : defaults.pet,
+      pet: saved.pet === 'xinglan' || saved.pet === 'deepy-whale' ? 'xinglan' : defaults.pet,
     }
   } catch { return defaults }
 }

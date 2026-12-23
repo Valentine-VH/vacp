@@ -6,7 +6,7 @@
 
 **0.0.1** · React / Ant Design X · NestJS / PostgreSQL · Capacitor Android
 
-[B87 更新说明](docs/releases/b87.md) · [快速启动](#快速启动) · [功能介绍](#功能介绍) · [部署配置](#部署配置) · [Android 安装与构建](apps/mobile-android/README.md)
+[B98 更新说明](docs/releases/b98.md) · [快速启动](#快速启动) · [功能介绍](#功能介绍) · [部署配置](#部署配置) · [Android 安装与构建](apps/mobile-android/README.md)
 
 ## 功能介绍
 

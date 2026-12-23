@@ -14,7 +14,7 @@ export function preparePetAudio() {
 export function playPetCompletion() {
   const { enabled, petSound, pet } = getAppearance()
   if (!enabled || !petSound || document.hidden || audio?.state !== 'running') return
-  const pitch = pet === 'deepy-whale' ? 360 : 600
+  const pitch = pet === 'xinglan' ? 360 : 600
   for (const [offset, frequency] of [[0,pitch],[0.12,pitch*1.5]]) {
     const start = audio.currentTime + offset
     const tone = audio.createOscillator()
@@ -41,8 +41,8 @@ export async function playPetTap(pet: PetId, right: boolean) {
     const tone = audio.createOscillator()
     const gain = audio.createGain()
     const start = audio.currentTime
-    const pitch = pet === 'deepy-whale' ? 360 : 640
-    tone.type = pet === 'deepy-whale' ? 'sine' : 'triangle'
+    const pitch = pet === 'xinglan' ? 360 : 640
+    tone.type = pet === 'xinglan' ? 'sine' : 'triangle'
     tone.frequency.setValueAtTime(pitch, start)
     tone.frequency.exponentialRampToValueAtTime(pitch * (right ? 1.45 : 0.8), start + 0.09)
     gain.gain.setValueAtTime(0.0001, start)

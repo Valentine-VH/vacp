@@ -8,7 +8,7 @@
 .vacp-pet-switch input:checked::before { transform: translateX(13px); }
 .vacp-pet { display: flex; align-items: center; gap: 6px; min-width: 0; color: inherit; line-height: 1.2; }
 .vacp-pet-body { flex: none; display: grid; place-items: center; width: 52px; height: 50px; min-height: 0; padding: 0; color: inherit; background: transparent; border: 0; cursor: pointer; }
-.vacp-pet canvas { display: block; max-width: 100%; width: auto; height: 48px; object-fit: contain; image-rendering: pixelated; }
+.vacp-pet canvas { display: block; max-width: 100%; width: auto; height: 48px; object-fit: contain; image-rendering: auto; }
 .vacp-pet-label { display: grid; gap: 3px; font-size: 13px; }
 .vacp-pet-label small { font-size: 11px; opacity: .8; }
 .vacp-pet-clips { margin-left: auto; flex-wrap: wrap; }
@@ -33,3 +33,9 @@
 @media(prefers-reduced-motion:reduce){.vacp-connection-wait i {animation:none}}
 
 .vacp-connection-progress {position:fixed;top:calc(env(safe-area-inset-top,0px) + 12px);left:50%;transform:translateX(-50%);z-index:2100;pointer-events:none;padding:10px 16px;white-space:nowrap}
+
+.vacp-appearance-settings .vacp-pet { flex: 1 0 100%; flex-wrap: wrap; }
+.vacp-appearance-settings .vacp-pet-body { width: 86px; height: 86px; }
+.vacp-appearance-settings .vacp-pet canvas { height: 86px; }
+.vacp-appearance-settings .vacp-pet-label { display: none; }
+.vacp-appearance-settings .vacp-pet-clips { margin-left: 6px; }

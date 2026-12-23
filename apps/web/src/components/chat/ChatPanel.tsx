@@ -72,6 +72,7 @@ export function ChatPanel({ composer, composerNode, composerFooter, conversation
       </div>
       <ChatTranscript key={'messages-' + (conversations?.activeKey ?? '')} {...transcript} empty={welcome ? <Welcome {...welcome} /> : empty} />
       {status && <div className="vacp-chat-status">{status}</div>}
+      {!compactThread && petState && <div className="vacp-desktop-companion"><PetCompanion activity={petState} fitted /></div>}
       {compactThread && (composerFooter || petState) && <div className="vacp-chat-thread-footer">
         {composerFooter}
         {petState && <div className="vacp-chat-footer-pet"><PetCompanion activity={petState} fitted /></div>}

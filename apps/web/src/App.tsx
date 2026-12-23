@@ -1,3 +1,4 @@
+import { Popover } from 'antd'
 import {MemberName} from './components/MemberName'
 import { backendFetch, BackendPausedError } from './backendConnection'
 import { Suspense, useEffect, useMemo, useState } from 'react'
@@ -253,6 +254,9 @@ export default function App() {
         {canCreateWorkspace && <Button icon={<PlusOutlined/>} className="console-desktop-action" disabled={busy} onClick={() => { setError(''); setCreating(true) }}>新建工作空间</Button>}
       </Space>}
       {user && <Space className="console-desktop-action console-account">
+        {!mobile && <Popover trigger="click" placement="bottomRight" content={<div style={{width:320}}><AppearanceSettings /></div>}>
+          <Button type="text">外观与角色</Button>
+        </Popover>}
         <span className="console-account-name" title={user.email}><MemberName person={user}/></span>
         {user.platformRole !== 'user' && <Tag color={isSuper ? 'purple' : 'blue'}>{platformRoleLabel(user.platformRole)}</Tag>}
         <Button disabled={busy} onClick={() => void logout()}>退出</Button>

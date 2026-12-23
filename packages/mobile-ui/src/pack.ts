@@ -1,7 +1,7 @@
-export const petNames = { 'deepy-whale': 'Deepy', 'whale-girl': '鲸鱼娘' } as const
+export const petNames = { lanxi: '蓝汐 · 工程师', xinglan: '星澜 · 领航员' } as const
 export type PetId = keyof typeof petNames
 
-export type PetState = 'idle' | 'thinking' | 'working' | 'attention' | 'notification' | 'error' | 'sleeping'
+export type PetState = 'idle' | 'thinking' | 'working' | 'attention' | 'notification' | 'error' | 'sleeping' | 'offline' | 'reading' | 'searching' | 'tap'
 export type Animation = { sheet: string; frameW: number; frameH: number; cols: number; loop: boolean;
   box: { x: number; y: number; w: number; h: number }; frames: { i: number; ms: number }[]; ms: number }
 export type PetPack = { id: PetId; schema: number; name: string; author: string; scale: number;
@@ -9,10 +9,13 @@ export type PetPack = { id: PetId; schema: number; name: string; author: string;
   states: Record<PetState, string[]>; reactions: { tapLeft: string; tapRight: string };
   timings: { autoReturn: Record<string, number> } }
 export const stateNames: Record<PetState, string> = {
-  idle: '待命', thinking: '思考中', working: '回复中', attention: '已完成', notification: '等待确认', error: '运行失败', sleeping: '休息中',
+  idle: '待命', thinking: '思考中', working: '编程中', reading: '阅读', searching: '搜索', tap: '比心', offline: '断线', attention: '已完成', notification: '等待确认', error: '运行失败', sleeping: '休息中',
 }
-export function assetUrl(id: PetId, file: string) { return '/mobile-pets/' + id + '/' + file }
+declare const __VACP_WEB_PETS__: Record<PetId, PetPack> | null
+const webPacks = typeof __VACP_WEB_PETS__ === 'undefined' ? null : __VACP_WEB_PETS__
+export function assetUrl(id: PetId, file: string) { return webPacks ? '/assets/' + file : '/mobile-pets/' + id + '/' + file }
 export async function loadPack(id: PetId, signal: AbortSignal) {
+  if (webPacks) return webPacks[id]
   const response = await fetch(assetUrl(id, 'pack.json'), { signal })
   if (!response.ok) throw Error('missing pack')
   const pack = await response.json() as PetPack

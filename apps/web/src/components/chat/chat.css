@@ -440,3 +440,7 @@
 .vacp-delivery-row { display: flex; gap: 8px; align-items: center; min-width: 0; font-size: .85em; }
 .vacp-delivery-row > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .vacp-delivery-row > strong { flex: none; }
+
+.vacp-desktop-companion { align-self: flex-end; margin: -8px 18px -13px 0; z-index: 1; }
+.vacp-desktop-companion:empty { display: none; }
+.vacp-desktop-companion .vacp-pet-body, .vacp-desktop-companion canvas { width: 64px; height: 64px; }

@@ -28,7 +28,7 @@ export default defineConfig(({ mode }) => {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid VACP_DEV_API_PORT')
   const api = 'http://127.0.0.1:' + port
   return {
-    plugins: [react(), mobilePetPacks(), mobileEntry()],
+    plugins: [react(), mobilePetPacks(true), mobileEntry()],
     server: { proxy: {
       '/api/v1/dsh-connector/': { target: api, ws: true },
       '/api/v1/mobile/secure': { target: api, ws: true },

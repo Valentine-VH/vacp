@@ -1,29 +1,36 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { loadEnv, type Plugin } from 'vite'
+import { type Plugin } from 'vite'
 import { petNames } from './src/pack'
 
-// A local checkout is available in development. Including artwork in an export is explicit.
-export function mobilePetPacks(options: { privateBuildMode?: string } = {}): Plugin {
+// Both clients ship the same versioned VACP packs.
+export function mobilePetPacks(consoleWeb = false): Plugin {
   const assets = new Map<string, Buffer>()
   return {
     name: 'vacp-mobile-pet-packs',
-    configResolved(config) {
-      const configured = process.env.VACP_PET_PACKS_DIR || loadEnv(config.mode, config.envDir, 'VACP_PET_').VACP_PET_PACKS_DIR
-      const local = resolve(config.root, '../../.local-mobile-pets')
-      const privateBuild = config.mode === options.privateBuildMode
-      const root = configured || (privateBuild || (config.command === 'serve' && existsSync(local)) ? local : undefined)
-      if (!root) return
+    config(config, env) {
+      // DSH's embedded console only forwards flat /assets/<file> paths.
+      const flat = consoleWeb && env.command === 'build'
+      const manifests: Record<string, unknown> = {}
+      const root = resolve(config.root ?? process.cwd(), '../../packages/mobile-ui/pets')
       for (const id of Object.keys(petNames)) {
         const manifest = readFileSync(resolve(root, id, 'pack.json'))
         const pack = JSON.parse(manifest.toString('utf8'))
         if (pack.id !== id || pack.schema !== 1 || !pack.animations?.idle) throw Error('Invalid pet pack: ' + id)
-        assets.set('mobile-pets/' + id + '/pack.json', manifest)
+        if (flat) manifests[id] = pack
+        else assets.set('mobile-pets/' + id + '/pack.json', manifest)
         for (const animation of Object.values(pack.animations) as { sheet: string }[]) {
           if (!/^[\w-]+\.png$/.test(animation.sheet)) throw Error('Invalid pet sprite sheet in ' + id)
-          assets.set('mobile-pets/' + id + '/' + animation.sheet, readFileSync(resolve(root, id, animation.sheet)))
+          const bytes = readFileSync(resolve(root, id, animation.sheet))
+          if (flat) {
+            const hash = createHash('sha256').update(bytes).digest('hex').slice(0,16)
+            animation.sheet = 'pet-' + id + '-' + hash + '.png'
+            assets.set('assets/' + animation.sheet, bytes)
+          } else assets.set('mobile-pets/' + id + '/' + animation.sheet, bytes)
         }
       }
+      return { define: { __VACP_WEB_PETS__: JSON.stringify(flat ? manifests : null) } }
     },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {

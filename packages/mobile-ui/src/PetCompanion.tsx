@@ -20,7 +20,7 @@ function Sprite({ pack, clip, fitted, onError }: { pack: PetPack; clip: string; 
     if (!context) return
     const anim = pack.animations[clip]
     const {width:w,height:h} = context.canvas
-    context.imageSmoothingEnabled = false
+    context.imageSmoothingEnabled = true
     const image = new Image()
     let timer: number | undefined, index = 0, ready = false
     function paint() {
@@ -77,7 +77,7 @@ function Player({ id, activity, inspect, fitted }: { id: PetId; activity: PetSta
     return () => request.abort()
   }, [id, attempt])
   useEffect(() => {
-    const finished = activity === 'idle' && ['thinking', 'working'].includes(previous.current)
+    const finished = activity === 'idle' && ['thinking', 'working', 'reading', 'searching'].includes(previous.current)
     previous.current = activity
     setDone(finished)
     setReaction('')
@@ -90,10 +90,16 @@ function Player({ id, activity, inspect, fitted }: { id: PetId; activity: PetSta
     const timer = window.setTimeout(() => setReaction(''), pack.animations[reaction].ms)
     return () => window.clearTimeout(timer)
   }, [reaction, pack])
+  const [asleep, sleep] = useState(false)
+  useEffect(() => {
+    if (activity !== 'idle' || reaction || manual || inspect) { sleep(false); return }
+    const timer = window.setTimeout(() => sleep(true), 90000)
+    return () => window.clearTimeout(timer)
+  }, [activity, reaction, manual, inspect])
   if (failed) return <span className="vacp-pet-error" role="status">{petNames[id]} 素材未加载
     <button type="button" onClick={() => setAttempt(value => value + 1)}>重试</button></span>
   if (!pack) return <span className="vacp-pet-loading" role="status">正在加载{petNames[id]}…</span>
-  const state = done ? 'attention' : activity
+  const state = done ? 'attention' : asleep && activity === 'idle' ? 'sleeping' : activity
   const clip = manual || reaction || pack.states[state]?.[0] || 'idle'
   return <div className="vacp-pet" data-pet={id} data-clip={clip}>
     <button type="button" className="vacp-pet-body" aria-label={'与' + petNames[id] + '互动'} onMouseDown={event=>event.preventDefault()} onClick={event => {
@@ -104,10 +110,10 @@ function Player({ id, activity, inspect, fitted }: { id: PetId; activity: PetSta
       setReaction(right ? pack.reactions.tapRight : pack.reactions.tapLeft)
     }}><Sprite pack={pack} clip={clip} fitted={fitted} onError={imageError} /></button>
     {inspect && <span className="vacp-pet-label"><strong>{petNames[id]}</strong><small>{manual ? '预览动作' : stateNames[state]}</small></span>}
-    {inspect && <label className="vacp-pet-clips">原版动作<select aria-label="预览角色动作" value={manual}
+    {inspect && <label className="vacp-pet-clips">动作预览<select aria-label="预览角色动作" value={manual}
       onChange={event => { setManual(event.target.value); setReaction('') }}>
       <option value="">随会话变化</option>
-      {Object.keys(pack.animations).map(name => <option key={name} value={name}>{name}</option>)}
+      {Object.keys(pack.animations).map(name => <option key={name} value={name}>{stateNames[name as PetState] ?? name}</option>)}
     </select></label>}
   </div>
 }

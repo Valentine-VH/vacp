@@ -1459,13 +1459,19 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
     {effortName && (!compact || current?.reasoningEffort) && <Typography.Text type="secondary">{effortName}</Typography.Text>}
     <DownOutlined/>
   </Button>
+  const lastAction = rows.at(-1)
+  const tool = lastAction?.type === 'tool/call' ? lastAction.name ?? '' : ''
+  const activity = lastAction?.type === 'command/run' ? 'working'
+    : /search|grep|glob|find/i.test(tool) ? 'searching'
+    : /read|list|view|fetch/i.test(tool) ? 'reading'
+    : /edit|write|patch|shell|exec|bash|code/i.test(tool) ? 'working' : 'thinking'
   const unstarted=compact && !items.length && !activeRun && !trace.length && !stats?.turns && !stats?.steps && !stats?.totalTokens
   const telemetry=(stats || compact) && <DshSessionTelemetry stats={stats ?? {}} online={connectedToSession} compact={compact} iconOnly={unstarted}/>
   const traceButton = !unstarted && (stats || trace.length>0) && <Button size="small" type="text" className="dsh-trace-trigger" icon={<NodeIndexOutlined/>}
     onClick={()=>setTraceOpen(true)} aria-label="执行轨迹">{compact ? '轨迹' : '执行轨迹'}</Button>
   return <><ChatPanel messages={items} assistantName="DSH" assistantAvatarSize={compact ? 26 : undefined} conversations={conversations}
     loadEarlier={items.length ? {loading:earlier.loading,available:gaps.current.length>0 || diskPages.current.length>0 || hiddenHistory.current.length>0 || earlier.available,onLoad:()=>void loadEarlier()} : undefined}
-    petState={turnError ? 'error' : confirmFullAccess ? 'notification' : !online ? 'sleeping' : draft ? 'working' : running || pending ? 'thinking' : 'idle'}
+    petState={!online || !connected ? 'offline' : confirmFullAccess || question || waitingMessage ? 'notification' : turnError ? 'error' : running ? activity : pending ? 'thinking' : 'idle'}
     mobileThreadOpen={mobileThreadOpen} onMobileBack={onMobileBack}
     composerFooter={!unstarted && telemetry}
     header={<ChatHeading title={title || '原 DSH 会话'}
