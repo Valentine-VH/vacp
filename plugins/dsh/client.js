@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const consoleSearch = '?view=dsh-console'
     // The plugin is shipped independently of the web app. Restore only known console routes.
     const consolePages = new Set([
-      'chat', 'agent-teams', 'projects', 'workspace', 'skills', 'mcp', 'models', 'agent', 'plugin-market', 'apps', 'more',
+      'chat', 'agent-teams', 'projects', 'workspace', 'skills', 'mcp', 'models', 'agent', 'va-harness', 'plugin-market', 'apps', 'more',
       'system-status', 'system-workspaces', 'system-teams', 'system-users', 'system-roles', 'system-menus',
       'system-file-cache', 'system-certificates',
     ])

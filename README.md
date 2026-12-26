@@ -28,7 +28,7 @@
 | Skill 仓库 | 从 SkillHub、ClawHub 或 ZIP 导入。Cisco Skill Scanner 异步扫描，无需人工复核的版本按策略通过，待复核版本进入审核队列。支持查看扫描结果、检测更新和撤销版本。 |
 | MCP | 管理服务地址和认证凭据，按工作空间分配资源。VACP 可代填上游凭据，客户端通过代理调用。 |
 | VACP 宿主插件 | DSH 支持账号密码或一次性授权码登录、按 DSH 工作区配置默认 Skill 和 MCP，也可以通过 `/vacp` 或 CLI 查询和使用资源。OpenCode 插件提供仓库查询与下载工具。[OpenCode 使用说明](plugins/opencode/README.md) |
-| Vector Agent Harness (VAH) | [VACP 模型插件](plugins/va-harness/README.md)的 `/login` 可接受下载默认源或输入其他地址，支持邮箱密码和网页授权码登录。选择空间和模型即可使用，无需复制模型平台 Key。网关用量按 Vector Agent Harness 记录。 |
+| [Vector Agent Harness (VAH)](apps/vector-agent-harness/README.md) | 独立的多目录编程助手，桌面、TUI 和 CLI 共用本机会话。[VACP 模型插件](plugins/va-harness/README.md)的 `/login` 支持下载默认源或自选地址、邮箱密码和网页授权码登录。选择空间和模型即可使用。 |
 | Codex 规划 | DSH 插件构建 67 起，在技能仓库下载并启用 `codex-plan`。在 DSH 说「用 codex-plan 规划并施工」，先选本机模型，短请求检测成功后再决定是否终审。检测、规划、可选终审分别使用一次本机 Codex 额度。需要 Node.js 20+ 和已登录的 Codex CLI。 |
 | 插件仓库 | 提供内置插件安装包、SHA-256 校验值和安装指南，支持按工作空间管理 GitHub 插件来源。DSH 可从插件仓库检查并安装兼容的更新。 |
 | VA-Workspace+ | 在同一 DSH 宿主上查看 ACP 会话、模型和用量。勾选历史会话即可加入左侧「ACP 会话」分组，点击打开原会话。[VA-Workspace+ 说明](apps/plugin/vacp-workspace-plus/README.md) |
@@ -39,6 +39,22 @@
 - **配对与传输。** 控制台签发配对配置和下载链接。DSH 与 Android 可在 HTTP 接入点通过 WebSocket 内的 TLS 1.3 建立加密通道，并验证配置中的服务器证书指纹。[部署与换证](docs/operations.md#dsh-加密直连)
 
 跨协议 A2A 与 OpenViking 知识库接入属于后续阶段。[愿景 PoC 计划](docs/spec/vision-poc-plan.md)
+
+## 单独运行 VAH
+
+[VAH 客户端和界面截图](apps/vector-agent-harness/README.md) · [桌面包与版本管理](apps/vector-agent-harness/docs/desktop.md)
+
+使用根目录 `.nvmrc` 指定的 Node.js 和 pnpm 11.28.5。只使用客户端时可以跳过数据库、Docker 和 VACP 服务配置。在仓库根目录运行以下命令。
+
+```powershell
+pnpm --filter vector-agent-harness install --frozen-lockfile
+pnpm build:vah
+pnpm vah desktop
+# 或进入交互终端
+pnpm vah tui
+```
+
+VAH 可以直连兼容的模型端点，也可以安装 VACP 插件。用 `pnpm test:vah` 单独测试。Windows x64 上用 `pnpm package:vah` 构建独立包，或加 `--plugin` 和已配对插件的绝对路径构建站点包。客户端构建号由 `apps/vector-agent-harness/package.json` 中的 `vahBuild` 管理，发版无需同时发布 VACP。
 
 ## 快速启动
 
@@ -103,6 +119,7 @@ node --test "apps/server/test/*.test.mjs"
 | 目录 | 内容 |
 | --- | --- |
 | `apps/server`、`apps/web` | API 与 Web 控制台 |
+| [`apps/vector-agent-harness`](apps/vector-agent-harness/README.md) | VAH 桌面、TUI、CLI、Pi 适配器及独立发版脚本 |
 | `packages/mobile-workbench`、`packages/mobile-ui` | 移动 Web 与 APK 共用的登录界面、导航、页面缓存、连接接口和外观组件 |
 | `apps/web/src/mobile` | 两端共用的业务页面和会话状态，以及 Web 的入口和同源连接实现 |
 | `apps/mobile-android` | Capacitor Android 工程，负责原生能力和 APK 构建 |

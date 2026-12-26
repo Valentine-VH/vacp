@@ -21,7 +21,7 @@
 已登录的工作空间成员可在「设备与接入 → Vector Agent Harness」下载 Windows x64 便携包，或单独下载已配对的 VACP 插件。控制台入口为 `/?view=desktop#va-harness`。
 
 1. 先发布目标实例的 VAH 插件。使用同一批次的 `vacp-plugin-va-harness-<版本>.tgz` 和 `<包名>.tgz.<SHA-256>.pairing.json`。两份文件须放在同一目录。
-2. 在 Windows x64 的 Vector Agent Harness 源码目录运行 `pnpm run package:desktop --plugin "完整路径\vacp-plugin-va-harness-0.0.1.tgz"`。产物为 `.vah-dev/releases/vah-desktop-<版本>-b<构建号>-win32-x64/` 下的 ZIP 和 `vah-desktop.json`。
+2. 在 Windows x64 的仓库根目录运行 `pnpm package:vah --plugin "完整路径\vacp-plugin-va-harness-0.0.1.tgz"`。产物为 `apps/vector-agent-harness/.vah-dev/releases/vah-desktop-<版本>-b<构建号>-win32-x64/` 下的 ZIP 和 `vah-desktop.json`。不传插件会生成[不绑定站点的独立包](../../apps/vector-agent-harness/docs/desktop.md#打包与发布)，请将它单独分发。
 3. 将 ZIP 放入 `VACP_AGENT_PLUGIN_DIR` 指向的发布目录，核对大小和 SHA-256 后再原子替换同目录的 `vah-desktop.json`。若容器使用只读挂载，在宿主机准备完整的新发布目录并切换挂载。保留上次的 ZIP 和清单以便回滚。请勿把压缩包放进网页静态资源目录。
 4. 用工作空间成员账号打开下载页，核对显示的版本、构建号、大小和摘要。发布接口为 `GET /api/v1/workspaces/:workspaceId/agent-plugins/apps/va-harness`，下载在同一路径后追加 `/<文件名>`。两者都要求工作空间访问权限。
 

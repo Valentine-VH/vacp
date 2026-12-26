@@ -8,7 +8,7 @@
 
 在「设备与接入 → Vector Agent Harness」打开下载页。Windows x64 用户可直接下载桌面 ZIP，核对 SHA-256 后完整解压，双击 `VAH\VAH.exe`。首次启动会安装内置的 VACP 插件，保留已有的安装和停用设置。点击「VACP 账号」登录后选择空间和模型。在同一目录运行 `.\bin\vah.cmd tui` 可使用终端。桌面包发布流程见[发布说明](../releases/README.md#vah-桌面版下载)。
 
-已有 VAH 的用户可在同一页选择「下载插件 .tgz」，核对插件包 SHA-256 后解压到空目录。下载包带有该 VACP 实例的公开服务根地址和配对证书指纹。插件无额外 npm 依赖。请使用支持 `deployment` 字段的新版 VAH，在 `vector-agent-harness` 根目录运行下列命令。日用配置默认保存到 `~/.vector-agent-harness`，也可以在安装前设置自己的 `VAH_HOME`。重开终端时使用同一份配置。
+已有 VAH 的用户可在同一页选择「下载插件 .tgz」，核对插件包 SHA-256 后解压到空目录。下载包带有该 VACP 实例的公开服务根地址和配对证书指纹。插件无额外 npm 依赖。请使用支持 `deployment` 字段的新版 VAH，在 [`apps/vector-agent-harness`](../../apps/vector-agent-harness/README.md) 目录运行下列命令。日用配置默认保存到 `~/.vector-agent-harness`，也可以在安装前设置自己的 `VAH_HOME`。重开终端时使用同一份配置。
 
 ```powershell
 pnpm run build
@@ -68,14 +68,15 @@ pnpm vah session list --cwd .
 
 已安装的版本可用 `pnpm vah plugin list` 查看。同版本升级时重新安装已核验的 `package` 目录。可用 `GET /api/v1/pairing/va-harness/releases/0.0.1` 核对线上版本、构建号和包 SHA-256。下载插件仍然需要工作空间权限或有效的临时链接。
 
-从 VACP 根目录运行。独立测试无需网络或账号。跨仓库测试需已构建的 Harness、已安装的 VACP 依赖和可创建临时 schema 的测试 PostgreSQL 数据库，使用 `VACP_TEST_DATABASE_URL` 指定。`VA_HARNESS_NODE` 可指定 Harness 运行所需的 Node.js 可执行文件。设置 `VACP_OPENSSL_BIN` 可同时验证实际配对包的打包、安装、下载默认源授权和错误指纹拒绝。
+从 VACP 根目录运行。独立测试无需网络或账号。联调测试需已构建的 VAH、已安装的 VACP 依赖和可创建临时 schema 的测试 PostgreSQL 数据库，使用 `VACP_TEST_DATABASE_URL` 指定。`VA_HARNESS_NODE` 可指定 Harness 运行所需的 Node.js 可执行文件。设置 `VACP_OPENSSL_BIN` 可同时验证实际配对包的打包、安装、下载默认源授权和错误指纹拒绝。
 
 ```powershell
 node --test plugins/va-harness/test/plugin.test.mjs
+pnpm build:vah
 node apps/server/node_modules/typescript/bin/tsc -p apps/server/tsconfig.json
 $env:VA_HARNESS_DIR = (Resolve-Path -LiteralPath '.\apps\vector-agent-harness').Path
 node --test apps/server/test/va-harness.test.mjs
 node --test apps/web/test/va-harness.test.mjs
 ```
 
-[跨仓库测试](../../apps/server/test/va-harness.test.mjs)创建合成账号、空间和临时项目，走实际 NestJS 认证控制器、模型网关及新开的 CLI 进程。默认使用本机脚本化上游。指定 `VA_HARNESS_TEST_LLAMA_PORT` 和 `VA_HARNESS_TEST_LLAMA_KEY` 时，可用本机环回地址上别名为 `qwen3-0.6b` 的 llama.cpp 服务复跑真实模型。两种方式均已验证两根读取、跨进程恢复、模型切换、权限撤销、重新授权及用量归属。
+[账号与网关联调测试](../../apps/server/test/va-harness.test.mjs)创建合成账号、空间和临时项目，走实际 NestJS 认证控制器、模型网关及新开的 CLI 进程。默认使用本机脚本化上游。指定 `VA_HARNESS_TEST_LLAMA_PORT` 和 `VA_HARNESS_TEST_LLAMA_KEY` 时，可用本机环回地址上别名为 `qwen3-0.6b` 的 llama.cpp 服务复跑真实模型。两种方式均已验证两根读取、跨进程恢复、模型切换、权限撤销、重新授权及用量归属。
