@@ -678,7 +678,7 @@ export class ModelGatewayController {
       const {rows:[result]} = await pool.query<{valid:boolean;available:boolean;route:GatewayCall|null}>(`
         WITH session AS (${workspaceSession}), candidate AS (
           SELECT r.id,r.workspace_id,r.alias,r.upstream_id,u.base_url,r.upstream_model,u.secret_cipher,r.max_output_tokens,s.user_id,
-            CASE s.plugin WHEN 'dsh' THEN 'DeepSeek Harness' ELSE 'OpenCode' END AS use_case
+            CASE s.plugin WHEN 'dsh' THEN 'DeepSeek Harness' WHEN 'va-harness' THEN 'Vector Agent Harness' ELSE 'OpenCode' END AS use_case
           FROM session s JOIN vacp_gateway_routes r ON r.workspace_id=s.workspace_id
           JOIN vacp_gateway_upstreams u ON u.id=r.upstream_id AND u.workspace_id=r.workspace_id
           WHERE r.enabled AND r.alias=$2

@@ -6,7 +6,7 @@ import { SkillCatalogController } from './skill-catalog.js'
 import { SkillImportController } from './skill-imports.js'
 import { SystemController } from './system.js'
 import { McpController } from './mcp.js'
-import { AndroidUpdatesController, AgentPluginRepositoryController, AgentPluginsController, DshCertificateController } from './agent-plugins.js'
+import { AndroidUpdatesController, AgentPluginRepositoryController, AgentPluginsController, DshCertificateController, VahReleaseController } from './agent-plugins.js'
 import { AgentPluginGitHubController } from './agent-plugin-github.js'
 import { AgentPluginAccountController, AgentPluginAuthController, AgentPluginSessionsController } from './agent-plugin-sessions.js'
 import { AgentPluginConfigController, AgentPluginProfilesController } from './agent-plugin-config.js'
@@ -41,7 +41,7 @@ export class McpModule {}
 
 /** 宿主插件（DSH/OpenCode/Android）账号、仓库与工作空间配置。 */
 @Module({ controllers: [AppConnectionsController, AndroidUpdatesController, AgentPluginsController,
-  AgentPluginRepositoryController, DshCertificateController, AgentPluginGitHubController,
+  AgentPluginRepositoryController, DshCertificateController, VahReleaseController, AgentPluginGitHubController,
   AgentPluginAccountController, AgentPluginAuthController, AgentPluginSessionsController,
   AgentPluginConfigController, AgentPluginProfilesController] })
 export class AgentPluginsModule {}

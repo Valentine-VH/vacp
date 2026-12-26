@@ -16,10 +16,10 @@ export class ClientLoginCodesController {
   @Header('Cache-Control', 'no-store')
   async issue(@Req() req: {headers: {cookie?: string}}, @Body() body: unknown) {
     const session = browserSessionHash(req)
-    const client = field(body, 'client', 3, 7)
+    const client = field(body, 'client', 3, 10)
     const challenge = field(body, 'challenge', 64, 64)
     const userId = field(body, 'userId', 36, 36)
-    if (!['dsh', 'android'].includes(client) || !/^[a-f0-9]{64}$/.test(challenge)) {
+    if (!['dsh', 'android', 'va-harness'].includes(client) || !/^[a-f0-9]{64}$/.test(challenge)) {
       throw new BadRequestException('授权请求无效，请从客户端重新打开。')
     }
     const code = randomBytes(10).toString('hex').toUpperCase()

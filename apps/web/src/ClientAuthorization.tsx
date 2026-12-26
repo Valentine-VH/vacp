@@ -5,11 +5,7 @@ import { ArrowLeftOutlined, CheckOutlined, CopyOutlined } from '@ant-design/icon
 import type { User } from '@vacp/mobile-workbench/transport'
 import { webApi } from './webTransport'
 
-const names = { android: 'VACP 安卓 App', dsh: 'DeepSeek Harness 插件' } as const
-function readRequest(value: string) {
-  const match = /^(android|dsh):([a-f0-9]{64})$/.exec(value.replace(/\s/g,''))
-  return match ? {client: match[1] as keyof typeof names, challenge: match[2]} : undefined
-}
+import { clientNames as names, grantRequest, readRequest } from './client-authorization'
 
 export default function ClientAuthorization({hash}: {hash: string}) {
   const input = new URLSearchParams(hash.split('?')[1]).get('request') ?? ''
@@ -60,7 +56,7 @@ function AuthorizationRequest({input}: {input:string}) {
   }
   async function approve() {
     if (!request || !user || (!secure && !confirmed)) return
-    const result = await webApi<{code:string;expiresAt:string}>('auth/client-codes','POST',{...request,userId:user.id,console:request.client==='dsh'})
+    const result = await webApi<{code:string;expiresAt:string}>('auth/client-codes','POST',grantRequest(request,user.id))
     setExpired(false);setGrant(result)
   }
   const code = grant && !expired ? grant.code : undefined
@@ -73,15 +69,15 @@ function AuthorizationRequest({input}: {input:string}) {
       if (!parsed) {
         setError(/^[a-f0-9]{20}$/i.test(value.replace(/[\s-]/g,''))
           ? '这是一次性授权码，请粘贴回发起授权的客户端。'
-          : '请复制完整的授权请求，保留开头的 dsh: 或 android:。')
+          : '请复制完整的授权请求，保留开头的 dsh:、android: 或 va-harness:。')
         return
       }
       location.hash='authorize?'+new URLSearchParams({request:parsed.client+':'+parsed.challenge})
     }}>
-      <p>在 DSH 或安卓 App 选择「授权码登录」，将客户端的完整授权请求粘贴到这里。</p>
+      <p>在 DSH、安卓 App 或 Vector Agent Harness 发起授权码登录，将完整授权请求粘贴到这里。</p>
       <Form.Item name="value" label="客户端授权请求" rules={[{required:true,message:'请粘贴授权请求'}]}>
         <Input.TextArea autoSize={{minRows:2,maxRows:4}} autoComplete="off" spellCheck={false}
-          placeholder="以 dsh: 或 android: 开头" />
+          placeholder="以 dsh:、android: 或 va-harness: 开头" />
       </Form.Item>
       <Button type="primary" htmlType="submit">继续核对</Button>
     </Form> : <>
@@ -92,7 +88,7 @@ function AuthorizationRequest({input}: {input:string}) {
           <Button href="#agent" target="_blank" rel="noopener noreferrer">打开 Web 控制台 ↗</Button>
           <Button type="primary" onClick={()=>setSessionCheck(value=>value+1)}>我已登录，继续</Button>
         </div>
-        <Typography.Paragraph type="secondary">本页使用 HTTP。如果已在同一服务的 HTTPS 控制台登录，请在「Agent → 客户端授权」粘贴从{request.client==='dsh'?' DSH ':'安卓 App '}复制的授权请求。</Typography.Paragraph>
+        <Typography.Paragraph type="secondary">本页使用 HTTP。如果已在同一服务的 HTTPS 控制台登录，请在「Agent → 客户端授权」粘贴从{names[request.client]}复制的授权请求。</Typography.Paragraph>
       </> : !user ? <Form layout="vertical" onFinish={values=>act(async()=>{
         setUser(await webApi<User>('auth/login','POST',values))
       })}>
@@ -112,7 +108,9 @@ function AuthorizationRequest({input}: {input:string}) {
       </section> : <>
         {expired && <Alert type="warning" title="授权码已过期，可以重新生成。" />}
         <p>授权账号 <MemberName person={user} showEmail/></p>
-        <p>{request.client==='android' ? '允许该 App 以你的身份使用 Chat、Team 和 Agent。' : '允许此 DSH 插件访问工作空间、模型和工具，并以你的账号免登录打开 VACP-Console，包含你拥有的管理权限。'}</p>
+        <p>{request.client==='android' ? '允许该 App 以你的身份使用 Chat、Team 和 Agent。' :
+          request.client==='va-harness' ? '允许 Vector Agent Harness 查看你有权使用的工作空间和模型，并通过这些空间的模型网关发起推理。此授权不包含控制台登录、工具或远程会话。' :
+          '允许此 DSH 插件访问工作空间、模型和工具，并以你的账号免登录打开 VACP-Console，包含你拥有的管理权限。'}</p>
         {!secure && <Alert type="warning" title="当前网页通过 HTTP 连接" description={<>
           请在可信网络中操作，网页授权信息可能被截获或篡改。<br/>
           <Checkbox checked={confirmed} onChange={event=>setConfirmed(event.target.checked)}>我已核对客户端识别码，并信任当前网络</Checkbox>

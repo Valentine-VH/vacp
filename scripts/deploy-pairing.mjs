@@ -30,6 +30,7 @@ async function deploy() {
   const mobilePin=origin.startsWith('https:') ? '' : sharesDshCertificate() ? pin : fingerprint(tunnelFiles('MOBILE'))
   await mkdir(state,{recursive:true,mode:0o700})
   const release=await publishPlugin(folder,origin,pin)
+  console.log('VAH '+release.vah.version+' · 构建 '+release.vah.build+' · '+join(folder,release.vah.filename)+'\nVAH package SHA-256: '+release.vah.sha256)
   const pairingPath=join(state,'android-pairing.json')
   await writeAtomicJson(pairingPath,{v:2,name,origin,fingerprint:mobilePin})
   console.log(origin+'\nDSH '+release.version+' · 构建 '+release.build+'\nDSH SHA-256: '+pin+'\n'+join(folder,release.filename)+'\nPackage SHA-256: '+release.sha256+'\nAndroid pairing: '+pairingPath)

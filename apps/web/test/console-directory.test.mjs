@@ -27,6 +27,9 @@ test('navigation separates platform privileges from workspace access', () => {
 
 test('finder matches task names and mixed-case keywords within the visible pages only', () => {
   const member = visiblePages(consoleDirectory, false, ['workspace:read'])
+  assert.deepEqual(keys(findPages(member, 'VAH 下载')), ['va-harness'])
+  assert.deepEqual(keys(findPages(member, 'Vector Agent Harness')), ['va-harness'])
+  assert.equal(member.find(item => item.key === 'va-harness').label, 'Vector Agent Harness')
   assert.deepEqual(keys(findPages(member, '重新派发')), ['agent-teams'])
   assert.equal(findPages(member, 'Agent')[0].key, 'agent')
   assert.equal(findPages(member, 'MCP服务')[0].key, 'mcp')

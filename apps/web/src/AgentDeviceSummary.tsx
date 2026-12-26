@@ -2,7 +2,7 @@ import {MemberName} from './components/MemberName'
 import { Checkbox, Input, Tag } from 'antd'
 import type { ReactNode } from 'react'
 import { LaptopOutlined, SearchOutlined } from '@ant-design/icons'
-import { deviceStatus, isOnline, loginKey, type DeviceGroup, type DeviceRow } from './agent-devices'
+import { deviceStatus, isOnline, loginKey, names, type DeviceGroup, type DeviceRow } from './agent-devices'
 import {deviceLabel} from './components/device-label'
 import './agent-devices.css'
 
@@ -38,7 +38,7 @@ export function AgentDeviceSummary({group,showOwner,compact=false}:{
   return <DeviceIdentity title={title} hostName={row.hostName} instance={row.instanceId} tags={row.tags}
     local={local} status={<ConnectionStatus row={row}/>}>
     {showOwner && <MemberName person={row}/>}
-    <span>{row.plugin==='dsh'?'DSH':'OpenCode'}</span>
+    <span>{row.plugin==='dsh'?'DSH':names[row.plugin]}</span>
     {records.length>1 && <b>{records.length} 条登录</b>}
     {compact && <RecentActivity row={row}/>}
   </DeviceIdentity>

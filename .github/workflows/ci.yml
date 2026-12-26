@@ -52,3 +52,5 @@ jobs:
         run: node --test "apps/web/test/*.test.mjs"
       - name: DSH plugin tests
         run: node --test "plugins/dsh/test/*.test.mjs"
+      - name: VAH plugin tests
+        run: node --test "plugins/va-harness/test/*.test.mjs"

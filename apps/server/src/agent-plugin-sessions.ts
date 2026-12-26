@@ -276,7 +276,7 @@ export async function requirePluginSession(req: PluginRequest): Promise<PluginSe
   if (!value) throw new UnauthorizedException()
   const {rows:[session]} = await pool.query<PluginSession>(`
     UPDATE vacp_plugin_sessions s SET last_seen=now() FROM vacp_members m
-    WHERE s.token_hash=$1 AND s.expires_at>now() AND s.revoked_at IS NULL
+    WHERE s.token_hash=$1 AND s.expires_at>now() AND s.revoked_at IS NULL AND s.plugin<>'va-harness'
       AND m.workspace_id=s.workspace_id AND m.user_id=s.user_id AND m.role<>'viewer'
     RETURNING s.id,s.workspace_id AS "workspaceId",s.user_id AS "userId",s.plugin,s.expires_at AS "expiresAt",s.account_id AS "accountId",s.purpose
   `,[digest(value)])
@@ -288,6 +288,13 @@ export function accountHash(req: PluginRequest) {
   const value=/^Bearer (vacp_account_[\w-]{43})$/.exec(req.headers.authorization ?? '')?.[1]
   if (!value) throw new UnauthorizedException()
   return digest(value)
+}
+
+// A Vector Agent Harness grant only works for the model directory, workspace exchange
+// and logout. The general accountHash() above never accepts this prefix.
+function modelAccountHash(req: PluginRequest) {
+  const value=/^Bearer (vacp_va_account_[\w-]{43})$/.exec(req.headers.authorization ?? '')
+  return value ? digest(value[1]) : accountHash(req)
 }
 
 export function readInstance(body: unknown) {
@@ -387,12 +394,12 @@ export class AgentPluginAccountController {
   @HttpCode(200)
   @Header('Cache-Control','no-store')
   async login(@Body() body:unknown) {
-    const plugin=field(body,'plugin',3,8)
-    if (plugin!=='dsh' && plugin!=='opencode') throw new BadRequestException('未知插件')
+    const plugin=field(body,'plugin',3,10)
+    if (plugin!=='dsh' && plugin!=='opencode' && plugin!=='va-harness') throw new BadRequestException('未知插件')
     const device=field(body,'device',1,80)
     const version=field(body,'version',1,40)
     return withClientLogin(plugin,body,async (db,user)=>{
-      const accountToken=token('vacp_account_')
+      const accountToken=token(plugin==='va-harness'?'vacp_va_account_':'vacp_account_')
       const consoleGrant=plugin==='dsh' && (body as {console?:boolean}).console===true ? token('') : undefined
       const {rows:[account]}=await db.query(`
         INSERT INTO vacp_plugin_accounts(id,user_id,plugin,device,plugin_version,token_hash,console_hash)
@@ -429,11 +436,12 @@ export class AgentPluginAccountController {
   async workspaces(@Req() req:PluginRequest) {
     const {rows:[account]}=await pool.query(`
       UPDATE vacp_plugin_accounts SET last_seen=now() WHERE token_hash=$1 AND expires_at>now()
-      RETURNING id,user_id
-    `,[accountHash(req)])
+      RETURNING id,user_id,plugin
+    `,[modelAccountHash(req)])
     if (!account) throw new UnauthorizedException()
     const {rows}=await pool.query(`
       SELECT w.id,w.name,m.role,
+        (SELECT r.alias FROM vacp_gateway_routes r WHERE r.workspace_id=w.id AND r.enabled AND r.is_default LIMIT 1) AS "defaultModel",
         COALESCE((SELECT jsonb_agg(to_jsonb(room) ORDER BY room.name,room.id,room."instanceId") FROM (
           SELECT r.id,r.name,n.dsh_instance_id AS "instanceId",
             CASE WHEN count(*)=1 AND bool_and(a.binding='fixed') THEN min(a.member_id::text) END AS "soleFixedMember"
@@ -453,7 +461,10 @@ export class AgentPluginAccountController {
         SELECT 1 FROM vacp_plugin_workspace_revocations WHERE account_id=$2 AND workspace_id=w.id
       ) ORDER BY w.name,w.id
     `,[account.user_id,account.id])
-    return rows
+    if (account.plugin==='va-harness') {
+      return rows.map(({id,name,models,modelLimits,defaultModel})=>({id,name,models,modelLimits,defaultModel}))
+    }
+    return rows.map(({defaultModel:_,...space})=>space)
   }
 
   @Get('workspaces/:id/resources')
@@ -506,7 +517,7 @@ export class AgentPluginAccountController {
   @Post('workspaces/:id/session')
   @Header('Cache-Control','no-store')
   async connect(@Req() req:PluginRequest,@Param('id') workspace:string) {
-    const hash=accountHash(req)
+    const hash=modelAccountHash(req)
     const wantsResources=req.headers['x-vacp-session-purpose']==='resources'
     if (!uuid.test(workspace)) throw new NotFoundException()
     const accessToken=token('vacp_plugin_')
@@ -550,7 +561,7 @@ export class AgentPluginAccountController {
   @Delete('session')
   @HttpCode(204)
   async logout(@Req() req:PluginRequest) {
-    await pool.query('DELETE FROM vacp_plugin_accounts WHERE token_hash=$1',[accountHash(req)])
+    await pool.query('DELETE FROM vacp_plugin_accounts WHERE token_hash=$1',[modelAccountHash(req)])
   }
 }
 

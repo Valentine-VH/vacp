@@ -1,0 +1,9 @@
+{
+  "apiVersion": 1,
+  "id": "vacp",
+  "name": "VACP 模型网关",
+  "version": "0.0.1",
+  "build": 1,
+  "files": ["index.mjs", "client.mjs", "transport.mjs"],
+  "capabilities": ["commands", "models"]
+}

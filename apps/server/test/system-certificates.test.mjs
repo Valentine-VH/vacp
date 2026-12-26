@@ -223,6 +223,23 @@ test('isolated API validates certificate rotation, Android releases and Team mes
   const active=await read()
   assert.equal(active.state,'valid')
   assert.equal(active.certificate.fingerprint,first.certificate.fingerprint)
+  async function verifyVahDownload(fingerprint) {
+    const catalog=await (await call(market,'GET',owner)).json()
+    const vah=catalog.find(plugin=>plugin.id==='va-harness')
+    assert.equal(vah.available,true)
+    assert.equal(vah.releases[0].presetOrigin,origin)
+    assert.equal(vah.certificate.fingerprint,fingerprint)
+    const response=await call(market+'/va-harness/download','GET',owner)
+    assert.equal(response.status,200)
+    const bytes=Buffer.from(await response.arrayBuffer())
+    assert.equal(digest(bytes),vah.releases[0].sha256)
+    const path=join(root,'download-vah.tgz')
+    await writeFile(path,bytes)
+    const manifest=JSON.parse(execFileSync('tar',['-xOf',path,'package/vah-plugin.json'],{encoding:'utf8'}))
+    assert.deepEqual(manifest.deployment,{origin,fingerprint})
+    return vah.releases[0].sha256
+  }
+  const firstVah=await verifyVahDownload(active.certificate.fingerprint)
   async function verifyPin(pin) {
     const tunnel=await startEncryptedTransport({address:origin,fingerprint:pin})
     try { assert.equal((await fetch(tunnel.address+'/health/ready',{signal:AbortSignal.timeout(4000)})).status,200) }
@@ -373,8 +390,11 @@ test('isolated API validates certificate rotation, Android releases and Team mes
   await writeFile(tgz,Buffer.from(await (await fetch(new URL(grant.path,grant.origin))).arrayBuffer()))
   const manifest=JSON.parse(execFileSync('tar',['-xOf',tgz,'package/package.json'],{encoding:'utf8'}))
   assert.deepEqual(manifest.vacpDeployment,{origin,fingerprint:pin})
+  const rotatedVah=await verifyVahDownload(pin)
+  assert.notEqual(rotatedVah,firstVah)
   await stop();await boot()
   assert.equal((await read()).revision,replacement.id)
+  assert.equal(await verifyVahDownload(pin),rotatedVah)
   assert.equal(await discoverRotatedPin(origin,active.certificate.fingerprint),pin)
   await verifyPin(pin)
   assert.equal((await readFile(env.VACP_DSH_TLS_CERT,'utf8')).includes('CERTIFICATE'),true)

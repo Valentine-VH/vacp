@@ -1,6 +1,6 @@
 import { Controller, Get, Header, NotFoundException, Param, Post, Query, Req, ServiceUnavailableException, StreamableFile, UnauthorizedException } from '@nestjs/common'
 import { createHash, randomBytes } from 'node:crypto'
-import { open, readdir, readFile, stat } from 'node:fs/promises'
+import { open, readdir, readFile, stat, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { certificateInfo, generationDirectory, releaseDirectory } from './deployment-pairing.js'
@@ -12,6 +12,7 @@ import { requireWorkspaceAccess, type WorkspaceRequest } from './workspace-acces
 import { downloadGitHubPlugin, listPluginSources } from './agent-plugin-github.js'
 import { androidUpdatesEnabled } from './android-update-settings.js'
 import { isMobileRequest, type MobileRequest } from './mobile-access.js'
+import { desktopArchive } from './vah-desktop.js'
 
 const workspacePlus = {id:'workspace-plus', name:'VA-Workspace+', packageName:'@vacp/dsh-va-workspace-plus', host:'dsh',
   kind:'builtin', description:'在 DSH 侧栏查看 ACP 会话状态、模型和用量，管理工作区会话。'} as const
@@ -19,6 +20,7 @@ const builtinDirectory = fileURLToPath(new URL('../dist/builtin-plugins/',import
 const plugins = [
   { id:'dsh', name:'DeepSeek Harness', packageName:'@vacp/dsh-vacp' },
   { id:'opencode', name:'OpenCode', packageName:'@vacp/plugin-opencode' },
+  { id:'va-harness', name:'Vector Agent Harness (VAH)', packageName:'@vacp/plugin-va-harness' },
   workspacePlus,
 ] as const
 const directory = releaseDirectory()
@@ -28,6 +30,12 @@ const builtAndroidPackageName = /^vacp-android-\d{1,6}\.\d{1,6}\.\d{1,6}-b[1-9]\
 const installTokenPattern = /^[A-Za-z0-9_-]{43}$/
 const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex')
 const versionedFilename = (id: string, version: string) => `vacp-plugin-${id}-${version}.tgz`
+const paired = (id:string) => id==='dsh' || id==='va-harness'
+
+function vahDirectory() {
+  const active=publishedGeneration()
+  return active ? generationDirectory(active.id) : directory
+}
 
 function missing(error: unknown) {
   return error instanceof Error && 'code' in error && error.code === 'ENOENT'
@@ -35,6 +43,7 @@ function missing(error: unknown) {
 
 function packageDirectory(filename:string) {
   if (filename.startsWith('vacp-plugin-workspace-plus-')) return builtinDirectory
+  if (filename.startsWith('vacp-plugin-va-harness-')) return vahDirectory()
   if (!filename.startsWith('vacp-plugin-dsh-')) return directory
   const active=publishedGeneration()
   return active && filename===versionedFilename('dsh',active.version) ? generationDirectory(active.id) : directory
@@ -55,6 +64,12 @@ async function packageMetadata(folder:string, filename: string, sha256: string) 
   }
 }
 
+async function fileDigest(file: FileHandle) {
+  const hash = createHash('sha256')
+  for await (const chunk of file.createReadStream({start:0,autoClose:false})) hash.update(chunk)
+  return hash.digest('hex')
+}
+
 async function releaseInfo(filename: string, version: string) {
   const folder=packageDirectory(filename)
   const file = await open(join(folder,filename),'r').catch(error => {
@@ -65,9 +80,7 @@ async function releaseInfo(filename: string, version: string) {
   try {
     const info = await file.stat()
     if (!info.isFile() || info.size === 0) return null
-    const hash = createHash('sha256')
-    for await (const chunk of file.createReadStream({autoClose:false})) hash.update(chunk)
-    const sha256 = hash.digest('hex')
+    const sha256 = await fileDigest(file)
     if (filename === versionedFilename(workspacePlus.id,version)) {
       try {
         const receipt = JSON.parse(await readFile(join(folder,filename+'.build.json'),'utf8'))
@@ -77,7 +90,9 @@ async function releaseInfo(filename: string, version: string) {
         if (!missing(error) && !(error instanceof SyntaxError)) throw error
       }
     }
-    const metadata = filename === versionedFilename('dsh',version) ? await packageMetadata(folder,filename,sha256) : undefined
+    const vah=filename===versionedFilename('va-harness',version)
+    const metadata = vah || filename === versionedFilename('dsh',version) ? await packageMetadata(folder,filename,sha256) : undefined
+    if (vah && !metadata?.build) return null
     return {version,filename,bytes:info.size,sha256,...metadata}
   } finally {
     await file.close()
@@ -141,15 +156,17 @@ export class AndroidUpdatesController {
   }
 }
 
-async function catalog(onlyBuiltin=false) {
-  const entries = onlyBuiltin ? [] : await releaseEntries(directory)
-  const builtins = await releaseEntries(builtinDirectory)
-  return Promise.all((onlyBuiltin ? [workspacePlus] : plugins).map(async plugin => {
+async function catalog(onlyBuiltin=false, onlyVah=false) {
+  const entries = onlyBuiltin || onlyVah ? [] : await releaseEntries(directory)
+  const builtins = onlyVah ? [] : await releaseEntries(builtinDirectory)
+  const selected = onlyBuiltin ? [workspacePlus] : onlyVah ? plugins.filter(p=>p.id==='va-harness') : plugins
+  return Promise.all(selected.map(async plugin => {
     const prefix = 'vacp-plugin-'+plugin.id+'-'
     const filename = 'vacp-plugin-'+plugin.id+'.tgz'
-    const identity=plugin.id==='dsh' ? servingIdentity('dsh') : undefined
-    if (plugin.id==='dsh' && !identity) return {...plugin,filename,origin:servingOrigin(),certificate:null,available:false,releases:[]}
-    const versions = (plugin.id===workspacePlus.id ? builtins : entries).filter(entry=>entry.isFile() && entry.name.startsWith(prefix) && entry.name.endsWith('.tgz'))
+    const identity=paired(plugin.id) ? servingIdentity('dsh') : undefined
+    if (paired(plugin.id) && !identity) return {...plugin,filename,origin:servingOrigin(),certificate:null,available:false,releases:[]}
+    const files = plugin.id===workspacePlus.id ? builtins : plugin.id==='va-harness' ? await releaseEntries(vahDirectory()) : entries
+    const versions = files.filter(entry=>entry.isFile() && entry.name.startsWith(prefix) && entry.name.endsWith('.tgz'))
       .map(entry=>entry.name.slice(prefix.length,-4))
       .filter(version=>versionPattern.test(version))
       .sort(byVersion)
@@ -161,8 +178,8 @@ async function catalog(onlyBuiltin=false) {
     }
     const releases = (await Promise.all(versions.map(version=>releaseInfo(prefix+version+'.tgz',version))))
       .filter(release=>release!==null)
-    if (plugin.id===workspacePlus.id) releases.sort((a,b)=>(b.build??0)-(a.build??0))
-    const previous = releases.length || plugin.id===workspacePlus.id ? null : await stat(join(directory,filename)).catch(error => {
+    if (plugin.id===workspacePlus.id || plugin.id==='va-harness') releases.sort((a,b)=>(b.build??0)-(a.build??0))
+    const previous = releases.length || plugin.id===workspacePlus.id || plugin.id==='va-harness' ? null : await stat(join(directory,filename)).catch(error => {
       if (!missing(error)) throw error
       return null
     })
@@ -176,19 +193,27 @@ async function download(id: string, version?: string) {
     throw new NotFoundException('插件版本不存在')
   }
   requirePairing(id)
-  const filename = version ? versionedFilename(id,version) : (await catalog()).find(plugin=>plugin.id===id)!.filename
+  const filename = version ? versionedFilename(id,version) : (await catalog()).find(plugin=>plugin.id===id && plugin.available)?.filename
+  if (!filename) throw new NotFoundException('插件尚未发布')
   return streamPackage(filename,'application/gzip','插件尚未发布')
 }
 
 async function streamPackage(filename:string, contentType:string, unavailable:string) {
-  const file = await open(join(packageDirectory(filename),filename),'r').catch(error => {
+  const folder=packageDirectory(filename)
+  const file = await open(join(folder,filename),'r').catch(error => {
     if (missing(error)) throw new NotFoundException(unavailable)
     throw error
   })
   try {
     const info = await file.stat()
     if (!info.isFile() || !info.size) throw new NotFoundException(unavailable)
-    return new StreamableFile(file.createReadStream(),{
+    // Check the deployment against the same open archive that will be sent.
+    // A reissue can replace the path while a previous download link is valid.
+    if (filename.startsWith('vacp-plugin-va-harness-') &&
+        !(await packageMetadata(folder,filename,await fileDigest(file)))?.build) {
+      throw new NotFoundException('VAH 插件尚未发布或配对信息已变更')
+    }
+    return new StreamableFile(file.createReadStream({start:0}),{
       type:contentType,disposition:`attachment; filename="${filename}"`,length:info.size,
     })
   } catch (error) {
@@ -198,7 +223,7 @@ async function streamPackage(filename:string, contentType:string, unavailable:st
 }
 
 function requirePairing(id:string) {
-  if (id==='dsh' && !servingIdentity('dsh')) throw new ServiceUnavailableException('DSH 配对证书需要超管处理')
+  if (paired(id) && !servingIdentity('dsh')) throw new ServiceUnavailableException('DSH 配对证书需要超管处理')
 }
 
 async function requireCatalogAccess(req: PluginRequest,workspace: string) {
@@ -217,6 +242,29 @@ async function requireCatalogAccess(req: PluginRequest,workspace: string) {
 
 @Controller('api/v1/workspaces/:workspaceId/agent-plugins')
 export class AgentPluginsController {
+  @Get('apps/va-harness')
+  @Header('Cache-Control','private, no-store')
+  async vahApp(@Req() req: WorkspaceRequest, @Param('workspaceId') workspace:string) {
+    await requireWorkspaceAccess(req,workspace)
+    const [entry] = await catalog(false,true)
+    const plugin = entry.releases[0] ?? null
+    const archive = plugin && await desktopArchive(directory,plugin.sha256)
+    return {release:archive?.release ?? null,plugin}
+  }
+
+  @Get('apps/va-harness/:filename')
+  @Header('Cache-Control','private, no-store')
+  @Header('X-Content-Type-Options','nosniff')
+  async vahDownload(@Req() req: WorkspaceRequest, @Param('workspaceId') workspace:string,@Param('filename') filename:string) {
+    await requireWorkspaceAccess(req,workspace)
+    const [entry] = await catalog(false,true)
+    const plugin = entry.releases[0]
+    const archive = plugin && await desktopArchive(directory,plugin.sha256,filename)
+    if (!archive?.stream) throw new NotFoundException('此桌面包未发布或已更新，请刷新后再下载')
+    return new StreamableFile(archive.stream,{type:'application/zip',length:archive.release.bytes,
+      disposition:`attachment; filename="${archive.release.filename}"`})
+  }
+
   @Get('apps/android')
   @Header('Cache-Control','private, no-store')
   async androidApp(@Req() req: WorkspaceRequest, @Param('workspaceId') workspace: string) {
@@ -295,7 +343,7 @@ export class AgentPluginsController {
       RETURNING expires_at AS "expiresAt"
     `,[tokenHash(token),workspace,user.id,id,version])
     if (!grant) throw new NotFoundException('工作空间不可用')
-    return { path:`/api/v1/workspaces/${workspace}/agent-plugins/${id}/versions/${version}/install/${token}/${filename}`, origin:id==='dsh' ? servingOrigin() : undefined, expiresAt:grant.expiresAt }
+    return { path:`/api/v1/workspaces/${workspace}/agent-plugins/${id}/versions/${version}/install/${token}/${filename}`, origin:paired(id) ? servingOrigin() : undefined, expiresAt:grant.expiresAt }
   }
 
   @Get(':id/versions/:version/install/:ticket/:filename')
@@ -310,6 +358,17 @@ export class AgentPluginsController {
     [tokenHash(ticket),workspace,id,version])
     if (!found.rowCount) throw new NotFoundException('安装链接无效或已过期')
     return download(id,version)
+  }
+}
+
+@Controller('api/v1/pairing/va-harness')
+export class VahReleaseController {
+  @Get('releases/:version')
+  @Header('Cache-Control','no-store')
+  async release(@Param('version') version:string) {
+    if (!versionPattern.test(version)) throw new NotFoundException()
+    const info=await releaseInfo(versionedFilename('va-harness',version),version)
+    return {release:info?.build ? {version:info.version,build:info.build,sha256:info.sha256} : null}
   }
 }
 

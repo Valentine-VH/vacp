@@ -1,7 +1,7 @@
 import type {AgentTag} from './AgentTags'
 
-export type Plugin = 'dsh' | 'opencode'
-export const names:Record<Plugin,string> = {dsh:'DeepSeek Harness',opencode:'OpenCode'}
+export type Plugin = 'dsh' | 'opencode' | 'va-harness'
+export const names:Record<Plugin,string> = {dsh:'DeepSeek Harness',opencode:'OpenCode','va-harness':'Vector Agent Harness (VAH)'}
 export const statuses:Record<string,string> = {active:'已登录',expired:'已过期',revoked:'已撤销'}
 export type PluginLogin = {
   canManage:boolean; canEditChat?:boolean; closeScope:'workspace'|'all'; online?:boolean; id:string; userId:string; email:string; nickname?:string|null; plugin:Plugin; device:string; pluginVersion:string

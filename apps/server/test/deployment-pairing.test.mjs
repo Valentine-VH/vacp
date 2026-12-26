@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, X509Certificate } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -95,7 +95,7 @@ test('provisioning reuses keys, validates supplied pairs and preserves the last 
   assert.notEqual(a.deploy({VACP_PUBLIC_ORIGIN:'http://user@demo.example'}).status,0)
 })
 
-test('a downloaded DSH package, Web certificate and live TLS tunnel agree on the publishing origin and pin', async t => {
+test('downloaded DSH and VAH packages, Web certificate and live TLS tunnel agree on the publishing origin and pin', async t => {
   const adapter = new FastifyAdapter()
   let protectedRequests = 0
   let submissions = 0
@@ -104,6 +104,11 @@ test('a downloaded DSH package, Web certificate and live TLS tunnel agree on the
     return reply.code(401).send({message:'fixture rejection'})
   })
   adapter.getInstance().get('/health/live',() => { protectedRequests++; return {status:'ok'} })
+  const loginHits=[]
+  adapter.getInstance().post('/api/v1/agent-plugin-auth/account/login',async (req,reply)=>{
+    loginHits.push(req.body.plugin)
+    return reply.code(401).send({message:'fixture rejection'})
+  })
   let apiPort
   const ingress = createServer((req,res) => {
     const upstream = request({host:'127.0.0.1',port:apiPort,path:req.url,method:req.method,headers:req.headers}, response => {
@@ -128,7 +133,7 @@ test('a downloaded DSH package, Web certificate and live TLS tunnel agree on the
     else process.env[key] = f.env[key]
     t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous })
   }
-  const {DshCertificateController,AgentPluginsController} = await import('../dist/agent-plugins.js')
+  const {DshCertificateController,VahReleaseController,AgentPluginsController} = await import('../dist/agent-plugins.js')
   const {installEncryptedDshTransport} = await import('../dist/dsh-encrypted-transport.js')
   const {pool} = await import('../dist/database.js')
   t.mock.method(pool,'query',async sql => {
@@ -140,7 +145,7 @@ test('a downloaded DSH package, Web certificate and live TLS tunnel agree on the
     throw new Error('Unexpected test query')
   })
   class TestModule {}
-  Module({controllers:[DshCertificateController,AgentPluginsController]})(TestModule)
+  Module({controllers:[DshCertificateController,VahReleaseController,AgentPluginsController]})(TestModule)
   const api = await NestFactory.create(TestModule,adapter,{logger:false})
   await api.listen(0,'127.0.0.1')
   apiPort = adapter.getInstance().server.address().port
@@ -153,10 +158,85 @@ test('a downloaded DSH package, Web certificate and live TLS tunnel agree on the
   const fingerprint = digest(new X509Certificate(pem).raw)
   const base = origin+'/api/v1/workspaces/55555555-5555-4555-8555-555555555555/agent-plugins'
   const headers = {cookie:'vacp_session='+'x'.repeat(43), 'x-forwarded-host':'some-alias.invalid'}
-  const [catalog] = await (await fetch(base,{headers})).json()
+  const entries = await (await fetch(base,{headers})).json()
+  const [catalog] = entries
   assert.equal(catalog.certificate.fingerprint,fingerprint)
   assert.equal(catalog.releases[0].presetOrigin,origin)
   assert.ok(catalog.releases[0].build>0)
+  const vah=entries.find(item=>item.id==='va-harness')
+  assert.equal(vah.origin,origin)
+  assert.equal(vah.certificate.fingerprint,fingerprint)
+  const [release]=vah.releases
+  assert.equal(release.version,'0.0.1')
+  assert.ok(Number.isSafeInteger(release.build) && release.build>0)
+  assert.equal(release.presetOrigin,origin)
+  const desktop=base+'/apps/va-harness'
+  const desktopFile='vah-desktop-0.0.1-b2-win32-x64.zip'
+  const desktopUrl=desktop+'/'+desktopFile
+  const contents=Buffer.from('PK\x03\x04desktop release')
+  const desktopManifest={filename:desktopFile,version:'0.0.1',build:2,bytes:contents.length,sha256:digest(contents),pluginSha256:release.sha256}
+  assert.equal((await fetch(desktop)).status,401)
+  assert.equal((await fetch(desktopUrl)).status,401)
+  assert.deepEqual(await (await fetch(desktop,{headers})).json(),{release:null,plugin:release})
+  writeFileSync(join(f.env.VACP_AGENT_PLUGIN_DIR,desktopFile),contents)
+  writeFileSync(join(f.env.VACP_AGENT_PLUGIN_DIR,'vah-desktop.json'),JSON.stringify(desktopManifest))
+  assert.deepEqual(await (await fetch(desktop,{headers})).json(),{release:desktopManifest,plugin:release})
+  const desktopResponse=await fetch(desktopUrl,{headers})
+  assert.equal(desktopResponse.status,200)
+  assert.equal(desktopResponse.headers.get('content-type'),'application/zip')
+  assert.equal(desktopResponse.headers.get('content-disposition'),'attachment; filename="'+desktopFile+'"')
+  assert.match(desktopResponse.headers.get('cache-control'),/no-store/)
+  assert.equal(digest(Buffer.from(await desktopResponse.arrayBuffer())),desktopManifest.sha256)
+  assert.equal((await fetch(desktopUrl.replace('b2','b1'),{headers})).status,404)
+  writeFileSync(join(f.env.VACP_AGENT_PLUGIN_DIR,desktopFile),Buffer.alloc(contents.length))
+  assert.equal((await fetch(desktopUrl,{headers})).status,404)
+  writeFileSync(join(f.env.VACP_AGENT_PLUGIN_DIR,desktopFile),contents)
+  const published=origin+'/api/v1/pairing/va-harness/releases/'+release.version
+  assert.deepEqual(await (await fetch(published)).json(),{release:{
+    version:release.version,build:release.build,sha256:release.sha256,
+  }})
+  const endpoint=base+'/va-harness/versions/'+release.version
+  assert.equal((await fetch(endpoint+'/download')).status,401)
+  const link=await (await fetch(endpoint+'/install-link',{method:'POST',headers})).json()
+  assert.equal(link.origin,origin)
+  const signed=await fetch(new URL(link.path,link.origin))
+  assert.equal(signed.status,200)
+  const archive=Buffer.from(await signed.arrayBuffer())
+  assert.equal(digest(archive),release.sha256)
+  assert.equal(digest(Buffer.from(await (await fetch(base+'/va-harness/download',{headers})).arrayBuffer())),release.sha256)
+  const staging=join(f.root,'vah')
+  mkdirSync(staging)
+  const bundle=join(staging,release.filename)
+  writeFileSync(bundle,archive)
+  execFileSync('tar',['-xzf',bundle,'-C',staging])
+  const installed=join(staging,'package')
+  const manifest=JSON.parse(readFileSync(join(installed,'vah-plugin.json'),'utf8'))
+  assert.deepEqual(readdirSync(installed).sort(),['LICENSE','client.mjs','index.mjs','package.json','transport.mjs','vah-plugin.json'])
+  assert.deepEqual(manifest.deployment,{origin,fingerprint})
+  assert.equal(manifest.version,release.version)
+  assert.equal(manifest.build,release.build)
+  assert.equal(JSON.parse(readFileSync(join(installed,'package.json'),'utf8')).vacpBuild,release.build)
+  const vahModule=await import(pathToFileURL(join(installed,'index.mjs')).href)
+  const ctx={deployment:manifest.deployment,version:manifest.version,build:manifest.build,signal:AbortSignal.timeout(10000),
+    notice(){},getSecret(){},onClose(fn){cleanups.push(fn)},readSecret:async()=>'synthetic',
+    fail(code,message){throw Object.assign(Error(message),{code})}}
+  const login=['login','--email','reader@example.test']
+  assert.equal((await vahModule.default.command(['source'],ctx)).data.server,origin)
+  await assert.rejects(vahModule.default.command(login,ctx),{code:'VACP_AUTH_FAILED'})
+  assert.deepEqual(loginHits,['va-harness'])
+  await assert.rejects(vahModule.default.command([...login,'--server','http://other.example.test'],ctx),{code:'VACP_PIN_REQUIRED'})
+  await assert.rejects(vahModule.default.command([...login,'--fingerprint','0'.repeat(64)],ctx),{code:'VACP_PIN'})
+  assert.deepEqual(loginHits,['va-harness'])
+  // A stale package without an active receipt must not be served via a previously issued link.
+  writeFileSync(join(f.env.VACP_AGENT_PLUGIN_DIR,release.filename+'.'+release.sha256+'.pairing.json'),JSON.stringify({
+    origin:'https://other.example.test',fingerprint,sha256:release.sha256,build:release.build,
+  }))
+  assert.equal((await fetch(new URL(link.path,link.origin))).status,404)
+  assert.deepEqual(await (await fetch(published)).json(),{release:null})
+  assert.equal((await fetch(desktopUrl,{headers})).status,404)
+  assert.deepEqual(await (await fetch(desktop,{headers})).json(),{release:null,plugin:null})
+  assert.equal((await fetch(endpoint+'/download',{headers})).status,404)
+  assert.equal((await (await fetch(base,{headers})).json()).find(p=>p.id==='va-harness').available,false)
   const preview=await fetch(origin+'/api/v1/pairing/dsh/releases/0.0.1')
   assert.equal(preview.status,200)
   assert.deepEqual(await preview.json(),{release:{version:'0.0.1',build:catalog.releases[0].build}})

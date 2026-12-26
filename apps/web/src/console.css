@@ -197,6 +197,22 @@ html[data-mobile-mode="night"] :is(.console-results small,.console-search-hint) 
   font-weight: 650;
 }
 .console-navigation .ant-menu-item-selected { background: var(--console-selected); }
+.console-navigation .ant-menu-root:not(.ant-menu-inline-collapsed) .ant-menu-item.console-vah-menu {
+  display: flex;
+  align-items: center;
+  height: auto;
+  min-height: 36px;
+  padding-block: 7px;
+  padding-inline-end: 6px;
+  line-height: 19px;
+}
+.console-navigation .ant-menu-root:not(.ant-menu-inline-collapsed) .console-vah-menu .ant-menu-title-content {
+  min-width: 0;
+  flex: 1;
+  letter-spacing: -.18px;
+  font-size: 13px;
+  white-space: normal;
+}
 .console-navigation :is(.ant-menu-item,.ant-menu-submenu-title):focus-visible {
   outline: 2px solid var(--console-accent);
   outline-offset: -2px;

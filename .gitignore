@@ -2,6 +2,9 @@ node_modules/
 /.local-mobile-pets/
 /plugins/releases/*.tgz
 /plugins/releases/*.tgz.*.pairing.json
+/plugins/releases/vah-desktop-*.zip
+/plugins/releases/vah-desktop.json
+/plugins/releases/vah-standalone.json
 /plugins/releases/.pack-*/
 /.vacp-deploy/
 /plugins/releases/vacp-android-*.apk

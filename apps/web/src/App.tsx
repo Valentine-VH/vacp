@@ -28,6 +28,7 @@ import { WorkbenchContext, type Draft } from './mobile/transport'
 import { webApi, webTransport } from './webTransport'
 
 const ChatWorkbench = lazyPage(() => import('./ChatWorkbench'))
+const VahDownload = lazyPage(() => import('./VahDownload'))
 
 type User = { id: string; email: string; nickname?:string|null; platformRole: PlatformRole }
 type Member = { email: string; nickname?:string|null; role: string }
@@ -381,6 +382,9 @@ export default function App() {
             <ChatWorkbench workspace={workspace} user={user} api={api}/>
           </Suspense>}
           {workspace && activeSection === 'plugin-market' && <PluginMarketplace key={workspace.id} workspaceId={workspace.id} writable={can('members:manage')} api={api} />}
+          {workspace && activeSection === 'va-harness' && <Suspense fallback={<Spin aria-label="加载桌面版"/>}>
+            <VahDownload key={workspace.id} workspaceId={workspace.id} api={api}/>
+          </Suspense>}
           {activeSection === 'apps' && <ConnectedApps api={api}/>}
           {workspace && activeSection === 'apps' && <AndroidAppDownload key={workspace.id} workspaceId={workspace.id} api={api} />}
           {workspace && activeSection === 'agent-teams' &&

@@ -7,6 +7,7 @@ export const workspaceSections = [
   { key: 'mcp', label: 'MCP 服务', group: '空间与资源', access: '工作空间成员', description: '管理 MCP 服务地址、认证和访问权限。', keywords: '工具 授权' },
   { key: 'models', label: '模型网关', group: '空间与资源', access: '空间所有者或管理员', description: '管理模型和平台 Key，查看网关 Key 与用量统计。', keywords: 'API Key 令牌 限流 TPS' },
   { key: 'agent', label: 'Agent 设备', group: '设备与接入', access: '工作空间成员', description: '管理客户端登录、Team 执行设备和 DSH 默认资源。', keywords: '授权 标签' },
+  { key: 'va-harness', label: 'Vector Agent Harness', group: '设备与接入', access: '工作空间成员', description: '下载 VAH 桌面版，在本机工作区使用 VACP 模型分析代码。', keywords: 'VAH Windows 桌面 客户端 下载 多目录 只读 编程 助手 TUI' },
   { key: 'plugin-market', label: '插件中心', group: '设备与接入', access: '工作空间成员', description: '下载并安装 DeepSeek Harness 或 OpenCode 插件。', keywords: 'DSH 配对 发布 版本' },
   { key: 'apps', label: '移动 App', group: '设备与接入', access: '登录用户', description: '查看已连接的设备，下载 Android 工作台。', keywords: '手机 安卓 APK 配对' },
 ] as const

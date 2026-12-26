@@ -3,6 +3,7 @@ import { serviceOrigin } from './service-origin'
 import { Alert, Button, Card, Empty, Modal, Space, Spin, Tabs, Tag, Typography } from 'antd'
 import { GitHubPluginSources } from './GitHubPluginSources'
 import { ServicePairing } from './ServicePairing'
+import { vahInstallSteps } from './vah-install'
 import { type Api } from './mobile/transport'
 
 type PluginRelease = { version:string; build?:number; filename:string; bytes:number; sha256:string; presetOrigin?:string }
@@ -37,7 +38,7 @@ function installPrompt(origin: string, url: string, plugin: Plugin, release: Plu
     '请在我指定的 '+plugin.name+' 实例中安装 VACP 插件。',
     '以下链接在签发后 10 分钟内可直接下载。如果过期，请让我重新打开「安装指南」。',
     url,
-    ...(plugin.id === 'dsh' ? [
+    ...(plugin.id === 'va-harness' ? vahInstallSteps(release.presetOrigin ?? origin,release.sha256).map((step,index)=>`${index+1}. ${step}`) : plugin.id === 'dsh' ? [
       '1. 在目标 DeepSeek Harness Desktop 打开「插件 → 添加插件」，粘贴上面的链接。如果需要本地文件，先通过链接下载 .tgz，再输入文件完整路径。',
       '2. 点击「安装」，完成后点击「立即启用」。已安装 VACP 插件时，也请用新链接重新安装。如果 DSH 提示重启，请重启后继续。',
       '3. 确认左侧出现「VACP」，打开该页面，把服务地址设为 '+origin+'。'+dshLoginHint(origin,release)+'停留在登录表单，由我输入邮箱和密码。',
@@ -132,7 +133,10 @@ export function PluginMarketplace({ workspaceId, writable, api }: { workspaceId:
             <Typography.Text type="secondary">{Math.ceil(release.bytes/1024)} KB</Typography.Text>
             <Typography.Text type="secondary" copyable={{text:release.sha256, tooltips:['复制插件包 SHA-256','已复制']}}>插件包 SHA-256</Typography.Text>
           </Space>) : plugin.available ? plugin.filename : '暂无可安装的 VACP 发布包'}
-          {plugin.id==='dsh' && <ServerCertificate plugin={plugin} origin={origin}/>}
+          {plugin.id==='va-harness' && latest?.presetOrigin && <Typography.Text type="secondary">
+            下载默认源 <code>{latest.presetOrigin}</code> · 登录时可指定其他源
+          </Typography.Text>}
+          {(plugin.id==='dsh' || plugin.id==='va-harness') && <ServerCertificate plugin={plugin} origin={origin}/>}
         </li>
       })}</ul>
       </Spin>}
@@ -156,7 +160,8 @@ export function PluginMarketplace({ workspaceId, writable, api }: { workspaceId:
           {guide.plugin.kind==='builtin' ? <>
             <li>在 DSH 打开「VACP → 插件仓库」，找到 {guide.plugin.name}，点击「安装并启用」。</li>
             <li>手动安装时，在 DSH「插件 → 添加插件」粘贴安装链接或选择下载的 .tgz 文件，然后启用插件。</li>
-          </> : guide.plugin.id==='dsh' ? <>
+          </> : guide.plugin.id==='va-harness' ? vahInstallSteps(guide.release.presetOrigin ?? guideOrigin,guide.release.sha256)
+            .map(step=><li key={step}>{step}</li>) : guide.plugin.id==='dsh' ? <>
             <li>在目标 DSH Desktop 打开「插件 → 添加插件」，粘贴安装链接。也可以下载插件包后输入文件的完整本地路径。</li>
             <li>点击「安装」，完成后点击「立即启用」。</li>
             <li>已有 VACP 插件时，用新链接重新安装。若 DSH 提示重启，请重启。</li>
@@ -170,7 +175,7 @@ export function PluginMarketplace({ workspaceId, writable, api }: { workspaceId:
         <Typography.Paragraph copyable={{ text: guideOrigin, tooltips: ['复制服务器地址', '已复制'] }}>
           服务器地址 <code>{guideOrigin}</code>
         </Typography.Paragraph>
-        {guide.plugin.id==='dsh' && <ServerCertificate plugin={guide.plugin} origin={guideOrigin}/>}
+        {(guide.plugin.id==='dsh' || guide.plugin.id==='va-harness') && <ServerCertificate plugin={guide.plugin} origin={guideOrigin}/>}
         <Typography.Title level={5}>安装提示词</Typography.Title>
         <Typography.Paragraph type="secondary">
           链接在签发后 10 分钟内可直接下载。过期后重新打开「安装指南」即可获取新链接。

@@ -515,6 +515,21 @@ export async function migrateIdentity() {
       plugin_version text NOT NULL, token_hash text NOT NULL UNIQUE,
       expires_at timestamptz NOT NULL DEFAULT now()+interval '30 days'
     );
+    DO $migration$
+    BEGIN
+      INSERT INTO vacp_identity_migrations VALUES ('va-harness-model-client-v1') ON CONFLICT DO NOTHING;
+      IF FOUND THEN
+        ALTER TABLE vacp_plugin_accounts DROP CONSTRAINT IF EXISTS vacp_plugin_accounts_plugin_check;
+        ALTER TABLE vacp_plugin_accounts ADD CONSTRAINT vacp_plugin_accounts_plugin_check
+          CHECK (plugin IN ('dsh','opencode','va-harness'));
+        ALTER TABLE vacp_plugin_sessions DROP CONSTRAINT IF EXISTS vacp_plugin_sessions_plugin_check;
+        ALTER TABLE vacp_plugin_sessions ADD CONSTRAINT vacp_plugin_sessions_plugin_check
+          CHECK (plugin IN ('dsh','opencode','va-harness'));
+        ALTER TABLE vacp_client_login_codes DROP CONSTRAINT IF EXISTS vacp_client_login_codes_client_check;
+        ALTER TABLE vacp_client_login_codes ADD CONSTRAINT vacp_client_login_codes_client_check
+          CHECK (client IN ('android','dsh','va-harness'));
+      END IF;
+    END $migration$;
     ALTER TABLE vacp_plugin_accounts ADD COLUMN IF NOT EXISTS created_at timestamptz;
     ALTER TABLE vacp_plugin_accounts ADD COLUMN IF NOT EXISTS last_seen timestamptz;
     WITH plugin_account_timestamps_v1 AS (

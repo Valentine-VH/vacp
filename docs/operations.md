@@ -70,11 +70,15 @@ console.log('#setup=' + token)
 
 侧栏「插件中心 → VACP 发布」提供 DeepSeek Harness 和 OpenCode 的版本包、SHA-256 和安装指南。客户端通过工作空间权限访问同一目录。DSH 内的「VACP → 插件仓库」支持校验后下载，OpenCode 安装包内的 `cli.js` 支持终端登录、列出版本和校验下载。发布目录和接口见 [Agent 插件发布说明](../plugins/releases/README.md)。
 
+工作空间成员可从「设备与接入 → Vector Agent Harness」下载 VAH Windows x64 便携包或单独下载 VACP 插件。桌面 ZIP 与 `vah-desktop.json` 放在同一个插件发布目录。轮换服务证书或更新插件后，如果新插件的摘要与桌面清单不符，网页会暂停提供旧版 ZIP。请按 [VAH 桌面发布说明](../plugins/releases/README.md#vah-桌面版下载) 重新打包并核对摘要。
+
 工作空间成员从侧栏的「移动 App」下载 VACP Android 安装包。APK 与插件使用同一发布目录，更新安装包后刷新页面即可。文件命名见 [Android 发布说明](../apps/mobile-android/README.md#在控制台提供-apk-下载)。
 
 「插件中心 → GitHub 来源」支持按仓库名搜索（例如 `DSH-*`）或按客户端发现热门插件。工作空间所有者和管理员可从搜索结果添加条目，也可以直接提交公开仓库地址。成员可查看仓库和 Releases，按作者说明安装。服务端需要访问 `api.github.com`，可选环境变量 `VACP_GITHUB_TOKEN` 用于提高 API 频率限制。
 
 ## Agent 插件账号登录
+
+[Vector Agent Harness 模型插件](../plugins/va-harness/README.md)使用独立的 `va-harness` 客户端标识。服务端首次运行迁移时扩展账号、空间会话和网页授权码的客户端约束。新客户端的账号令牌仅允许列出空间模型、换取空间令牌和退出。该空间令牌仅用于 `/v1/models` 和 `/v1/chat/completions`。下文提到的控制台、Skill、MCP、Chat 与旧连接码不属于此插件的授权范围。
 
 ### DSH 本地 Skill 与 MCP
 
@@ -107,7 +111,7 @@ vacp-dsh --dsh-workspace <DSH工作区ID> mcp use <MCP服务ID> <工具名> '{"q
 
 DSH 从安装包读取发布实例的地址和证书 SHA-256 指纹。首次登录时，协议、主机和有效端口都相同才使用预置指纹。即使把下载到的 `.tgz` 复制到另一台电脑安装，默认服务仍是原发布实例。连接其他地址时，在目标实例的「插件中心 → VACP 发布 → DeepSeek Harness」复制服务证书指纹，粘贴到 DSH 登录表单。账号密码和授权码两种登录都经过这项校验。
 
-**首次部署。** 在仓库根目录的 `.env` 填入用户能访问的下载地址，例如 `VACP_PUBLIC_ORIGIN=http://vacp.example.org:5777`。提供 HTTPS 的站点可填写 `https://vacp.example.org`。API 运行环境需包含项目的 `plugins/dsh` 源码、npm 和支持 `req -addext` 的 OpenSSL。可通过 `VACP_OPENSSL_BIN` 指定 OpenSSL 的绝对路径。
+**首次部署。** 在仓库根目录的 `.env` 填入用户能访问的下载地址，例如 `VACP_PUBLIC_ORIGIN=http://vacp.example.org:5777`。提供 HTTPS 的站点可填写 `https://vacp.example.org`。API 运行环境需包含项目的 `plugins/dsh` 和 `plugins/va-harness` 插件目录（含各自的 `LICENSE`）、npm 和支持 `req -addext` 的 OpenSSL。可通过 `VACP_OPENSSL_BIN` 指定 OpenSSL 的绝对路径。
 
 ```sh
 pnpm --filter @vacp/server build
@@ -116,7 +120,7 @@ pnpm --filter @vacp/server start
 
 超管登录或恢复 Web 会话时，系统检查配对证书的有效期、可读性和公私钥匹配情况。缺少证书、证书过期、尚未生效或配置无效时，控制台可以继续使用，DSH 加密入口和插件安装暂停。打开「平台管理 → 证书管理」，选择「创建证书」或「更换证书」。可以在服务端生成一年有效的证书，也可使用 `VACP_DSH_TLS_CERT` 和 `VACP_DSH_TLS_KEY` 指向的 PEM。部署预设的公开地址会显示在表单中，未预设时由超管确认地址。
 
-预览显示候选指纹和有效期，十分钟内由同一位超管确认。API 先验证证书并准备插件包，再切换生效版本。打包失败可重试，并发操作以先成功的确认为准。确认生效后，加密入口、网页公钥和 DSH 下载包使用同一张证书。新装客户端默认连接公开地址。已有部署提供的有效证书可继续使用，部署脚本可调用 `pnpm deploy:pairing` 重新打包。没有可用证书时，脚本提示超管在网页处理。
+预览显示候选指纹和有效期，十分钟内由同一位超管确认。API 先验证证书并准备插件包，再切换生效版本。打包失败可重试，并发操作以先成功的确认为准。确认生效后，加密入口、网页公钥、DSH 和 VAH 下载包使用同一张证书。VAH 在 `/login` 中显示预置的公开地址，用户可按 Enter 接受或输入其他实例的根地址。切换源时需重新登录并核对目标实例的配对信息。已有部署提供的有效证书可继续使用，部署脚本可调用 `pnpm deploy:pairing` 重新打包。没有可用证书时，脚本提示超管在网页处理。
 
 **容器和代理。** API 用户需要对整个 `VACP_DEPLOY_DIR` 有读写权限。请将此目录持久化并备份，限制目录和备份的访问权限。系统将生效版本记录在 `active.json`，证书、私钥和匹配的插件包保存在 `generations/<版本标识>/`。已有的外部 PEM 仍可只读挂载。容器根文件系统为只读时，将 `npm_config_cache` 指向 API 用户可写的临时目录，例如挂载为 tmpfs 的 `/tmp/vacp-npm-cache`。多 API 实例需要共用 PostgreSQL、同一个配对卷和相同的公开地址。示例路径相对于 Compose 文件。
 
@@ -142,7 +146,7 @@ volumes:
 
 - `GET /config` 返回当前空间启用的模型、仍审核通过的已安装 Skill、启用的 MCP。返回值不含上游认证密钥。
 - `GET /account/workspaces/:id/resources` 使用账号令牌读取指定空间的资源目录。Skill 包含该空间自己已审核发布的版本，以及该空间已安装且仍通过审核的版本。MCP 目录只显示已启用服务的名称和认证方式。
-- DSH 用空间会话令牌直接访问 `/v1/models` 和 `/v1/chat/completions`，同一用户在同一工作空间内每分钟最多请求 60 次，跨模型和设备共享。网关在请求时校验成员、设备会话和模型启用状态。旧客户端仍可用 `POST /model-key` 签发绑定单模型的 Key。
+- DSH 和 Vector Agent Harness 用空间会话令牌直接访问 `/v1/models` 和 `/v1/chat/completions`，同一用户在同一工作空间内每分钟最多请求 60 次，跨模型和设备共享。网关在请求时校验成员、设备会话和模型启用状态。旧客户端仍可用 `POST /model-key` 签发绑定单模型的 Key。
 - Skill 的 `path` 返回版本内容及其 `digest`。空间会话凭据不能读取其他空间的 Skill。
 - 无认证 MCP 使用 `endpoint` 直连。带认证的 MCP 使用 `path` 和插件登录 Bearer，通过 VACP 转发 Streamable HTTP，服务端代填认证 Key。部署者设置 `VACP_MCP_ALLOWED_ORIGINS` 为逗号分隔的精确可信来源。未允许的来源返回 `requires_proxy` 状态，开发环境可显式允许回环 HTTP。
 

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, Input, Menu, Modal, type InputRef, type MenuProps } from 'antd'
 import {
   ApiOutlined, ApartmentOutlined, ArrowRightOutlined, BlockOutlined, CloudServerOutlined, DatabaseOutlined,
-  FolderOpenOutlined, KeyOutlined, MenuFoldOutlined, MenuUnfoldOutlined, MessageOutlined,
+  CodeOutlined, FolderOpenOutlined, KeyOutlined, MenuFoldOutlined, MenuUnfoldOutlined, MessageOutlined,
   MobileOutlined, ProductOutlined, RobotOutlined, SafetyCertificateOutlined, SearchOutlined,
   SettingOutlined, TeamOutlined, ToolOutlined, UserOutlined,
 } from '@ant-design/icons'
@@ -15,7 +15,7 @@ import { version } from '../../../package.json'
 const icons = {
   chat: MessageOutlined, 'agent-teams': TeamOutlined,
   workspace: FolderOpenOutlined, skills: ToolOutlined, mcp: CloudServerOutlined, models: ApartmentOutlined,
-  agent: RobotOutlined, 'plugin-market': ApiOutlined, apps: MobileOutlined,
+  agent: RobotOutlined, 'va-harness': CodeOutlined, 'plugin-market': ApiOutlined, apps: MobileOutlined,
   'system-status': SettingOutlined, 'system-workspaces': BlockOutlined, 'system-teams': TeamOutlined,
   'system-users': UserOutlined, 'system-roles': KeyOutlined, 'system-menus': ProductOutlined,
   'system-file-cache': DatabaseOutlined, 'system-certificates': SafetyCertificateOutlined,
@@ -51,7 +51,7 @@ function menuItems(pages: ConsolePage[], collapsed: boolean) {
   for (const [group, entries] of groupPages(pages)) {
     const children = entries.map(({key, label}) => {
       const Icon = icons[key]
-      return {key, label, icon: <Icon/>}
+      return {key, label, icon: <Icon/>, className: key === 'va-harness' ? 'console-vah-menu' : undefined}
     })
     if (group === '平台管理') {
       items.push({type: 'divider'}, {key: 'system', label: group, icon: <SettingOutlined/>, children})

@@ -28,6 +28,7 @@
 | Skill 仓库 | 从 SkillHub、ClawHub 或 ZIP 导入。Cisco Skill Scanner 异步扫描，无需人工复核的版本按策略通过，待复核版本进入审核队列。支持查看扫描结果、检测更新和撤销版本。 |
 | MCP | 管理服务地址和认证凭据，按工作空间分配资源。VACP 可代填上游凭据，客户端通过代理调用。 |
 | VACP 宿主插件 | DSH 支持账号密码或一次性授权码登录、按 DSH 工作区配置默认 Skill 和 MCP，也可以通过 `/vacp` 或 CLI 查询和使用资源。OpenCode 插件提供仓库查询与下载工具。[OpenCode 使用说明](plugins/opencode/README.md) |
+| Vector Agent Harness (VAH) | [VACP 模型插件](plugins/va-harness/README.md)的 `/login` 可接受下载默认源或输入其他地址，支持邮箱密码和网页授权码登录。选择空间和模型即可使用，无需复制模型平台 Key。网关用量按 Vector Agent Harness 记录。 |
 | Codex 规划 | DSH 插件构建 67 起，在技能仓库下载并启用 `codex-plan`。在 DSH 说「用 codex-plan 规划并施工」，先选本机模型，短请求检测成功后再决定是否终审。检测、规划、可选终审分别使用一次本机 Codex 额度。需要 Node.js 20+ 和已登录的 Codex CLI。 |
 | 插件仓库 | 提供内置插件安装包、SHA-256 校验值和安装指南，支持按工作空间管理 GitHub 插件来源。DSH 可从插件仓库检查并安装兼容的更新。 |
 | VA-Workspace+ | 在同一 DSH 宿主上查看 ACP 会话、模型和用量。勾选历史会话即可加入左侧「ACP 会话」分组，点击打开原会话。[VA-Workspace+ 说明](apps/plugin/vacp-workspace-plus/README.md) |
@@ -106,14 +107,14 @@ node --test "apps/server/test/*.test.mjs"
 | `apps/web/src/mobile` | 两端共用的业务页面和会话状态，以及 Web 的入口和同源连接实现 |
 | `apps/mobile-android` | Capacitor Android 工程，负责原生能力和 APK 构建 |
 | `apps/plugin/vacp-workspace-plus` | DSH 内置 ACP 看板与侧栏插件 |
-| `plugins/dsh`、`plugins/opencode`、`plugins/releases` | 宿主插件源码和[发布目录说明](plugins/releases/README.md) |
+| `plugins/dsh`、`plugins/opencode`、`plugins/va-harness`、`plugins/releases` | 宿主插件源码和[发布目录说明](plugins/releases/README.md) |
 | `infra/compose` | 本地 PostgreSQL、Cisco 技能扫描器及任务交换目录配置 |
 | `connectors/mock`、`poc/identity` | 模拟节点和身份 PoC |
 | `docs/spec` | [身份架构](docs/spec/identity-architecture.md)、[工作空间治理](docs/spec/workspace-governance.md)、[技能审核](docs/spec/skill-review-and-distribution.md)、[移动端设计](docs/spec/mobile-web-and-android.md) |
 
 ## Agent 插件账号登录
 
-DSH 与 Android 支持邮箱密码和网页授权码。使用授权码时，在客户端打开授权页，核对八位识别码，在网页确认后将一次性授权码粘回客户端。同一账号可登录多个设备，工作空间访问仍按成员角色校验。[插件认证与资源接口](docs/operations.md#agent-插件账号登录) · [DSH 隔离联调](docs/plugin-development-sandbox.md)
+DSH、Android 和 Vector Agent Harness 支持邮箱密码和网页授权码。使用授权码时，在客户端打开授权页，核对八位识别码，在网页确认后将一次性授权码粘回客户端。同一账号可登录多个设备，工作空间访问仍按成员角色校验。[插件认证与资源接口](docs/operations.md#agent-插件账号登录) · [DSH 隔离联调](docs/plugin-development-sandbox.md)
 
 ## 许可证
 

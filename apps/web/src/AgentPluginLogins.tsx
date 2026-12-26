@@ -106,7 +106,7 @@ export function AgentPluginLogins({workspaceId,userId,api,canManageTags}:{
       <Space wrap>
         <AgentDeviceViewSwitch value={view} onChange={setView}/>
         <Select<Plugin> allowClear value={filter} onChange={setFilter} placeholder="所有插件" aria-label="筛选插件"
-          style={{minWidth:148}} options={[{value:'dsh',label:names.dsh},{value:'opencode',label:names.opencode}]}/>
+          style={{minWidth:148}} options={Object.entries(names).map(([value,label])=>({value,label}))}/>
         <DeviceSearch query={query} onQuery={setQuery} onlineOnly={onlineOnly} onOnlineOnly={setOnlineOnly}/>
       </Space>
       <Space wrap>
