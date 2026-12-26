@@ -7,6 +7,8 @@ import test from 'node:test'
 import { apply } from '../host.js'
 import { createVacpClient } from '../account-client.js'
 import { transportConfig } from '../encrypted-transport.js'
+import { writeBinding } from '../resource-bindings.js'
+import { plannerDownload } from '../../../apps/server/src/official-skills.ts'
 import { dshSdk } from './dsh-sdk.mjs'
 
 test('HTTP service addresses keep their scheme and require the pinned connector before account requests',()=>{
@@ -44,6 +46,7 @@ test('DSH login persists without an alias and survives a failed model sync', {
   const dir=await mkdtemp(join(tmpdir(),'vacp-login-'))
   const routes=new Map(), cleanups=[]
   const gatewayCalls=[], logins=[]
+  let activeSkill,downloads=0
   let mounting, grant, failModels=true, revocations=0, remoteInjection
   t.after(async()=>{
     for(const cleanup of cleanups.reverse())cleanup()
@@ -65,6 +68,7 @@ test('DSH login persists without an alias and survives a failed model sync', {
       return Object.assign(()=>{}, {replace(){}})
     }},
     get:key=>ctx[key],inject(names,fn){
+      if(names.includes('skills'))fn({...ctx,skills:{register(skill){activeSkill=skill;return ()=>{activeSkill=undefined}}}})
       if(names.includes('sessionController')) remoteInjection={names,fn}
       if(names.includes('webServer')){
         // Desktop exposes connection.admit without a separate verifier.
@@ -90,6 +94,12 @@ test('DSH login persists without an alias and survives a failed model sync', {
       return Response.json({user:{email:'test@example.test'},accountToken:'test'})
     }
     if(path.endsWith('/workspaces'))return Response.json([{id:'space',role:'member',name:'Test',models:['chat']}])
+    if(path.endsWith('/space/session'))return Response.json({accessToken:'resources',expiresAt:new Date(Date.now()+60000)})
+    if(path.endsWith('/skills/'+plannerDownload.id)){
+      assert.equal(init.headers.get('Authorization'),'Bearer resources')
+      downloads++
+      return Response.json(plannerDownload)
+    }
     if(path.endsWith('/instance'))return new Response(null,{status:204})
     if(path.endsWith('/session') && init.method==='DELETE')revocations++
     return new Response(null,{status:204})
@@ -100,8 +110,10 @@ test('DSH login persists without an alias and survives a failed model sync', {
   assert.ok(routes.has('/api/vacp-plugin/account/services'))
   for(const [kind,method,expected] of [['guest','GET',403],['owner','POST',405]]){
     let status
-    await routes.get('/api/vacp-plugin/local-codex')({method},{writeHead(code){status=code},end(){}},{principal:{kind}})
-    assert.equal(status,expected)
+    for(const path of ['local-planner','local-codex']){
+      await routes.get('/api/vacp-plugin/'+path)({method},{writeHead(code){status=code},end(){}},{principal:{kind}})
+      assert.equal(status,expected)
+    }
   }
   async function account(method,body,expected=200){
     const req=Readable.from(body?[Buffer.from(JSON.stringify(body))]:[])
@@ -163,6 +175,18 @@ test('DSH login persists without an alias and survives a failed model sync', {
   assert.equal(revocations,0)
   failModels=false
   assert.equal((await account('GET')).message,undefined)
+  await t.test('the planner refreshes an enabled binding once after an upgrade',async()=>{
+    const owner={serverAddress:grant.payload.address,email:grant.payload.email}
+    assert.equal(downloads,0)
+    await writeBinding(dir,owner,'@skills',{official:[plannerDownload.id]})
+    await account('GET')
+    assert.equal(activeSkill?.name,'acp-plan')
+    await account('GET')
+    assert.equal(downloads,1)
+    await writeBinding(dir,owner,'@skills',{official:[]})
+    await account('GET')
+    assert.equal(activeSkill,undefined)
+  })
   await t.test('a missing catalog is a separate capability, and only a signed-in idle owner can prepare a host update',async()=>{
     const controller=ctx.modelController
     const owner={principal:{kind:'owner'}}

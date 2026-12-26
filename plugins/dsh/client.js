@@ -1201,27 +1201,29 @@ window.__ModuleLoader__.load({
       return () => { unsubscribe(); remove() }
     }
 
-    function LocalCodex() {
+    function LocalPlanner() {
       const [revision,refresh]=useState(0)
       const [info,setInfo]=useState(null)
       useEffect(()=>{
         const abort=new AbortController()
-        request('GET',undefined,abort.signal,'/api/vacp-plugin/local-codex')
+        request('GET',undefined,abort.signal,'/api/vacp-plugin/local-planner')
           .then(data=>{if (!abort.signal.aborted) setInfo(data)})
           .catch(()=>{if (!abort.signal.aborted) setInfo({status:'unknown'})})
         return ()=>abort.abort()
       },[revision])
-      const description=!info?'正在检测本机 Codex…'
-        :info.status==='missing'?'未找到 Codex CLI。请安装 Codex 并重启 DSH。'
+      const acp=info?.status==='acp-configured'
+      const description=!info?'正在检测规划配置…'
+        :acp?'检测到 ACP 配置。使用技能时连接 Agent 并检测所选模型，失败时不会切换到 Codex。'
+        :info.status==='missing'?'请为 DSH 设置 VACP_ACP_COMMAND，或安装并登录 Codex CLI 后重启 DSH。'
         :info.status==='ready'?'已登录 · 支持只读命令行调用。检测不会发送任务。'
         :info.status==='unknown'?'无法读取 Codex 版本，请检查本机执行权限。'
         :info.auth==='signed-out'?'尚未登录，请在终端运行 codex login。'
         :info.auth==='unknown'?'登录状态未知，请在终端运行 codex login status。'
         :'无法确认只读调用能力，请检查 codex exec --help 或更新 CLI。'
       return h('div',{className:'vacp-startup-row'},
-        h('span',null,h('strong',null,'本机 Codex',info?.version?' · '+info.version:''),
+        h('span',null,h('strong',null,'ACP 规划',acp?' · ACP Agent':info?.version?' · Codex '+info.version:''),
           h('small',{className:'vacp-muted',role:'status'},description),
-          h('small',{className:'vacp-muted'},'在技能仓库下载并启用 codex-plan · 在对话中说「用 codex-plan 规划并施工」。选择模型并检测通过后，再确认是否由 Codex 终审。')),
+          h('small',{className:'vacp-muted'},'在技能仓库启用 acp-plan 后说「用 acp-plan 规划并施工」。未配置 ACP 时使用本机 Codex。每次最多等 1 小时，报错或断连立即结束。')),
         h(Button,{variant:'outline',disabled:!info,onClick:()=>{setInfo(null);refresh(n=>n+1)}},info?'重新检测':'检测中…'))
     }
 
@@ -1248,7 +1250,7 @@ window.__ModuleLoader__.load({
       }
       return h('section',{className:'vacp-card vacp-resource-list','aria-label':'本机配置'},
         h(ConsoleSwitch),
-        h(LocalCodex),
+        h(LocalPlanner),
         h('label',{className:'vacp-startup-row'},
           h('span',null,h('strong',null,'开机自启'),h('small',{className:'vacp-muted'},
             state?.supported?'登录系统时启动此实例 · '+state.label

@@ -455,7 +455,7 @@ test('skill, planner and MCP switches work independently without DSH group bindi
         }
         return skillSettings
       }
-      if(url.includes('/resources?'))return {official:[{name:'codex-plan',id:'p',source:'official'}],skills:[{id:'s',installed:true,name:'Skill'}],mcps:[{id:'m',name:'MCP'}]}
+      if(url.includes('/resources?'))return {official:[{name:'acp-plan',id:'p',source:'official'}],skills:[{id:'s',installed:true,name:'Skill'}],mcps:[{id:'m',name:'MCP'}]}
       if(method==='PUT')saves.push(body)
       return {groups:[{id:'g',title:'Work'}],binding:saves.at(-1)??null}
     }
@@ -475,17 +475,17 @@ test('skill, planner and MCP switches work independently without DSH group bindi
     walk(root)
     return nodes
   }
-  assert.ok(!view('skills',[]).includes('codex-plan'))
+  assert.ok(!view('skills',[]).includes('acp-plan'))
   view()
   await nextTurn()
-  assert.ok(view().includes('codex-plan'))
+  assert.ok(view().includes('acp-plan'))
   assert.equal(view().filter(n=>n.type==='select').length,1)
   assert.ok(!view().includes('DSH 工作区'))
   const toggle=(kind,name)=>view(kind).find(n=>n.props?.role==='switch'&&n.props['aria-label']===name).props
   await toggle('skills','Skill').onChange()
   assert.equal(toggle('skills','Skill').checked,true)
-  await toggle('skills','codex-plan').onChange()
-  assert.equal(toggle('skills','codex-plan').checked,true)
+  await toggle('skills','acp-plan').onChange()
+  assert.equal(toggle('skills','acp-plan').checked,true)
   assert.equal(view('mcps').filter(n=>n.type==='select').length,1)
   await toggle('mcps','MCP').onChange()
   assert.equal(toggle('mcps','MCP').checked,true)
