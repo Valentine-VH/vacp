@@ -332,7 +332,7 @@ export function Skills({ id, writable, api }: { id: string; writable: boolean; a
           { title:'操作',width:174,render:(_,row)=>'source' in row?
             <Button type="link" size="small" onClick={()=>Modal.info({
               title:'使用 acp-plan',okText:'知道了',content:<>
-                <p>请在 DSH 设备上安装 Node.js 20+ 和配套的 VACP 插件，在「技能仓库」中点击「下载并启用」。如果已安装同构建号的旧插件，请手动覆盖安装。</p>
+                <p>请在 DSH 设备上安装 Node.js 20+，在「VACP → 版本更新」升级到构建 68 或更高版本。首次使用时，请在「技能仓库」中下载并启用 acp-plan。原有规划技能的启用状态会保留。</p>
                 <p>在 DSH 的运行环境中设置 <code>VACP_ACP_COMMAND</code> 为 ACP 可执行文件，启动参数用 <code>VACP_ACP_ARGS</code> 指定为 JSON 字符串数组。两项都未设置时使用本机已登录的 Codex CLI。</p>
                 <p>在 DSH 会话中发送以下指令，再补充你的任务。</p>
                 <Typography.Paragraph copyable>用 acp-plan 规划并施工</Typography.Paragraph>
