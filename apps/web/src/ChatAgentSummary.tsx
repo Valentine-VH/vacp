@@ -31,6 +31,7 @@ export function ChatAgentHint({option}:{option:ChatAgentOption}) {
 
 export function unavailableReason(option:ChatAgentOption) {
   if(option.ready)return
+  if(option.agent.plugin==='va-harness')return '请保持 VAH 在线，在「VACP 账号 → 对话同步」选择要同步的工作区。'
   if(option.agent.online===false)return '此设备的 Chat 通道未连接。请在设备上确认 DSH 正在运行，等待通道重新连接。'
   if(!option.agent.supportsGroups)return '请更新此设备的 VACP 插件，启用 DSH 工作区共享。'
   return '请在此设备的 DSH「VACP → Chat / Team 授权」中共享工作区。'

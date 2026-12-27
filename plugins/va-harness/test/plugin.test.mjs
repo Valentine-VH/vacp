@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { createServer } from "node:http"
 import { once } from "node:events"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import plugin from "../index.mjs"
 import { loginService, service } from "../client.mjs"
 
@@ -16,6 +16,31 @@ function context() {
     fail(code, message) { throw Object.assign(Error(message), { code }) },
   }
 }
+
+test("chat bindings require the same account, origin, space and model even across logins", () => {
+  const ctx = context()
+  const server = "https://service.example.test", space = randomUUID(), user = randomUUID()
+  const ref = "vacp://" + space + "/coding"
+  const hash = (identity, model = ref) => createHash("sha256")
+    .update(JSON.stringify([model, JSON.stringify(identity)])).digest("hex")
+  const token = "vacp_va_account_" + "a".repeat(43)
+  ctx.saved = { v: 1, server, user: { id: user, email: "owner@example.test" }, accountToken: token,
+    expiresAt: new Date(Date.now()+60000).toISOString() }
+  const first = plugin.chat(ctx)
+  assert.ok(!JSON.stringify(first).includes(token))
+  const binding = hash([server,user,space])
+  assert.ok(first.owns(ref,binding,space))
+  assert.ok(!first.owns(ref,hash([server,randomUUID(),space]),space))
+  assert.ok(!first.owns(ref,hash(["https://another.example.test",user,space]),space))
+  assert.ok(!first.owns(ref,hash([server,user,randomUUID()]),space))
+  assert.ok(!first.owns(ref,binding,randomUUID()))
+  assert.ok(!first.owns(ref+"/another",binding,space))
+  ctx.saved = { ...ctx.saved, accountToken: "vacp_va_account_" + "b".repeat(43) }
+  const next = plugin.chat(ctx)
+  assert.equal(first.key, next.key)
+  assert.notEqual(first.session, next.session)
+  assert.ok(next.owns(ref,binding,space))
+})
 
 test("only trusted service origins accepted; no passwords in arguments", async () => {
   const ctx = context()

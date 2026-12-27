@@ -2,6 +2,7 @@ import type {DeviceRow} from './agent-devices'
 import type {AgentTag} from './AgentTags'
 
 export type ChatAgent = {
+  plugin?:'dsh'|'va-harness'
   id:string;name:string;instanceId?:string;hostName?:string;serviceAlias?:string
   userId?:string;email?:string;nickname?:string|null;own?:boolean;currentInstance?:boolean
   editTarget?:{id:string;instanceId:string}
@@ -12,16 +13,19 @@ export type ChatAgent = {
 // Discovery is authoritative for Chat access. The device directory only supplies
 // display metadata and the owner's unavailable devices.
 export function chatAgents(available:ChatAgent[],logins:DeviceRow[],user:{id:string;email:string},space:boolean) {
-  const usable=available.filter(item=>space ? item.groups.length>0 : item.own??item.email?.toLowerCase()===user.email.toLowerCase())
+  const usable=available.filter(item=>item.plugin==='va-harness'
+    ? item.own===true && item.groups.length>0
+    : space ? item.groups.length>0 : item.own??item.email?.toLowerCase()===user.email.toLowerCase())
   const byId=new Map(usable.map(item=>[item.id,item]))
   for(const row of logins){
-    if(row.plugin!=='dsh' || row.status!=='active' || row.inventoryOnly)continue
+    if(row.status!=='active' || row.inventoryOnly)continue
+    if(row.plugin!=='dsh' && (row.plugin!=='va-harness' || row.userId!==user.id || row.instanceId===row.id))continue
     const id=row.instanceId===row.id?row.id:row.id+'~'+row.instanceId
     const discovered=byId.get(id)
     const meta={...(row.canEditChat?{editTarget:{id:row.id,instanceId:row.instanceId}}:{}),userId:row.userId,nickname:row.nickname??discovered?.nickname,tags:row.tags,joinedAt:discovered?.joinedAt??row.joinedAt,
       currentInstance:row.userId===user.id && !!row.currentLogin && !!row.currentInstance,lastSeen:row.lastSeen}
     if(discovered)byId.set(id,{...discovered,...meta,serviceAlias:discovered.serviceAlias||row.serviceAlias,hostName:discovered.hostName||row.hostName})
-    else if(!space && row.userId===user.id)byId.set(id,{...meta,id,name:row.device,hostName:row.hostName,serviceAlias:row.serviceAlias,
+    else if(!space && row.userId===user.id)byId.set(id,{...meta,id,...(row.plugin==='va-harness'?{plugin:row.plugin}:{}),name:row.device,hostName:row.hostName,serviceAlias:row.serviceAlias,
       instanceId:row.instanceId,email:row.email,groups:[],supportsGroups:true,online:!!row.online,chatAllowed:false})
   }
   return {devices:[...byId.values()],single:usable.length===1 && chatState(usable[0]).ready?usable[0].id:undefined}
@@ -56,7 +60,7 @@ export function chatAgentOptions(agents:ChatAgent[],selectedId?:string) {
   const instances=new Map<string,ChatAgent[]>()
   for(const agent of agents){
     const owner=agent.userId || agent.email
-    const key=owner && agent.instanceId && agent.instanceId!==agent.id ? JSON.stringify([owner,agent.instanceId]) : agent.id
+    const key=owner && agent.instanceId && agent.instanceId!==agent.id ? JSON.stringify([agent.plugin??'dsh',owner,agent.instanceId]) : agent.id
     const rows=instances.get(key)??[]
     rows.push(agent)
     instances.set(key,rows)
@@ -71,7 +75,8 @@ export function chatAgentOptions(agents:ChatAgent[],selectedId?:string) {
       if(!visible.includes(best))visible.push(best)
     }
     const local=rows.some(row=>row.currentInstance)
-    return visible.map(agent=>({agent,local,loginCount:rows.length,name:agent.serviceAlias || agent.hostName || agent.name,
+    return visible.map(agent=>({agent,local,loginCount:rows.length,
+      name:(agent.plugin==='va-harness'?'VAH · ':'')+(agent.serviceAlias || agent.hostName || agent.name),
       instance:agent.instanceId || agent.id}))
   })
   // The same physical instance may also be shared by distinct space members.

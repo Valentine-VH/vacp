@@ -144,6 +144,14 @@ export class AgentPluginSessionsController {
     for(const row of rows) {
       const canConfigureChat=row.canConfigureChat
       delete row.canConfigureChat
+      if(row.plugin==='va-harness') {
+        // A personal VAH connection must not expose its presence or grant
+        // remote sharing controls to another workspace member.
+        if (row.userId===user.id) for (const i of row.instances) {
+          i.online=row.status==='active' && (agentOnline(workspace,row.id,i.id) || agentOnline('default',row.id,i.id))
+        }
+        continue
+      }
       if(row.plugin!=='dsh') continue
       row.online=row.status==='active' && agentOnline(workspace,row.id)
       row.canEditChat=canConfigureChat && row.online && agentChatEditable(workspace,row.id)
@@ -290,8 +298,12 @@ export function accountHash(req: PluginRequest) {
   return digest(value)
 }
 
-// A Vector Agent Harness grant only works for the model directory, workspace exchange
-// and logout. The general accountHash() above never accepts this prefix.
+// VAH uses its own grant for models, logout and the owner-only chat connector.
+// The general accountHash() above never accepts this prefix.
+export function harnessAccountHash(token: string) {
+  if (!/^vacp_va_account_[\w-]{43}$/.test(token)) throw new UnauthorizedException()
+  return digest(token)
+}
 function modelAccountHash(req: PluginRequest) {
   const value=/^Bearer (vacp_va_account_[\w-]{43})$/.exec(req.headers.authorization ?? '')
   return value ? digest(value[1]) : accountHash(req)
@@ -561,7 +573,8 @@ export class AgentPluginAccountController {
   @Delete('session')
   @HttpCode(204)
   async logout(@Req() req:PluginRequest) {
-    await pool.query('DELETE FROM vacp_plugin_accounts WHERE token_hash=$1',[modelAccountHash(req)])
+    const { rows } = await pool.query('DELETE FROM vacp_plugin_accounts WHERE token_hash=$1 RETURNING id',[modelAccountHash(req)])
+    for (const row of rows) closeConnections(row.id)
   }
 }
 

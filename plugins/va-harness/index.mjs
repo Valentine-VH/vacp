@@ -2,6 +2,7 @@ import { hostname } from "node:os"
 import { createHash, randomBytes } from "node:crypto"
 import { parseArgs } from "node:util"
 import { account, client, loginService } from "./client.mjs"
+import { chat } from "./chat.mjs"
 
 const help = `VACP · Vector Agent Harness (VAH) 模型插件
   vah vacp source
@@ -143,4 +144,4 @@ async function resolveModel(key, context) {
   return api.resolve(grant, item)
 }
 
-export default { command, models, resolveModel }
+export default { command, models, resolveModel, chat }

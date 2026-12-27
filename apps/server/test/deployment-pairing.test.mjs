@@ -211,12 +211,13 @@ test('downloaded DSH and VAH packages, Web certificate and live TLS tunnel agree
   execFileSync('tar',['-xzf',bundle,'-C',staging])
   const installed=join(staging,'package')
   const manifest=JSON.parse(readFileSync(join(installed,'vah-plugin.json'),'utf8'))
-  assert.deepEqual(readdirSync(installed).sort(),['LICENSE','client.mjs','index.mjs','package.json','transport.mjs','vah-plugin.json'])
+  assert.deepEqual(readdirSync(installed).sort(),['LICENSE','chat.mjs','client.mjs','index.mjs','package.json','transport.mjs','vah-plugin.json'])
   assert.deepEqual(manifest.deployment,{origin,fingerprint})
   assert.equal(manifest.version,release.version)
   assert.equal(manifest.build,release.build)
   assert.equal(JSON.parse(readFileSync(join(installed,'package.json'),'utf8')).vacpBuild,release.build)
   const vahModule=await import(pathToFileURL(join(installed,'index.mjs')).href)
+  assert.equal(typeof vahModule.default.chat,'function')
   const ctx={deployment:manifest.deployment,version:manifest.version,build:manifest.build,signal:AbortSignal.timeout(10000),
     notice(){},getSecret(){},onClose(fn){cleanups.push(fn)},readSecret:async()=>'synthetic',
     fail(code,message){throw Object.assign(Error(message),{code})}}

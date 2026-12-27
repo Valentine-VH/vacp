@@ -67,12 +67,12 @@ type Frame = { type: 'snapshot'; retained?:number[]; messages: Message[]; draft:
   | { type: 'queue'; items:{id:string;text:string;placement:'queued'|'steering'|'context'}[] }
   | { type: 'commands'; items:DshCommand[] }
 const scopePath = (scope:string) => scope==='default' ? 'dsh-conversations' : 'workspaces/'+scope+'/dsh-conversations'
-function turnNotice(result?:string) {
+function turnNotice(result?:string,assistant='DSH') {
   if (!result || result==='completed' || result==='stopped' || result==='forked') return ''
   if (result==='max-tokens') return '已达到输出 token 上限。可发送「继续」接着当前会话。'
   if (result==='upstream_error' || result==='model_gateway_unavailable') return '模型上游暂不可用。请在「模型」中检查网关线路，或选择其他模型。'
   if (result==='model_not_found') return '所选模型已不可用，请在输入框选择其他模型。'
-  return 'DSH 本轮未正常完成，请在原客户端查看详情。'
+  return assistant+' 本轮未正常完成，请在原客户端查看详情。'
 }
 const permissionLabels:Record<string,string> = {
   'read-only':'仅可查看','workspace-write':'工作区内修改','danger-full-access':'完全权限',auto:'自动审查',custom:'自定义',
@@ -286,6 +286,7 @@ function ScopedChat({source,workspaceId,deviceHeading,userId,agent,api,initialSe
   source:string;agent:ChatAgentOption;workspaceId?:string;deviceHeading?:ReactNode;userId:string;api:Api
 }) {
   const {agent:device,value:deviceId}=agent
+  const clientName=device.plugin==='va-harness'?'VAH':'DSH'
   const {groups}=device
   const {compact,navigation,conversations,pullRefresh}=useWorkbench()
   const selectionCache=useWorkbenchSelection(userId,workspaceId)
@@ -497,7 +498,7 @@ function ScopedChat({source,workspaceId,deviceHeading,userId,agent,api,initialSe
     <Input type="search" autoComplete="off" allowClear prefix={<SearchOutlined aria-hidden/>}
       className="mw-conversation-search" aria-label={compact?'搜索此 Agent 的会话':'搜索会话'} placeholder="搜索会话"
       value={query} onChange={event=>{setQuery(event.target.value);navigation?.set(listKey+'/search',event.target.value)}}/>
-    {groups.length>1 && <Select aria-label="筛选 DSH 工作区" value={selectedGroup?.id??''}
+    {groups.length>1 && <Select aria-label={'筛选 '+clientName+' 工作区'} value={selectedGroup?.id??''}
       options={[{value:'',label:'全部工作区'},...ordered.map(item=>({value:item.id,label:item.name}))]}
       onChange={id=>{setGroupFilter(id);navigation?.set(listKey+'/group',id)}}/>}
     <Button aria-pressed={onlyQuestions} type={onlyQuestions?'primary':'default'}
@@ -530,7 +531,7 @@ function ScopedChat({source,workspaceId,deviceHeading,userId,agent,api,initialSe
     {newGroup!==undefined && <Modal title="新建会话" open okText="新建" cancelText="取消" confirmLoading={creating}
       onCancel={()=>{if(!creating)setNewGroup(undefined)}} okButtonProps={{disabled:!createScopes[newGroup] || device.online===false}}
       onOk={()=>void create(newGroup)}>
-      <Select aria-label="选择 DSH 工作区" value={newGroup} onChange={setNewGroup} options={candidates.map(item=>({value:item.id,label:item.name}))}/>
+      <Select aria-label={'选择 '+clientName+' 工作区'} value={newGroup} onChange={setNewGroup} options={candidates.map(item=>({value:item.id,label:item.name}))}/>
       {creationError && <Alert type="error" title={creationError} showIcon/>}
     </Modal>}
   </>
@@ -736,6 +737,8 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
   onFork?:(atSeq:number)=>Promise<string|undefined>
 }) {
   const {transport,drafts,compact,chatStream,conversations:library}=useWorkbench()
+  const harness=agent.agent.plugin==='va-harness'
+  const assistant=harness?'VAH':'DSH'
   const foreground=usePageVisible()
   const notificationTarget=useRef(target)
   notificationTarget.current=target
@@ -956,6 +959,11 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
           hasOutputLimit = frame.messages.at(-1)?.outputLimited === true
           if (frame.messages.length || !frame.running) historyLoaded.current=true
           const floor=frame.messages.length?Math.min(...frame.messages.map(m=>m.seq)):undefined
+          // VAH numbers visible messages from one. DSH may skip hidden events.
+          if (harness && floor===1) {
+            historyCursor.current=undefined
+            setEarlier({loading:false,available:false})
+          }
           if (floor!==undefined) {
             hiddenHistory.current=hiddenHistory.current.filter(m=>m.seq<floor)
             gaps.current=gaps.current.filter(gap=>gap.after+1<floor)
@@ -1002,7 +1010,7 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
           setLiveThinking(frame.thinking===true)
           setDraftReasoning('')
           setRunning(frame.running === true)
-          setTurnError(frame.running || (hasOutputLimit && frame.result==='max-tokens') ? '' : turnNotice(frame.result))
+          setTurnError(frame.running || (hasOutputLimit && frame.result==='max-tokens') ? '' : turnNotice(frame.result,assistant))
           setStreamAttempt(0)
           setConnected(true)
           setSnapshot(true)
@@ -1064,7 +1072,7 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
           setDraftReasoning('')
           setLiveThinking(false)
           setRunning(false)
-          setTurnError(hasOutputLimit && frame.result==='max-tokens' ? '' : turnNotice(frame.result))
+          setTurnError(hasOutputLimit && frame.result==='max-tokens' ? '' : turnNotice(frame.result,assistant))
           break
         case 'queue':
           setQueue(frame.items)
@@ -1164,6 +1172,7 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
   }
 
   async function send(value: string, mode?: 'steer' | 'queue') {
+    if (harness && running) { setNotice('请等待 VAH 完成本轮回复，或先终止处理。'); return }
     if (!writable || busy.current || modelSaving || !connected || !online || (!value.trim() && !attachments.hasFiles)) return
     const message = value.trim()
     const version=drafts?.get(channel)?.version??0
@@ -1326,7 +1335,7 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
     setNotice('')
     try {
       const result=await api<{status:string}>(channel+'/cancel','POST')
-      if (result.status==='rejected') setNotice('DSH 未接受终止请求，当前回合可能刚刚结束。')
+      if (result.status==='rejected') setNotice(assistant+' 未接受终止请求，当前回合可能刚刚结束。')
       else if (result.status!=='accepted') setNotice('终止请求待确认，请观察会话状态。')
     } catch (error) { setNotice(error instanceof Error ? error.message : '终止请求失败') }
     finally { busy.current=false; setStoppingRun(false) }
@@ -1349,7 +1358,7 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
       return event && new Date(event.time).toISOString()
     }
     const history: {position:number;message:ChatMessage}[]=messages.filter(message=>message.role==='user').map(message=>({
-      position:message.seq,message:{id:message.seq,role:'user',text:message.text,author:message.author?.name??'DSH 用户',
+      position:message.seq,message:{id:message.seq,role:'user',text:message.text,author:message.author?.name??assistant+' 用户',
         own:message.author?.own,timestamp:timestamp(message.seq),files:filesFor(message)},
     }))
     const nextUsers=new Map<number,number>()
@@ -1469,18 +1478,18 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
   const telemetry=(stats || compact) && <DshSessionTelemetry stats={stats ?? {}} online={connectedToSession} compact={compact} iconOnly={unstarted}/>
   const traceButton = !unstarted && (stats || trace.length>0) && <Button size="small" type="text" className="dsh-trace-trigger" icon={<NodeIndexOutlined/>}
     onClick={()=>setTraceOpen(true)} aria-label="执行轨迹">{compact ? '轨迹' : '执行轨迹'}</Button>
-  return <><ChatPanel messages={items} assistantName="DSH" assistantAvatarSize={compact ? 26 : undefined} conversations={conversations}
+  return <><ChatPanel messages={items} assistantName={assistant} assistantAvatarSize={compact ? 26 : undefined} conversations={conversations}
     loadEarlier={items.length ? {loading:earlier.loading,available:gaps.current.length>0 || diskPages.current.length>0 || hiddenHistory.current.length>0 || earlier.available,onLoad:()=>void loadEarlier()} : undefined}
     petState={!online || !connected ? 'offline' : confirmFullAccess || question || waitingMessage ? 'notification' : turnError ? 'error' : running ? activity : pending ? 'thinking' : 'idle'}
     mobileThreadOpen={mobileThreadOpen} onMobileBack={onMobileBack}
     composerFooter={!unstarted && telemetry}
-    header={<ChatHeading title={title || '原 DSH 会话'}
+    header={<ChatHeading title={title || '原 '+assistant+' 会话'}
       subtitle={<>
         {compact && showConnection && <span className="dsh-connection" data-connected={connectedToSession}>{connectionLabel}</span>}
         {activeRun && <span className="vacp-chat-activity" role="status">生成中</span>}
         <ChatAgentOrigin option={agent} groupName={groupName}/>
       </>} actions={<>
-      {online && <DshSubagents channel={channel} catalog={subagents} connected={connected}/>}
+      {online && !harness && <DshSubagents channel={channel} catalog={subagents} connected={connected}/>}
       {streamRecovering && <ChatReconnect attempt={streamAttempt} onRetry={()=>retryStream(n=>n+1)}/>}
       {!compact && showConnection && <Tag color={connectedToSession ? 'green' : 'orange'}>{connectionLabel}</Tag>}
       {!writable && <Tag>只读</Tag>}
@@ -1564,10 +1573,10 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
       <DshDraftComposer ref={draftInput} drafts={drafts} channel={channel} commands={slashCommands?commands:undefined}
       openModel={modelPicker && !settingsDisabled ? openModelPicker : undefined}
       onEmptyChange={setDraftEmpty} onSubmit={value => void send(value)} compact={compact}
-      disabled={!connected || !online || modelSaving} submitting={pending}
+      disabled={!connected || !online || modelSaving || (harness && running)} submitting={pending}
       stopping={showStop} onStop={()=>void stopTurn()}
-      placeholder={running ? '生成中，发送后排队，当前回复完成后执行…' : compact ? '输入消息…' : '给原会话发消息'}
-      submitLabel={running ? '排队发送' : undefined} maxLength={32000}
+      placeholder={running ? harness ? 'VAH 正在回复…' : '生成中，发送后排队，当前回复完成后执行…' : compact ? '输入消息…' : '给原会话发消息'}
+      submitLabel={running && !harness ? '排队发送' : undefined} maxLength={harness?16000:32000}
       attachmentNotice={fileRelay?.enabled===false?'附件中转已停用':undefined}
       context={compact && imageWarning && <Tag color="warning">当前模型仅支持文本，请切换视觉模型</Tag>}
       tools={<>
@@ -1578,7 +1587,7 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
       endTools={modelPicker && (compact ? modelButton : <Popover trigger="click" placement="topRight" destroyOnHidden
         content={<div role="dialog" aria-label="模型与协作">{modelPanel}</div>}
         open={modelSheetOpen} onOpenChange={open=>{setModelSheetOpen(open);refreshChoices(open)}}>{modelButton}</Popover>)}
-      attachments={attachments.props} /></>}/>
+      attachments={harness?undefined:attachments.props} /></>}/>
     {inModelSheet && <MobileSheet title={permissionControl?'模型、权限与协作':'模型与协作'} open={modelSheetOpen}
       onClose={()=>setModelSheetOpen(false)}>
       {permissionControl && <div className="mw-model-permissions"><strong>会话权限</strong>{permissionControl}</div>}

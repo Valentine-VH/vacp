@@ -29,12 +29,12 @@ export const loginKey=(row:DeviceRow)=>row.id+'/'+row.instanceId
 export function deviceStatus(row:DeviceRow) {
   if(row.status!=='active')return statuses[row.status] ?? row.status
   if(row.inventoryOnly)return '未接入此空间'
-  if(row.plugin!=='dsh')return statuses.active
+  if(row.plugin!=='dsh' && !(row.plugin==='va-harness' && row.online!==undefined))return statuses.active
   return row.online?'在线':'离线'
 }
 
 export function isOnline(row:DeviceRow) {
-  return row.plugin==='dsh' && row.status==='active' && !row.inventoryOnly && Boolean(row.online)
+  return (row.plugin==='dsh' || row.plugin==='va-harness') && row.status==='active' && !row.inventoryOnly && Boolean(row.online)
 }
 
 // Only fold the directory view. Chat routes and management operations need the exact login/instance pair.

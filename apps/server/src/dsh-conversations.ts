@@ -6,7 +6,7 @@ import { Readable } from 'node:stream'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer } from 'ws'
-import { accountHash, readInstance, rememberInstance } from './agent-plugin-sessions.js'
+import { accountHash, harnessAccountHash, readInstance, rememberInstance } from './agent-plugin-sessions.js'
 import {devices,deviceKey} from './agent-presence.js'
 import { readCatalogues } from './dsh-catalogue.js'
 import { inTransaction, pool } from './database.js'
@@ -25,11 +25,13 @@ import { defaultScope, memberAccess, canCreateIn, canOperateSession, canSeeSessi
   type TokenUsage } from './dsh-session-access.js'
 
 export type { Device, ChatAccess } from './dsh-session-access.js'
-import type { Device, ChatAccess, QueuedItem, Subagent } from './dsh-session-access.js'
+import type { Device, ChatAccess, ChatPlugin, QueuedItem, Subagent } from './dsh-session-access.js'
 
 const sessionId = (id: unknown): id is string => typeof id === 'string' && /^[a-z0-9_-]{1,160}$/i.test(id)
 const wireLimit = 512 * 1024
-const createdSessionId = (scope: string, id: string) => 'session-vacp-chat-' + scope + '-' + id
+const createdSessionId = (device: Device, id: string) => device.plugin==='va-harness'
+  ? digest(JSON.stringify([device.routeId,device.workspace,id])).slice(0,32)
+  : 'session-vacp-chat-' + device.workspace + '-' + id
 function object(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? value as Record<string, unknown> : {}
 }
@@ -268,8 +270,7 @@ function readFrame(value: unknown): Frame | undefined {
 
 // 合并并发查询。下一次读取重新校验撤销状态和设备别名。
 const pendingScopes=new Map<string,Promise<Scope|undefined>>()
-function scope(workspace:string,account:{tokenHash:string}|{id:string},instanceId?:string) {
-  if(!('id' in account))return readScope(workspace,account,instanceId)
+function scope(workspace:string,account:Pick<Scope,'id'|'plugin'>,instanceId?:string) {
   const key=workspace+'/'+account.id+'/'+(instanceId??'')
   const existing=pendingScopes.get(key)
   if(existing)return existing
@@ -277,13 +278,13 @@ function scope(workspace:string,account:{tokenHash:string}|{id:string},instanceI
   pendingScopes.set(key,result)
   return result
 }
-async function readScope(workspace: string, account: { tokenHash: string } | { id: string }, instanceId?:string) {
+async function readScope(workspace: string, account: {tokenHash:string;plugin:ChatPlugin} | Pick<Scope,'id'|'plugin'>, instanceId?:string) {
   const { rows: [result] } = await pool.query<Scope>(`
-    SELECT a.id,a.user_id AS "userId",a.device AS name,u.email,u.nickname,i.service_alias AS "serviceAlias",
+    SELECT a.id,a.plugin,a.user_id AS "userId",a.device AS name,u.email,u.nickname,i.service_alias AS "serviceAlias",
       COALESCE(i.created_at,a.created_at) AS "joinedAt"
     FROM vacp_plugin_accounts a LEFT JOIN vacp_plugin_account_instances i ON i.account_id=a.id AND i.id=$3::uuid
     JOIN vacp_users u ON u.id=a.user_id
-    WHERE a.${'id' in account ? 'id' : 'token_hash'}=$2 AND a.plugin='dsh'
+    WHERE a.${'id' in account ? 'id' : 'token_hash'}=$2 AND a.plugin=$4
       AND a.expires_at>now() AND a.closed_at IS NULL AND i.closed_at IS NULL
       AND ($3::uuid IS NOT NULL OR NOT EXISTS(SELECT 1 FROM vacp_plugin_account_instances x WHERE x.account_id=a.id AND x.closed_at IS NOT NULL))
       AND ($1::uuid IS NULL OR (
@@ -292,7 +293,7 @@ async function readScope(workspace: string, account: { tokenHash: string } | { i
         EXISTS (SELECT 1 FROM vacp_members m WHERE m.user_id=a.user_id AND m.workspace_id=$1 AND m.role<>'viewer')
         AND NOT EXISTS (SELECT 1 FROM vacp_plugin_workspace_revocations r WHERE r.account_id=a.id AND r.workspace_id=$1)
       ))
-  `, [workspace===defaultScope ? null : workspace, 'id' in account ? account.id : account.tokenHash,instanceId??null])
+  `, [workspace===defaultScope ? null : workspace, 'id' in account ? account.id : account.tokenHash,instanceId??null,account.plugin??'dsh'])
   return result
 }
 
@@ -370,12 +371,14 @@ function applyTeamSettings(device:Device,settings:TeamSettings) {
 }
 
 function receive(device: Device, msg: Record<string, unknown>) {
+  const harness=device.plugin==='va-harness'
+  if (harness && !['catalog','frame','watch-ended','history-response','create-result','receipt'].includes(String(msg.type))) return
   if (msg.type === 'catalog' && Array.isArray(msg.sessions) && msg.sessions.length <= 200) {
     const groups = Array.isArray(msg.groups) ? msg.groups.slice(0,1000).flatMap(value=>{
       const {id,name,canCreate,workspaceShared,memberAccess:mode,membersCanChangePermissions}=object(value)
       return sessionId(id) && typeof name==='string' && name.trim() ?
         [{id,name:name.slice(0,160),...(typeof canCreate==='boolean' ? {canCreate} : {}),
-          ...(mode==='read' ? {memberAccess:'read' as const} : mode==='operate' || (mode===undefined && workspaceShared===true)
+          ...(harness ? {} : mode==='read' ? {memberAccess:'read' as const} : mode==='operate' || (mode===undefined && workspaceShared===true)
             ? {workspaceShared:true,memberAccess:'operate' as const,
               ...(membersCanChangePermissions===true ? {membersCanChangePermissions:true} : {})} : {})}] : []
     }) : undefined
@@ -388,6 +391,7 @@ function receive(device: Device, msg: Record<string, unknown>) {
     for (const item of msg.sessions) {
       if (sessionId(item?.id) && !item.id.toLowerCase().startsWith('session-vacp-team-') && typeof item.title === 'string') {
         sessions.set(item.id, { id: item.id, title: item.title.slice(0, 160),
+          ...(harness && item.readOnly===true ? {readOnly:true} : {}),
           ...(item.blank===true && !item.running && !item.question && !item.preview && !item.outcome ? {blank:true} : {}),
           ...(typeof item.preview==='string' && Number.isSafeInteger(item.lastSeq) && item.lastSeq>=0 ? {
             preview:Array.from(item.preview.slice(0,240)).slice(0,120).join(''),lastSeq:item.lastSeq,
@@ -411,7 +415,7 @@ function receive(device: Device, msg: Record<string, unknown>) {
     device.canCreate = msg.canCreate === true
     device.ready = true
     const chat=object(msg.chatSettings)
-    device.chatSettings=device.workspace!==defaultScope && typeof chat.webAllowed==='boolean' && Array.isArray(chat.groups)
+    device.chatSettings=!harness && device.workspace!==defaultScope && typeof chat.webAllowed==='boolean' && Array.isArray(chat.groups)
       ? {webAllowed:chat.webAllowed,groups:chat.groups.slice(0,1000).flatMap(value=>{
         const {id,name,enabled,memberAccess,membersCanChangePermissions,canCreate}=object(value)
         const controls=(memberAccess==='off'||memberAccess==='read'||memberAccess==='operate') &&
@@ -421,7 +425,7 @@ function receive(device: Device, msg: Record<string, unknown>) {
           ? [{id,name:name.slice(0,160),enabled,...controls}] : []
       })} : undefined
     const settings=object(msg.teamSettings)
-    if (device.instanceId && device.workspace!==defaultScope && typeof settings.enabled==='boolean' && typeof settings.webAllowed==='boolean') {
+    if (!harness && device.instanceId && device.workspace!==defaultScope && typeof settings.enabled==='boolean' && typeof settings.webAllowed==='boolean') {
       void applyTeamSettings(device,{enabled:settings.enabled,webAllowed:settings.webAllowed})
     }
     for (const watch of device.watches.values()) {
@@ -484,7 +488,7 @@ function receive(device: Device, msg: Record<string, unknown>) {
     return
   }
   if (msg.type === 'create-result' && device.creation?.id === msg.id) {
-    const created = device.sessions.get(createdSessionId(device.workspace, msg.id))
+    const created = device.sessions.get(createdSessionId(device, msg.id))
     device.creation.finish(msg.status === 'created' ? created : false)
     return
   }
@@ -582,7 +586,7 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
       ws.ping()
       checking = true
       try {
-        const allowed=await scope(device.workspace, { id: device.id },device.instanceId)
+        const allowed=await scope(device.workspace,device,device.instanceId)
         checking=false
         if (!allowed) {
           for (const watch of device.watches.values()) watch.end()
@@ -676,9 +680,16 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
     ws.on('message', async (data, binary) => {
       try {
         if (binary) { ws.close(1003); return }
-        const msg = object(JSON.parse(data.toString()))
+        const raw = object(JSON.parse(data.toString()))
         if (ws.readyState!==WebSocket.OPEN) return
-        if (device) { receive(device, msg); return }
+        if (device) { receive(device, raw); return }
+        if (raw.plugin!==undefined && raw.plugin!=='dsh' && raw.plugin!=='va-harness') { ws.close(1008);return }
+        const plugin:ChatPlugin=raw.plugin==='va-harness'?'va-harness':'dsh'
+        // A VAH credential cannot opt into DSH team, file or remote configuration capabilities.
+        const msg:Record<string,unknown>=plugin==='dsh'?raw:{
+          type:raw.type,v:raw.v,token:raw.token,workspace:raw.workspace,instance:raw.instance,
+          history:raw.history,historyRounds:raw.historyRounds,stopChat:raw.stopChat,
+        }
         if (authorizing || msg.type !== 'hello' || msg.v !== 1 || typeof msg.workspace !== 'string' ||
           (!uuid.test(msg.workspace) && msg.workspace!==defaultScope) || typeof msg.token !== 'string') {
           ws.close(1008)
@@ -686,7 +697,9 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
         }
         authorizing = true
         const instance = msg.instance === undefined ? undefined : readInstance(msg.instance)
-        const account = await readScope(msg.workspace, { tokenHash: accountHash({headers:{ authorization:'Bearer ' + msg.token }}) },instance?.id)
+        if (plugin==='va-harness' && !instance) { ws.close(1008);return }
+        const tokenHash=plugin==='va-harness'?harnessAccountHash(msg.token):accountHash({headers:{authorization:'Bearer '+msg.token}})
+        const account = await readScope(msg.workspace, { tokenHash,plugin },instance?.id)
         if (ws.readyState !== WebSocket.OPEN) return
         if (!account) { ws.close(1008); return }
         if (instance) await rememberInstance(account.id,instance)
@@ -697,7 +710,7 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
           : undefined
         if (ws.readyState !== WebSocket.OPEN) return
         clearTimeout(hello)
-        device = { ...account, routeId: instance ? account.id + '~' + instance.id : account.id,
+        device = { ...account, plugin, routeId: instance ? account.id + '~' + instance.id : account.id,
           recoverImages:msg.teamImageRecovery===true,
           teamCapabilities:{files:msg.teamFiles===true,members:msg.teamMembers===true,delegation:msg.teamDelegation===true,nativeTeamwork:msg.nativeTeamwork===true,git:msg.teamGit===true},
           instanceId: instance?.id, hostName: instance?.hostName, pluginVersion: instance?.pluginVersion,
@@ -713,7 +726,7 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
         const key = deviceKey(device.workspace, device.routeId)
         devices.get(key)?.ws.close(4001, 'replaced')
         devices.set(key, device)
-        if (!await readScope(device.workspace,{id:account.id},instance?.id)) { ws.close(1008);return }
+        if (!await readScope(device.workspace,device,instance?.id)) { ws.close(1008);return }
         tell(device, { type: 'welcome', v: 1, catalogPages: true, teamResultAck:true })
       } catch { ws.close(1008) }
     })
@@ -753,7 +766,7 @@ async function getDevice(req: WorkspaceRequest, workspace: string, id: string, s
   const access = await chatAccess(req, workspace)
   const device = devices.get(deviceKey(workspace, id))
   if (!device?.ready || !canSeeDevice(device,access) ||
-    !await scope(workspace, { id: device.id },device.instanceId) || devices.get(deviceKey(workspace, id)) !== device ||
+    !await scope(workspace,device,device.instanceId) || devices.get(deviceKey(workspace, id)) !== device ||
     !canSeeDevice(device,access) || device.ws.readyState !== WebSocket.OPEN ||
     (session && !canSeeSession(device,access.userId,device.sessions.get(session)))) {
     throw new NotFoundException('设备离线或会话授权已失效')
@@ -848,7 +861,7 @@ async function onlineDevices(access: ChatAccess, workspace?: string, id?: string
   const candidates = [...devices.values()].filter(device => device.ready && (!workspace || device.workspace===workspace) &&
     (id===undefined || device.routeId===id) &&
     canSeeDevice(device,access) && device.ws.readyState===WebSocket.OPEN)
-  const allowed = await Promise.all(candidates.map(device=>scope(device.workspace,{id:device.id},device.instanceId)))
+  const allowed = await Promise.all(candidates.map(device=>scope(device.workspace,device,device.instanceId)))
   candidates.forEach((device,index)=>{
     device.serviceAlias=allowed[index]?.serviceAlias
     device.joinedAt=allowed[index]?.joinedAt
@@ -868,7 +881,7 @@ export class DshConversationsController {
     if (!access.managedSpaces.has(workspace)) throw new ForbiddenException('需要工作空间管理员或维护角色')
     const device=devices.get(deviceKey(workspace,id))
     if (!device?.ready || device.ws.readyState!==WebSocket.OPEN ||
-        !await scope(workspace,{id:device.id},device.instanceId) || devices.get(deviceKey(workspace,id))!==device)
+        !await scope(workspace,device,device.instanceId) || devices.get(deviceKey(workspace,id))!==device)
       throw new NotFoundException('此设备已离线或未接入当前工作空间')
     if (!device.chatSettings?.webAllowed) throw new ForbiddenException('设备所有者尚未允许从 Web 配置 Chat')
     return device
@@ -974,14 +987,14 @@ export class DshConversationsController {
   async discover(@Req() req: WorkspaceRequest, @Param('workspace') workspace?: string) {
     const access = await chatAccess(req,workspace)
     const online = await onlineDevices(access,workspace)
-    const result = new Map<string,ReturnType<typeof deviceInfo> & {email:string;nickname?:string|null;own:boolean;plugin:'dsh';scopes:{id:string;name:string}[];groups:LocalGroup[];supportsGroups:boolean;joinedAt:string|null}>()
+    const result = new Map<string,ReturnType<typeof deviceInfo> & {email:string;nickname?:string|null;own:boolean;plugin:ChatPlugin;scopes:{id:string;name:string}[];groups:LocalGroup[];supportsGroups:boolean;joinedAt:string|null}>()
     for (const device of online) {
       if (device.teamSettings && !device.groups?.length && !device.sessions.size && !device.canCreate) continue
       const name = device.workspace===defaultScope ? '默认（无工作空间）' : access.spaces.get(device.workspace)
       if (name===undefined || devices.get(deviceKey(device.workspace,device.routeId))!==device ||
         device.ws.readyState!==WebSocket.OPEN) continue
       const item = result.get(device.routeId) ?? {...deviceInfo(device),email:device.email,nickname:device.nickname,own:device.userId===access.userId,
-        plugin:'dsh',scopes:[],groups:[],supportsGroups:false,joinedAt:device.joinedAt?.toISOString()??null}
+        plugin:device.plugin??'dsh',scopes:[],groups:[],supportsGroups:false,joinedAt:device.joinedAt?.toISOString()??null}
       item.scopes.push({id:device.workspace,name})
       if (device.groups) {
         item.supportsGroups=true
@@ -1047,7 +1060,8 @@ export class DshConversationsController {
     }
     if (!canCreateIn(device,group,userId)) throw new ForbiddenException('此 DSH 工作区未授权你新建会话')
     const requestId = body.id.toLowerCase()
-    const existing = device.sessions.get(createdSessionId(workspace,requestId))
+    const session=createdSessionId(device,requestId)
+    const existing = device.sessions.get(session)
     if (existing) {
       if (group!==undefined && !existing.groups.includes(group)) throw new ConflictException('新建请求已用于其他 DSH 工作区')
       return sessionView(device,access,existing)
@@ -1061,7 +1075,7 @@ export class DshConversationsController {
         resolve(result)
       }
       device.creation = { id: requestId, finish }
-      if (!tell(device, { type: 'create', id: requestId, group })) finish()
+      if (!tell(device, { type: 'create', id: requestId, group, ...(device.plugin==='va-harness'?{session}:{}) })) finish()
     })
     if (result===false) throw new ConflictException('客户端未能创建会话，请检查授权和会话数量')
     if (!result) throw new HttpException('暂未确认创建结果，可以安全重试', HttpStatus.GATEWAY_TIMEOUT)
@@ -1335,6 +1349,7 @@ export class DshConversationsController {
   async refreshStatus(@Req() req:WorkspaceRequest,@Param('workspace') workspace=defaultScope,
     @Param('device') id:string,@Param('session') session:string) {
     const {device}=await getDevice(req,workspace,id,session)
+    if (device.plugin==='va-harness') return {requested:false,checked:false}
     const requestId=randomUUID()
     const packet={type:'status-request',session,id:requestId}
     if (!device.statusAck) return {requested:tell(device,packet),checked:false}
@@ -1677,6 +1692,7 @@ export class DshConversationsController {
     if (!canOperateSession(device,userId,device.sessions.get(session))) throw new ForbiddenException('该会话仅供查看')
     if (typeof body?.id !== 'string' || !uuid.test(body.id) || typeof body.text !== 'string' ||
       body.text.length > 32000) throw new BadRequestException('请输入有效消息，正文最多 32000 字符')
+    if (device.plugin==='va-harness' && body.text.length>16000) throw new BadRequestException('VAH 消息最多 16000 字符')
     const hasFiles = body.files !== undefined && !(Array.isArray(body.files) && !body.files.length)
     const settings = hasFiles ? await readFileRelaySettings() : undefined
     const scope:UploadScope=[workspace===defaultScope?null:workspace,userId,JSON.stringify([id,session])]

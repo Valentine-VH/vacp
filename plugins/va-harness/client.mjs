@@ -82,6 +82,7 @@ export async function client(context, saved) {
   }
 
   return {
+    base,
     async login(credentials) {
       const response = await request("/login", { method: "POST", body: {
         plugin: "va-harness", version: context.build ? `${context.version} B${context.build}` : context.version, ...credentials,
@@ -93,12 +94,16 @@ export async function client(context, saved) {
       const { accountToken, expiresAt, user: { id, email } } = response
       return { v: 1, server, fingerprint, accountToken, expiresAt, user: { id, email }, sessions: {} }
     },
-    async directory(grant) {
+    async spaces(grant) {
       const spaces = await request("/workspaces", { token: grant.accountToken })
       if (!Array.isArray(spaces) || spaces.some(s => !uuid.test(s?.id) || !validText(s.name) ||
         !Array.isArray(s.models) || s.models.some(m => !validText(m)))) {
         context.fail("VACP_PROTOCOL", "VACP 模型目录格式无效")
       }
+      return spaces
+    },
+    async directory(grant) {
+      const spaces = await this.spaces(grant)
       const entries = []
       for (const space of spaces) {
         for (const alias of space.models) {

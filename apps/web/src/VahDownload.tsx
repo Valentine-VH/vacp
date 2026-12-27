@@ -35,7 +35,7 @@ export default function VahDownload({workspaceId,api}:Props) {
           <img src={logo} width="46" height="46" alt=""/>
           <div><h2>VAH 桌面版</h2><span>Windows x64{desktop && release && `　·　v${release.version} B${release.build}`}</span></div>
         </div>
-        <p>把多个仓库放进同一个工作区，追踪调用链、对比实现。桌面和终端共用本机会话，支持随时续聊。</p>
+        <p>把多个仓库放进同一个工作区，追踪调用链、对比实现。桌面和终端共用本机会话，也可以选择在 Web 和 App 续聊。</p>
         {desktop && release ? <>
           <div className="vah-download-action">
             <Button size="large" type="primary" icon={<WindowsFilled/>} href={desktop} download={release.filename}>下载 Windows 版</Button>
@@ -69,7 +69,7 @@ export default function VahDownload({workspaceId,api}:Props) {
       {plugin?.presetOrigin && <div className="vah-origin"><span>下载默认源</span>
         <Typography.Text copyable={{text:plugin.presetOrigin,tooltips:['复制服务地址','已复制']}}>{plugin.presetOrigin}</Typography.Text>
       </div>}
-      <p className="vah-privacy">当前版本只读。提问、指定的项目说明和工具读取的相关内容会发送给所选模型。</p>
+      <p className="vah-privacy">文件工具只读，提问和相关项目内容会发送给所选模型。对话同步默认关闭。使用 VAH B6 和插件 B2 起，可在「VACP 账号 → 对话同步」选择工作区。保持 VAH 在线，用同一账号打开「Chat → Agent 会话」。</p>
     </section>
     {plugin && addOn && <section className="vah-extra">
       <div><ApiOutlined/><h2>单独下载 VACP 插件</h2><span>v{plugin.version} B{plugin.build}</span>

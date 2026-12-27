@@ -142,7 +142,7 @@ export function AgentPluginLogins({workspaceId,userId,api,canManageTags}:{
           {label:'实例识别号',children:<Typography.Text copyable>{detail.instanceId}</Typography.Text>},
           {label:'登录编号',children:<Typography.Text code title={detail.id} copyable={{text:detail.id}}>{detail.id.slice(0,8)}</Typography.Text>},
           {label:'登录状态',children:statuses[detail.status]+(detail.currentLogin?' · 当前登录':'')},
-          ...(detail.plugin==='dsh' && detail.status==='active'?[{label:'设备连接',children:<ConnectionStatus row={detail}/>}]:[]),
+          ...((detail.plugin==='dsh' || detail.plugin==='va-harness' && detail.online!==undefined) && detail.status==='active'?[{label:'设备连接',children:<ConnectionStatus row={detail}/>}]:[]),
           {label:'登录时间',children:date(detail.createdAt)},
           {label:'最近活跃',children:date(detail.lastSeen)},
           ...(detail.tags?.length?[{label:'标签',children:detail.tags.map(tag=><AgentTagLabel key={tag.id} tag={tag}/>)}]:[]),

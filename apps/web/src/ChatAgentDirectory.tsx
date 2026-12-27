@@ -150,7 +150,7 @@ export function ChatAgentDirectory({api,workspaceId,view,onView,dialog,options,s
       })}
     </ul>:!error && <div role="status" className="dsh-picker-empty">
       <strong>{filtered?'没有匹配的 Agent':view==='space'?'此空间暂无可用的 Agent':'暂无已接入的 Agent'}</strong>
-      <span>{filtered?'试试其他关键词，或清除筛选。':'在 DSH 中登录 VACP 并共享工作区后，刷新此列表。'}</span>
+      <span>{filtered?'试试其他关键词，或清除筛选。':'在 VAH「VACP 账号 → 对话同步」选择工作区，或在 DSH 中共享工作区，然后刷新。'}</span>
     </div>}
     {workspaceId && editor?.agent.editTarget && <AgentChatSettings key={workspaceId+'/'+editor.value} workspaceId={workspaceId}
       api={api} target={{...editor.agent.editTarget,label:editor.label}} onClose={()=>setEditing(undefined)} onSave={refresh}/>}

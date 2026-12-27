@@ -14,7 +14,7 @@ export default function ChatWorkbench({workspace,user,api,initialDevice,initialD
   const [mode,setMode]=useState<'dsh'|'members'>('dsh')
   const {compact}=useWorkbench()
   const channelSwitch=workspace && <Segmented className="chat-channel-switch" aria-label="Chat 会话类型" value={mode} onChange={setMode}
-    options={[{label:'DSH 会话',value:'dsh'},{label:'成员私聊',value:'members'}]}/>
+    options={[{label:'Agent 会话',value:'dsh'},{label:'成员私聊',value:'members'}]}/>
   const conversations=workspace && mode==='members'
       ? <AgentTeams key={workspace.id} workspaceId={workspace.id} userId={user.id} userName={user.nickname??user.email}
           memberChatsOnly writable={workspace.role!=='viewer'} canManage={false} api={api} feed={feed}/>

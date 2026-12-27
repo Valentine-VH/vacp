@@ -3,9 +3,10 @@ import type { WebSocket } from 'ws'
 // DSH 连接的协议类型与纯权限判定逻辑，从 dsh-conversations.ts 拆出。
 // 这里不持有运行状态：所有函数只依赖入参（device/access/session）。
 
-export type Scope = { id: string; userId: string; name: string; email: string; nickname?:string|null; serviceAlias?: string|null; joinedAt?:Date|null }
+export type ChatPlugin = 'dsh' | 'va-harness'
+export type Scope = { id: string; plugin?:ChatPlugin; userId: string; name: string; email: string; nickname?:string|null; serviceAlias?: string|null; joinedAt?:Date|null }
 export type SharedSession = { id: string; title: string; updatedAt: number; groups: string[]; outcome?: 'completed'|'stopped'|'error'; running?: boolean; question?: boolean; questionAccess?:'owner'|'operate'|'desktop'
-  blank?:boolean; preview?:string; lastSeq?:number; replySeqs?:number[] }
+  blank?:boolean; preview?:string; lastSeq?:number; replySeqs?:number[]; readOnly?:boolean }
 export type LocalGroup = { id: string; name: string; canCreate?: boolean; workspaceShared?: boolean; memberAccess?:'read'|'operate'; membersCanChangePermissions?: boolean }
 export type ChatSettings = {webAllowed:boolean;groups:{id:string;name:string;enabled:boolean;memberAccess?:"off"|"read"|"operate";membersCanChangePermissions?:boolean;canCreate?:boolean}[]}
 export type Delivery = 'pending' | 'accepted' | 'rejected' | 'unknown'
@@ -109,9 +110,10 @@ export function canCreateIn(device: Device, group: string | undefined, userId=de
 export function visibleGroups(device: Device, userId: string) {
   const groups = device.groups ?? []
   if (device.userId===userId) return groups
-  return device.workspace===defaultScope ? [] : groups.filter(group=>memberAccess(group)!=='off')
+  return device.plugin==='va-harness' || device.workspace===defaultScope ? [] : groups.filter(group=>memberAccess(group)!=='off')
 }
 export function canOperateSession(device:Device,userId:string,session?:SharedSession) {
+  if (session?.readOnly) return false
   return device.userId===userId || visibleGroups(device,userId)
     .some(group=>memberAccess(group)==='operate' && session?.groups.includes(group.id))
 }
@@ -124,6 +126,7 @@ export function canChangePermissions(device: Device, userId: string, session?: S
     .some(group=>memberAccess(group)==='operate' && group.membersCanChangePermissions===true && session?.groups.includes(group.id))
 }
 export function canConfigureChat(device: Device, access: ChatAccess) {
+  if (device.plugin==='va-harness') return false
   return device.userId===access.userId || access.managedSpaces.has(device.workspace)
 }
 export function canRenameChat(device:Device,access:ChatAccess) {

@@ -73,8 +73,9 @@ export function AgentDevices({api,workspaceId,userId,open,webAuthorization,canMa
 
   const rows=loginDevices(sessions.filter(row=>view==='space' || row.userId===userId)).map(row=>{
     const routeId=row.instanceId===row.id?row.id:row.id+'~'+row.instanceId
-    const device=row.status==='active' && row.plugin==='dsh' ? online.find(d=>d.id===routeId) : undefined
-    const connected=device?.scopes.some(scope=>scope.id===workspaceId)?device:undefined
+    const device=row.status==='active' && (row.plugin==='dsh' || row.plugin==='va-harness') ? online.find(d=>d.id===routeId) : undefined
+    const connected=device?.scopes.some(scope=>scope.id===workspaceId ||
+      (row.plugin==='va-harness' && row.userId===userId && scope.id==='default'))?device:undefined
     return {...row,key:loginKey(row),connected}
   })
   const groups=groupDevices(rows)
@@ -144,13 +145,14 @@ export function AgentDevices({api,workspaceId,userId,open,webAuthorization,canMa
       <dl className="mw-device-info">
         <div><dt>用户</dt><dd><MemberName person={selected} showEmail/></dd></div>
         <div><dt>客户端</dt><dd>{selected.device} · {selected.pluginVersion}</dd></div>
-        {selected.plugin==='dsh' && selected.status==='active' && <div><dt>设备连接</dt><dd>{deviceStatus(selected)}</dd></div>}
+        {(selected.plugin==='dsh' || selected.plugin==='va-harness' && selected.online!==undefined) && selected.status==='active' && <div><dt>设备连接</dt><dd>{deviceStatus(selected)}</dd></div>}
         <div><dt>登录状态</dt><dd>{statuses[selected.status]}{selected.currentLogin && ' · 当前登录'}</dd></div>
         <div><dt>登录编号</dt><dd><Typography.Text code copyable={{text:selected.id}}>{selected.id.slice(0,8)}</Typography.Text></dd></div>
         <div className="mw-instance"><dt>实例识别号</dt><dd><Typography.Text copyable>{selected.instanceId}</Typography.Text></dd></div>
         <div><dt>登录时间</dt><dd>{date(selected.createdAt)}</dd></div>
         <div><dt>最近活跃</dt><dd>{date(selected.lastSeen)}</dd></div>
         {selected.plugin==='dsh' && <div><dt>当前空间 Chat</dt><dd>{selected.connected?'可用':'暂不可用'}</dd></div>}
+        {selected.plugin==='va-harness' && selected.userId===userId && <div><dt>VAH 对话同步</dt><dd>{selected.connected?'可用':'未连接'}</dd></div>}
         {!!selected.tags?.length && <div><dt>标签</dt><dd><Space wrap>{selected.tags.map(tag=><AgentTagLabel key={tag.id} tag={tag}/>)}</Space></dd></div>}
       </dl>
       {actionError && <Alert type="error" title={actionError}/>}
