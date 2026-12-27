@@ -3,6 +3,7 @@ import { constants } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { beginTeamGit } from './team-git.js'
+import { sessionPageReader } from './session-history.js'
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const textLimit = 8000
@@ -89,7 +90,9 @@ export async function recoverTeamImages(controller,directory,workspace,job,readM
   const root=join(directory,'vacp-team'), legacy=join(root,workspace,room,member)
   if (![roomDirectory(root,workspace,room),binding==='task'?join(legacy,id):legacy].includes(cwd)) return []
   await checkedDirectory(root,cwd)
-  const page=await controller.page({address:{kind:'session',sessionId:session},maxMessages:100},signal)
+  const read=sessionPageReader(controller)
+  if (!read) return []
+  const page=await read({address:{kind:'session',sessionId:session},maxMessages:100},signal)
   let admitted=false,reply='',paths=new Set()
   for (const frame of page.records) {
     const e=frame.event

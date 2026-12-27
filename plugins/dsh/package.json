@@ -2,7 +2,7 @@
   "name": "@vacp/dsh-vacp",
   "license": "SEE LICENSE IN LICENSE",
   "version": "0.0.1",
-  "vacpBuild": 67,
+  "vacpBuild": 68,
   "vacpRuntime": 1,
   "private": true,
   "bin": {"vacp-dsh":"./resources-cli.js"},
@@ -13,7 +13,7 @@
     "./client": "./client.js",
     "./account-client": "./account-client.js"
   },
-  "files": ["LICENSE", "host.js", "runtime-update.js", "client.js", "account-client.js", "console-bridge.js", "encrypted-transport.js", "desktop-startup.js", "local-codex.js", "repository-download.js", "owner.js", "models.js", "remote-conversations.js", "session-telemetry.js", "subagents.js", "team-run.js", "team-git.js", "plugin-update.js", "workspace-resources.js", "resource-bindings.js", "resource-mcp.js", "resource-command.js", "resources-cli.js", "cordis.patch.yml"],
+  "files": ["LICENSE", "host.js", "runtime-update.js", "client.js", "account-client.js", "console-bridge.js", "encrypted-transport.js", "desktop-startup.js", "local-codex.js", "repository-download.js", "owner.js", "models.js", "remote-conversations.js", "session-history.js", "session-telemetry.js", "subagents.js", "team-run.js", "team-git.js", "plugin-update.js", "workspace-resources.js", "resource-bindings.js", "resource-mcp.js", "resource-command.js", "resources-cli.js", "cordis.patch.yml"],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {

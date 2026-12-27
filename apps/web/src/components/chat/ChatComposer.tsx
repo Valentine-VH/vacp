@@ -93,19 +93,19 @@ export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入�
   useEffect(()=>{ setAttachmentOpen(count>0) },[count])
   const pendingAttachments = attachments?.items?.some(file => file.status !== 'done')
   const readyAttachments = count > 0 && !pendingAttachments
-  const updateText = (text: string) => onChange(text.slice(0, maxLength))
+  const overLimit = maxLength !== undefined && value.length > maxLength
   const showSuggestions = typeof suggestions.items === 'function' || suggestions.items.length > 0
   const bundledSuggestions=compact && !suggestionTrigger && suggestions===defaultSuggestions
   const more=compact && (attachments || onOpenCommands || bundledSuggestions)
   const nearLimit = maxLength !== undefined && value.length >= maxLength * 0.9
-  const sendDisabled = cannotSend || pendingAttachments || (!value.trim() && !readyAttachments)
+  const sendDisabled = cannotSend || overLimit || pendingAttachments || (!value.trim() && !readyAttachments)
   // 空文本时展示终止；输入文本后换回发送，以便排队或引导当前回合。
   const showStop = Boolean(stopping && onStop) && !value.trim() && !readyAttachments
 
   const selectSuggestion: NonNullable<SuggestionProps['onSelect']> = (phrase, path) => {
     if (cannotSend) return
     if (suggestions.onSelect) suggestions.onSelect(phrase, path)
-    else updateText(value + (value && !/\s$/.test(value) ? '\n' : '') + phrase)
+    else onChange(value + (value && !/\s$/.test(value) ? '\n' : '') + phrase)
     inputRef.current?.focus({ cursor: 'end' })
   }
 
@@ -179,6 +179,9 @@ export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入�
       </MobileSheet>
     </>}
     {Boolean(prompts?.items?.length) && <Prompts {...prompts} />}
+    {overLimit && <div role="alert" style={{color:'var(--ant-color-error, #cf1322)'}}>
+      已超出单条消息上限 {value.length-maxLength} 个字符，请分段发送。
+    </div>}
     <div className="vacp-chat-composer"
       onDragEnter={event=>{
         if (!canAttach || !hasFiles(event)) return
@@ -201,8 +204,8 @@ export function ChatComposer({ value, onChange, onSubmit, placeholder = '输入�
         endDrag()
         addFiles(Array.from(event.dataTransfer.files))
       }}>
-    <Sender ref={inputRef} components={composerComponents} value={value} onChange={updateText} onKeyDown={onKeyDown} onSubmit={text => {
-      if (!sendDisabled && (text.trim() || readyAttachments)) {
+    <Sender ref={inputRef} components={composerComponents} value={value} onChange={onChange} onKeyDown={onKeyDown} onSubmit={text => {
+      if (!sendDisabled && (maxLength===undefined || text.length<=maxLength) && (text.trim() || readyAttachments)) {
         onSubmit(text)
       }
     }} disabled={disabled || undefined} loading={submitting}

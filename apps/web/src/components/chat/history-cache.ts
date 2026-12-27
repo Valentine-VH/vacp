@@ -1,10 +1,22 @@
 import { sha256 } from 'js-sha256'
 
-type SequencedMessage = {seq:number}
+type SequencedMessage = {seq:number;role?:string}
 export type HistoryPage = {id:string;first:number;last:number;count:number}
 export type HistoryGap = {after:number;before:number}
 type CacheEntry = {messages:SequencedMessage[];pages?:HistoryPage[];gaps?:HistoryGap[];hasMore:boolean;before?:number;cursorVersion?:1}
-export const historyPageSize=24
+export const historyRounds=5
+const shardSize=24
+
+// Storage shards are independent of visible pages. Count user prompts, not tool
+// steps. Stop at a known gap so that older cached rows cannot skip missing history.
+export function historyWindow(rows:readonly SequencedMessage[],boundary=-Infinity) {
+  let start=rows.length,rounds=0
+  const limit=rows.at(-1)?.role ? 48 : shardSize
+  while (start>0 && rows[start-1].seq>=boundary && rows.length-start<limit) {
+    if (rows[--start].role==='user' && ++rounds===historyRounds) break
+  }
+  return {start,rounds,full:rounds===historyRounds || rows.length-start===limit}
+}
 const maxMessages=300
 const maxChannels=12
 const prefix='vacp:chat-history:'
@@ -30,10 +42,18 @@ function removeEntry(user:string,channel:string) {
   for (const page of entry?.pages??[]) localStorage.removeItem(key+':'+page.id)
 }
 
+function indexChannel(user:string,channel:string) {
+  const channels=(read<string[]>(indexKey(user))??[]).filter(name=>name!==channel)
+  channels.push(channel)
+  while (channels.length>maxChannels) removeEntry(user,channels.shift()!)
+  localStorage.setItem(indexKey(user),JSON.stringify(channels))
+}
+
 export function writeHistoryCache(user:string,channel:string,messages:readonly SequencedMessage[],
   hasMore:boolean,before?:number,olderPages:readonly HistoryPage[]=[],gaps:readonly HistoryGap[]=[]) {
   const key=channelKey(user,channel)
   const added:string[]=[]
+  let committed:CacheEntry|undefined
   try {
     const previous=read<CacheEntry>(key)
     const pages=[...olderPages]
@@ -45,9 +65,9 @@ export function writeHistoryCache(user:string,channel:string,messages:readonly S
       count-=pages.shift()!.count
       trimmed=true
     }
-    const firstVisible=Math.max(0,retained.length-historyPageSize)
+    const firstVisible=historyWindow(retained).start
     for (let offset=0;offset<firstVisible;) {
-      const length=offset===0 ? firstVisible%historyPageSize || historyPageSize : historyPageSize
+      const length=offset===0 ? firstVisible%shardSize || shardSize : shardSize
       const items=retained.slice(offset,offset+length)
       const body=JSON.stringify(items)
       const id=sha256(body).slice(0,24)
@@ -63,17 +83,37 @@ export function writeHistoryCache(user:string,channel:string,messages:readonly S
       gaps:gaps.filter(gap=>oldest!==undefined && gap.after>=oldest),
       before:trimmed ? oldest : before,cursorVersion:1}
     localStorage.setItem(key,JSON.stringify(entry))
+    committed=entry
     added.length=0
     for (const page of previous?.pages??[]) {
       if (!pages.some(current=>current.id===page.id)) localStorage.removeItem(key+':'+page.id)
     }
-    const channels=(read<string[]>(indexKey(user))??[]).filter(name=>name!==channel)
-    channels.push(channel)
-    while (channels.length>maxChannels) removeEntry(user,channels.shift()!)
-    localStorage.setItem(indexKey(user),JSON.stringify(channels))
+    indexChannel(user,channel)
     return entry
-  } catch {
-    try {for (const id of added) localStorage.removeItem(key+':'+id)} catch { /* Storage disabled. */ }
+  } catch (error) {
+    // An index write can fail after the new head and its pages have been committed.
+    if (committed) return committed
+    try {
+      for (const id of added) localStorage.removeItem(key+':'+id)
+      if ((error as Error)?.name!=='QuotaExceededError' || !messages.length) return
+      // Never keep advertising an obsolete tail or cache half a message. Reopen
+      // paging at the oldest surviving seq.
+      removeEntry(user,channel)
+      indexChannel(user,channel)
+      const sorted=[...messages].sort((a,b)=>a.seq-b.seq)
+      const tail=sorted.slice(historyWindow(sorted,gaps.at(-1)?.before).start)
+      while (tail.length) {
+        const oldest=tail[0].seq
+        const entry:CacheEntry={messages:tail,pages:[],before:oldest,hasMore:true,cursorVersion:1,
+          gaps:gaps.filter(gap=>gap.after>=oldest)}
+        try {
+          localStorage.setItem(key,JSON.stringify(entry))
+          return entry
+        } catch {
+          tail.splice(0,Math.ceil(tail.length/2))
+        }
+      }
+    } catch { /* Storage disabled. */ }
   }
 }
 

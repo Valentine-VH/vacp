@@ -41,7 +41,7 @@ import type {AgentDeviceView} from './AgentPluginLogins'
 import {ChatStarters} from './components/chat/ChatStarters'
 import { ServerLinkContext, useWorkbench, useWorkbenchSelection, saveDraft, chatRequestId, useThreadBack, type Api, type Drafts } from './mobile/transport'
 import { mobileBackgroundGraceMs, watch } from './mobile/watch'
-import { dropHistoryCache, historyPageSize, readHistoryCache, readHistoryPage, writeHistoryCache } from './components/chat/history-cache'
+import { dropHistoryCache, historyRounds, historyWindow, readHistoryCache, readHistoryPage, writeHistoryCache } from './components/chat/history-cache'
 import { dshSessionStatus } from './dsh-session-status'
 import './dsh-conversations.css'
 
@@ -789,10 +789,11 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
   const initial=useMemo(()=>{
     const rows=(cachedHistory?.messages??[]) as Message[]
     const boundary=cachedHistory?.gaps?.at(-1)?.before??-Infinity
-    const visible=rows.filter(row=>row.seq>=boundary).slice(-historyPageSize)
+    const visible=rows.slice(historyWindow(rows,boundary).start)
     return {visible,hidden:rows.slice(0,rows.length-visible.length)}
   },[cachedHistory])
   const hiddenHistory=useRef(initial.hidden)
+  const openingHistory=useRef(true)
   const fetchingPage=useRef(false)
   const historyEpoch=useRef(0)
   useEffect(()=>()=>{historyEpoch.current++},[])
@@ -802,17 +803,19 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
   const [earlier,setEarlier]=useState<{loading:boolean;available:boolean|undefined}>(()=>({
     loading:false, available:cachedHistory && cachedHistory.messages.length && cachedHistory.hasMore===false ? false : undefined}))
   const historyLoaded=useRef(Boolean(cachedHistory?.messages.length))
+  const [historyError,setHistoryError]=useState('')
   // 宿主按“消息事件”计页，部分事件映射后会被过滤；因此翻页以服务端返回的
   // 游标链接为准（始终前进），而不是假设已加载列表的最小 seq 就是下一页起点。
   const historyCursor=useRef<number|undefined>(cachedHistory?.before)
   async function loadEarlier() {
     if (fetchingPage.current) return
+    setHistoryError('')
+    openingHistory.current=false
     let bridge=gaps.current.at(-1)
     let boundary=bridge?.before??-Infinity
-    const newestDisk=diskPages.current.at(-1)
     let missingPage=false
-    if (newestDisk && newestDisk.last>=boundary &&
-        (!hiddenHistory.current.length || hiddenHistory.current.at(-1)!.seq<boundary)) {
+    while (diskPages.current.length && diskPages.current.at(-1)!.last>=boundary &&
+        !historyWindow(hiddenHistory.current,boundary).full) {
       const disk=diskPages.current.pop()!
       const page=readHistoryPage(userId,cacheChannel,disk) as Message[]|undefined
       if (page) hiddenHistory.current.unshift(...page)
@@ -826,21 +829,23 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
         missingPage=true
       }
     }
-    const start=hiddenHistory.current.findIndex(m=>m.seq>=boundary)
-    if (start!==-1) {
+    const localPage=historyWindow(hiddenHistory.current,boundary)
+    const cached=hiddenHistory.current.splice(localPage.start)
+    const canFetch=online && !earlier.loading && (bridge || missingPage || earlier.available!==false)
+    if (cached.length) {
       fetchingPage.current=true
-      const page=hiddenHistory.current.splice(Math.max(start,hiddenHistory.current.length-historyPageSize))
-      setMessages(previous=>[...page,...previous])
-      return
+      setMessages(previous=>[...cached,...previous])
+      if (localPage.full) return
     }
-    if (earlier.loading || (!bridge && !missingPage && earlier.available===false) || !online) return
+    if (!canFetch) return
     fetchingPage.current=true
-    const before=bridge?.before??historyCursor.current ?? (messages.length
+    const before=bridge?.before??historyCursor.current??cached[0]?.seq ?? (messages.length
       ? messages.reduce((oldest,message)=>Math.min(oldest,message.seq),messages[0].seq) : undefined)
     const epoch=historyEpoch.current
     setEarlier(previous=>({...previous,loading:true}))
     try {
-      const page=await api<{messages:Message[];hasMore:boolean;before?:number}>(channel+'/history'+(before!==undefined?'?before='+before+(bridge?'&after='+bridge.after:''):''))
+      const page=await api<{messages:Message[];hasMore:boolean;before?:number}>(channel+'/history'+(before!==undefined?
+        '?before='+before+'&rounds='+(historyRounds-localPage.rounds)+(bridge?'&after='+bridge.after:''):''))
       if (epoch!==historyEpoch.current) return
       const floor=before ?? Infinity
       const fresh=page.messages.filter(item=>item.seq<floor && (!bridge || item.seq>bridge.after))
@@ -860,7 +865,11 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
     } catch (cause) {
       if (epoch!==historyEpoch.current) return
       setEarlier(previous=>({...previous,loading:false}))
-      setNotice(cause instanceof Error?cause.message:'加载更早的消息失败，请稍后重试')
+      const reason=cause instanceof Error?cause.message:''
+      // Older servers attributed every missing history capability to a stale plugin.
+      setHistoryError(reason.includes('请更新 DSH 插件后加载更早的消息')
+        ? '此连接未提供历史分页。请在对应设备重启 DSH 后重试。'
+        : reason || '加载更早的消息失败，请稍后重试。')
     } finally {if(epoch===historyEpoch.current)fetchingPage.current=false}
   }
   useLayoutEffect(()=>{if (!earlier.loading) fetchingPage.current=false},[messages,earlier.loading])
@@ -950,6 +959,7 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
           setSubagents({...frame,receivedAt:Date.now()})
           break
         case 'snapshot':
+          setHistoryError('')
           setSubagents(undefined)
           if (frame.retained?.length) {
             const reused=frame.retained.flatMap(seq=>advertised.get(seq)??[])
@@ -999,13 +1009,22 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
             historyCursor.current=undefined
             setEarlier({loading:false,available:undefined})
           }
-          // 保留已加载/已缓存的更早消息，只让快照接管其覆盖范围内的尾部。
-          setMessages(previous => {
-            if (detached) return frame.messages
-            if (!frame.messages.length) return frame.running ? previous : frame.messages
-            const floor=frame.messages.reduce((min,item)=>Math.min(min,item.seq),Infinity)
-            return [...previous.filter(item=>item.seq<floor),...frame.messages]
-          })
+          // New turns since the cached head was written can push older rounds off
+          // the first page. A reconnect after scrolling must not collapse the view.
+          const opening=openingHistory.current
+          openingHistory.current=false
+          if (opening && floor!==undefined && !detached) {
+            const merged=[...currentMessages.current.filter(item=>item.seq<floor),...frame.messages]
+            const {start}=historyWindow(merged)
+            hiddenHistory.current.push(...merged.slice(0,start))
+            setMessages(merged.slice(start))
+          } else {
+            setMessages(previous => {
+              if (detached) return frame.messages
+              if (floor===undefined) return frame.running ? previous : frame.messages
+              return [...previous.filter(item=>item.seq<floor),...frame.messages]
+            })
+          }
           setDraft(frame.draft)
           setLiveThinking(frame.thinking===true)
           setDraftReasoning('')
@@ -1038,7 +1057,7 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
         }
         case 'draft':
           if (frame.reset || frame.thinking || frame.text) setLiveThinking(frame.thinking===true)
-          setDraft(previous => frame.reset ? '' : (previous + (frame.text ?? '')).slice(0,48000))
+          setDraft(previous => frame.reset ? '' : (previous + (frame.text ?? '')).slice(0,384*1024))
           // 推理增量与正文增量同样的追加语义；reset 一并清空。
           setDraftReasoning(previous => frame.reset ? '' : (previous + (frame.reasoning ?? '')).slice(0,48000))
           break
@@ -1479,7 +1498,7 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
   const traceButton = !unstarted && (stats || trace.length>0) && <Button size="small" type="text" className="dsh-trace-trigger" icon={<NodeIndexOutlined/>}
     onClick={()=>setTraceOpen(true)} aria-label="执行轨迹">{compact ? '轨迹' : '执行轨迹'}</Button>
   return <><ChatPanel messages={items} assistantName={assistant} assistantAvatarSize={compact ? 26 : undefined} conversations={conversations}
-    loadEarlier={items.length ? {loading:earlier.loading,available:gaps.current.length>0 || diskPages.current.length>0 || hiddenHistory.current.length>0 || earlier.available,onLoad:()=>void loadEarlier()} : undefined}
+    loadEarlier={items.length ? {loading:earlier.loading,error:historyError,available:gaps.current.length>0 || diskPages.current.length>0 || hiddenHistory.current.length>0 || earlier.available,onLoad:()=>void loadEarlier()} : undefined}
     petState={!online || !connected ? 'offline' : confirmFullAccess || question || waitingMessage ? 'notification' : turnError ? 'error' : running ? activity : pending ? 'thinking' : 'idle'}
     mobileThreadOpen={mobileThreadOpen} onMobileBack={onMobileBack}
     composerFooter={!unstarted && telemetry}

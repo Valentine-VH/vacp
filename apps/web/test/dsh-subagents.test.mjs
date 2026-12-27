@@ -2,6 +2,17 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {agentTime,agentTokens,childFrame,emptyChild,mergeChildMessages} from '../src/dsh-subagents.ts'
 
+test('a reconnected subagent keeps large drafts until the final message replaces them',()=>{
+  const prefix='鲸'.repeat(40000)
+  const suffix='尾🐳'.repeat(14000)
+  const start=childFrame(emptyChild,{type:'snapshot',messages:[],draft:prefix,running:true})
+  const live=childFrame(start,{type:'draft',text:suffix})
+  assert.ok(live.draft===prefix+suffix)
+  const end=childFrame(live,{type:'message',message:{seq:1,role:'assistant',text:prefix+suffix}})
+  assert.equal(end.draft,'')
+  assert.ok(end.messages[0].text===prefix+suffix)
+})
+
 test('subagent details merge history, draft and committed events independently of the root',()=>{
   const task={seq:4,role:'user',text:'任务'}
   const reply={seq:7,role:'assistant',text:'结果'}

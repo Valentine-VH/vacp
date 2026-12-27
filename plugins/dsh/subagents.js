@@ -1,4 +1,5 @@
 import { sessionStats } from './session-telemetry.js'
+import { sessionPageReader } from './session-history.js'
 import { teamSessionPrefix } from './team-run.js'
 
 const localModes = ['one-shot', 'continuable', 'unknown']
@@ -33,12 +34,14 @@ export async function readChildRuns(controller,address,descriptor,signal) {
     descriptor=projection?.values?.subagent?.seq
   }
   if (!Number.isSafeInteger(descriptor) || descriptor<0) return []
+  const read=sessionPageReader(controller)
+  if (!read) return []
   const ends=new Map(), runs=[]
   let beforeSeq
   // Read backwards with the native parent-bound address. Retain no message
   // text, tool arguments, or events inherited by a fork.
   pages: while (!signal.aborted && runs.length<maxRuns) {
-    const page=await controller.page({address,beforeSeq,maxMessages:128,
+    const page=await read({address,beforeSeq,maxMessages:128,
       turnWindow:{minMessages:1,minTurns:maxRuns+1}},signal)
     if (!page?.records?.length) break
     for (let i=page.records.length-1;i>=0;i--) {

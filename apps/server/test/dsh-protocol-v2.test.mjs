@@ -94,6 +94,7 @@ test('v2 relay: capability bits, frame validation, queue edit/remove, command an
   assert.equal(legacyView.queueEdit,false)
   assert.equal(legacyView.forkChat,false)
   assert.equal(legacyView.stop,false)
+  await assert.rejects(api.history(req(ownerCookie),undefined,'legacy','legacy'),{status:409,message:/此连接未提供历史分页/})
   // 旧插件（能力位缺失）→ 409，提示更新插件。
   await assert.rejects(api.command(req(ownerCookie),undefined,'legacy','legacy',{line:'/help'}),{status:409})
   await assert.rejects(api.fork(req(ownerCookie),undefined,'legacy','legacy',{}),{status:409})
@@ -223,6 +224,17 @@ test('v2 relay: capability bits, frame validation, queue edit/remove, command an
   assert.notEqual(revision.messages[0].cacheTag,tag)
   send({type:'snapshot',messages:[],retained:[{seq:11,cacheTag:tag}],draft:''})
   assert.deepEqual((await next()).retained,[11])
+  const longText='长文本🐳'.repeat(24000)+'正文末尾'
+  send({type:'snapshot',messages:[{seq:13,role:'assistant',text:longText}],draft:''})
+  const longSnapshot=await next()
+  assert.ok(longSnapshot.messages[0]?.text===longText)
+  send({type:'message',message:{seq:13,role:'assistant',text:longText}})
+  const committed=await next()
+  assert.ok(committed.message.text===longText)
+  assert.equal(committed.message.cacheTag,longSnapshot.messages[0].cacheTag)
+  const steps=Array.from({length:35},(_,i)=>({seq:i+1,role:i%7?'assistant':'user',text:'消息'+i}))
+  send({type:'snapshot',messages:steps,draft:''})
+  assert.deepEqual((await next()).messages.map(row=>row.seq),steps.map(row=>row.seq))
   // commands 帧：非法项（name 不匹配 / 缺 description）逐项丢弃，超长 hint 仅丢弃该字段。
   send({type:'commands',items:[
     {name:'compact',description:'压缩上下文',hint:'/compact'},

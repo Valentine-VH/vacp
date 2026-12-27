@@ -29,6 +29,8 @@ import type { Device, ChatAccess, ChatPlugin, QueuedItem, Subagent } from './dsh
 
 const sessionId = (id: unknown): id is string => typeof id === 'string' && /^[a-z0-9_-]{1,160}$/i.test(id)
 const wireLimit = 512 * 1024
+// A reconnect can deliver a history snapshot immediately followed by draft deltas.
+const streamBacklog = 2 * wireLimit
 const createdSessionId = (device: Device, id: string) => device.plugin==='va-harness'
   ? digest(JSON.stringify([device.routeId,device.workspace,id])).slice(0,32)
   : 'session-vacp-chat-' + device.workspace + '-' + id
@@ -122,7 +124,7 @@ function readMessage(value: unknown): Message | undefined {
   const {seq, role, text, files: rawFiles, wireId, turn, tools, thinking, outputLimited,
     reasoning, toolCalls: rawToolCalls, usage: rawUsage, cacheTag} = object(value)
   if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0 ||
-    (role !== 'user' && role !== 'assistant') || typeof text !== 'string' || text.length > 48000) return
+    (role !== 'user' && role !== 'assistant') || typeof text !== 'string' || text.length > 384*1024) return
   const files = Array.isArray(rawFiles) ? rawFiles.slice(0, 12).flatMap(item => {
     const { name, bytes, image, file } = object(item)
     return validFilename(name) && typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes >= 0
@@ -184,9 +186,9 @@ function readFrame(value: unknown): Frame | undefined {
     return {type:frame.type,items,current:readSubagent(frame.current),total,measuredAt}
   }
   if (frame.type==='owner-action' || frame.type==='desktop-action') return {type:frame.type}
-  if (frame.type === 'snapshot' && Array.isArray(frame.messages) && frame.messages.length <= 32 &&
+  if (frame.type === 'snapshot' && Array.isArray(frame.messages) && frame.messages.length <= 48 &&
     typeof frame.draft === 'string' && frame.draft.length <= 48000) {
-    const retained=Array.isArray(frame.retained)?frame.retained.slice(0,32-frame.messages.length).flatMap(value=>{
+    const retained=Array.isArray(frame.retained)?frame.retained.slice(0,48-frame.messages.length).flatMap(value=>{
       const {seq,cacheTag}=object(value)
       return typeof seq==='number' && Number.isSafeInteger(seq) && seq>=0 && typeof cacheTag==='string' && /^[a-f0-9]{24}$/.test(cacheTag)?[{seq,cacheTag}]:[]
     }):[]
@@ -717,7 +719,10 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
           lastSeen: Date.now(), teamNode, workspace: msg.workspace, ws, ready: false, files: msg.files === true,largeFiles:msg.largeFiles===true,
           sessions: new Map(), watches: new Map(), prompts: new Map(), teamFiles:new Map(), canCreate: false,
           modelRouting: msg.modelRouting===true,modelPicker:msg.modelPicker===true,modelQueries:new Map(),
-          statusAck:msg.statusAck===true,statusQueries:new Map(),historyQueries:new Map(),history:msg.history===true,historyRounds:msg.historyRounds===true,
+          statusAck:msg.statusAck===true,statusQueries:new Map(),historyQueries:new Map(),
+          // A probing connector can recheck the host's history API at request time.
+          history:msg.history===true || msg.historyRounds===true || msg.historyProbe===true,
+          historyRounds:msg.historyRounds===true || msg.historyProbe===true,
           subagents:msg.subagents===true,
           sessionChanges:msg.sessionChanges===true,steer:msg.steer===true,chatImages:msg.chatImages===true,chatFiles:msg.chatFiles===true,chatFileInfo:msg.chatFileInfo===true,renameChat:msg.renameChat===true,archiveChat:msg.archiveChat===true,
           queueDock:msg.queueDock===true,slashCommands:msg.slashCommands===true,queueEdit:msg.queueEdit===true,
@@ -727,7 +732,7 @@ export function installDshConnector(server: Server, encryptedPaths: readonly str
         devices.get(key)?.ws.close(4001, 'replaced')
         devices.set(key, device)
         if (!await readScope(device.workspace,device,instance?.id)) { ws.close(1008);return }
-        tell(device, { type: 'welcome', v: 1, catalogPages: true, teamResultAck:true })
+        tell(device, { type: 'welcome', v: 1, catalogPages: true, teamResultAck:true, longText:true })
       } catch { ws.close(1008) }
     })
   })
@@ -1376,11 +1381,13 @@ export class DshConversationsController {
     @Query('before') before?:string,@Query('limit') limit?:string,@Query('rounds') rounds?:string,@Query('after') after?:string,
     @Param('branch') branch?:string) {
     // 历史分页：DSH 快照只带最近几轮消息，向上翻页时按 seq 向宿主按需取更早的一页。
-    // 插件 v3 起按「轮」取数（默认每页 3 轮）；旧插件仍按消息条数（默认 24 条）。
+    // 与首屏一致，默认每页 5 轮。旧插件仍按消息条数（默认 24 条）。
     const {device,userId}=await getDevice(req,workspace,id,session)
     checkBranch(device,session,branch)
     const cacheScope=digest(JSON.stringify([userId,workspace,id,session,...(branch?[branch]:[])]))
-    if (!device.history) throw new ConflictException('请更新 DSH 插件后加载更早的消息')
+    if (!device.history) throw new ConflictException(device.plugin==='va-harness'
+      ? '当前 VA Harness 连接不支持历史分页，请检查客户端版本并重新连接。'
+      : '此连接未提供历史分页。请在对应设备重启 DSH，确认 VACP 插件已加载后重试。')
     const cut=before===undefined ? undefined : Number(before)
     if (cut!==undefined && (!Number.isSafeInteger(cut) || cut<0)) throw new BadRequestException('历史消息位置无效')
     const lower=after===undefined?undefined:Number(after)
@@ -1395,7 +1402,7 @@ export class DshConversationsController {
       return page
     }
     if (device.historyRounds) {
-      const count=rounds===undefined ? 3 : Number(rounds)
+      const count=rounds===undefined ? 5 : Number(rounds)
       if (!Number.isSafeInteger(count) || count<1 || count>12) throw new BadRequestException('每页对话轮数无效')
       const size=limit===undefined ? 48 : Number(limit)
       if (!Number.isSafeInteger(size) || size<1 || size>48) throw new BadRequestException('每页消息数量无效')
@@ -1423,6 +1430,7 @@ export class DshConversationsController {
     })
     const page=object(result)
     if (branch && page.unavailable===true) throw new NotFoundException('子会话已不可用')
+    if (page.unsupported===true) throw new ConflictException('DSH 的历史读取接口尚不可用。请稍后重试，若仍失败请检查 DSH 主程序版本。')
     if (result===undefined || !Array.isArray(page.messages))
       throw new HttpException('DSH 未返回历史消息，请稍后重试',HttpStatus.GATEWAY_TIMEOUT)
     const messages=page.messages.slice(0,96).map(readMessage).filter(message=>message!==undefined) as Message[]
@@ -1481,7 +1489,7 @@ export class DshConversationsController {
     }
     const client={end,emit(frame:Frame,replay=false) {
       if (response.writableEnded) return
-      if (response.writableLength>512*1024) return end()
+      if (response.writableLength>streamBacklog) return end()
       let outgoing:unknown=replay && frame.type==='state'?{...frame,replay:true}:frame
       if (replay && frame.type==='subagents') outgoing=replayCatalog(frame)
       if (frame.type==='snapshot') {
@@ -1520,7 +1528,7 @@ export class DshConversationsController {
       }
     }}
     const unregister=registerListener({req,device,watch:shared,end,heartbeat(){
-      if (response.destroyed || response.writableEnded || response.writableLength>512*1024) return end()
+      if (response.destroyed || response.writableEnded || response.writableLength>streamBacklog) return end()
       if (!response.writableNeedDrain) response.write(': heartbeat\n\n')
     }})
     response.once('close',end)

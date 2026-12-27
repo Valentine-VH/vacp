@@ -758,7 +758,7 @@ export function AgentTeams({ workspaceId,userId,userName,writable,canManage,canM
         senderRef:composer, submitting:busy, disabled:busy, maxLength:16000, compact,
         tools:current.kind==='group' && <><TeamMentions key={current.id} room={current} leader={leader}
           busy={busy} compact={compact} onMention={mention}/>
-          <TeamParallel key={draftKey} {...{agents,target,text,busy,error}} blocked={!!reply || attachments.hasFiles}
+          <TeamParallel key={draftKey} {...{agents,target,text,busy,error}} blocked={!!reply || attachments.hasFiles || text.length>16000}
             onSend={(plan,done)=>void send(text,plan,done)}/></>,
         attachments:attachments.props, context:(reply || targetAgent || fileLimits?.enabled===false) ? <>
           {reply && <Space className="agent-teams-quote">

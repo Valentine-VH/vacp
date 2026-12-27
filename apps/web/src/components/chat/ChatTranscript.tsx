@@ -45,7 +45,7 @@ export type ChatMessage = {
   actions?: ActionsProps['items']
 }
 
-export type ChatLoadEarlier = { loading: boolean; available: boolean | undefined; onLoad: () => void }
+export type ChatLoadEarlier = { loading: boolean; available: boolean | undefined; error?: string; onLoad: () => void }
 
 export type ChatTranscriptProps = {
   messages: readonly ChatMessage[]
@@ -281,8 +281,11 @@ export function ChatTranscript({ messages, assistantName = '助手', assistantAv
       {loadEarlier && <div className="vacp-history-loader" role="status">
         {loadEarlier.available === false
           ? <Typography.Text type="secondary">已加载全部消息</Typography.Text>
-          : <Button size="small" type="text" loading={loadEarlier.loading}
-              aria-label="加载更早的消息" onClick={loadHistory}>加载更早的消息</Button>}
+          : <>
+            {loadEarlier.error && <Typography.Text type="secondary">{loadEarlier.error}</Typography.Text>}
+            <Button size="small" type={loadEarlier.error?'link':'text'} loading={loadEarlier.loading}
+              aria-label="加载更早的消息" onClick={loadHistory}>{loadEarlier.error?'重试':'加载更早的消息'}</Button>
+          </>}
       </div>}
       <TranscriptContext.Provider value={data}>
         <TranscriptList list={list} rows={rows} compact={compact} day={new Date().setHours(0,0,0,0)}

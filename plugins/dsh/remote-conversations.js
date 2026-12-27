@@ -8,6 +8,7 @@ import { createVacpClient } from './account-client.js'
 import { isDshOwner } from './owner.js'
 import { imageBytes, readPresentedPart, syncTeamWorkspaces, isTeamDirectory, sessionTeamwork, recoverTeamImages, runTeamPrompt, waitAgentPartial, teamPresets, teamSessionPrefix, teamStepPolicy } from './team-run.js'
 import { sessionStats, traceEvent, argSummary } from './session-telemetry.js'
+import { sessionPageReader } from './session-history.js'
 import { branchAvailable, childMetrics, childRunCache, resolveSubagent, subagentFrame, subagentIndex } from './subagents.js'
 import { sessionFileChanges } from './team-git.js'
 
@@ -21,6 +22,26 @@ const chatSessionPrefix = 'session-vacp-chat-'
 const grantLimit = 200
 const textLimit = 48_000
 const historyWireBudget = 400 * 1024
+// Reserve space for tags and the envelope inside a 512 KiB connector frame.
+const entryBudget = 384 * 1024
+const overflowNotice = '\n\n[正文超过同步上限，请在 DSH 查看完整内容]'
+function prefix(text,end) {
+  if (end<text.length && end>0 && /[\uD800-\uDBFF]/.test(text[end-1])) end--
+  return text.slice(0,end)
+}
+
+// Count UTF-8 *after* JSON escaping. Only oversized messages pay for the search.
+function fitText(text,bytes,longText) {
+  const max=longText ? entryBudget : textLimit
+  if (text.length<=max && Buffer.byteLength(JSON.stringify(text))<=bytes) return text
+  let lo=0,hi=Math.min(max-overflowNotice.length,text.length)
+  while(lo<hi) {
+    const mid=Math.ceil((lo+hi)/2)
+    if(Buffer.byteLength(JSON.stringify(prefix(text,mid)+overflowNotice))<=bytes) lo=mid
+    else hi=mid-1
+  }
+  return prefix(text,lo)+overflowNotice
+}
 // 会话快照默认携带的最近对话轮数；上拉翻页每页的轮数由服务端的 rounds 字段指定。
 const snapshotRounds = 5
 const fileLimit = 256 * 1024
@@ -124,7 +145,7 @@ function usageOf(usage) {
   return Object.keys(picked).length ? picked : undefined
 }
 
-function message(record, child=false) {
+function message(record, child, longText) {
   const event = record?.event
   if (event?.type==='turn/end' && event.data?.reason?.kind==='max-tokens') {
     return {seq:event.seq,role:'assistant',turn:event.data.turn,text:'',outputLimited:true}
@@ -137,7 +158,7 @@ function message(record, child=false) {
   const text = delegated ? (source.content ?? []).filter(part=>part.type==='text').map(part=>part.text)
     .filter((part,i,parts)=>!(i===0 && /^Agent .+ sent a message: $/.test(part)) &&
       !(i===parts.length-1 && part.startsWith('Your final answer is delivered automatically if your parent')))
-    .join('').slice(0,textLimit) : firstText(event).slice(0, textLimit)
+    .join('') : firstText(event)
   const files = child ? [] : attachmentParts(event).map(({index,name,bytes,image,download})=>({
     name,bytes,...(image ? {image:index} : {}),...(download ? {file:index} : {}),
   }))
@@ -157,19 +178,27 @@ function message(record, child=false) {
   const rpcId = event.data?.source?.rpcId
   const wireId = !child && event.type === 'user/message' && typeof rpcId === 'string' &&
     /^vacp:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(rpcId) ? rpcId.slice(5) : undefined
-  return { seq: event.seq, role: event.type === 'user/message' ? 'user' : 'assistant', text,
+  const entry={ seq: event.seq, role: event.type === 'user/message' ? 'user' : 'assistant', text:'',
     turn:event.data?.turn, tools, thinking,
     ...(wireId ? { wireId } : {}),
     ...(files.length ? { files } : {}),
     ...(reasoning ? { reasoning } : {}),
     ...(toolCalls.length ? { toolCalls } : {}),
     ...(usage ? { usage } : {}) }
+  // Keep a complete entry pageable even for pathological host metadata.
+  if (Buffer.byteLength(JSON.stringify(entry))>entryBudget-4096) {
+    delete entry.files
+    delete entry.toolCalls
+  }
+  entry.text=fitText(text,entryBudget-Buffer.byteLength(JSON.stringify(entry)),longText)
+  return entry
 }
 
-function transcriptPage(records,limit,budget=historyWireBudget,child=false) {
+function transcriptPage(records,limit,child,longText) {
+  let budget=historyWireBudget
   const messages=[]
   for (let index=records.length-1;index>=0;index--) {
-    const entry=message(records[index],child)
+    const entry=message(records[index],child,longText)
     if (!entry) continue
     budget-=Buffer.byteLength(JSON.stringify(entry))+1
     if (budget<0 || messages.length===limit) {
@@ -395,15 +424,24 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     current.flush(connection,retry)
   }
   let supportsPages = false
+  let longText = false
   let lastCatalogue
   let publishing = Promise.resolve()
   const watches = new Map()
-  const subagents = Boolean(children && controller.projections && controller.page)
+  const subagents = Boolean(children && controller.projections && sessionPageReader(controller))
   const modelController = workspaceModels?.modelController
   const modelPicker = typeof modelController?.catalog==='function' &&
     typeof controller.projections==='function' && typeof controller.selectModel==='function'
   const allowed = session => typeof session==='string' && !session.toLowerCase().startsWith(teamSessionPrefix) && shares().has(session) && isAvailable(session)
 
+  async function drain(connection,signal) {
+    const deadline=Date.now()+8000
+    while (connection.bufferedAmount>96*1024) {
+      if (connection!==socket || connection.readyState!==WebSocket.OPEN || Date.now()>=deadline)
+        throw Error('DSH 同步连接繁忙')
+      await delay(20,undefined,{signal})
+    }
+  }
   function send(msg) {
     if (socket?.readyState !== WebSocket.OPEN) return
     if (socket.bufferedAmount >= 512 * 1024) { socket.close(); return }
@@ -475,6 +513,15 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     const emit = frame => {
       if (!abort.signal.aborted && socket === connection && allowed(session) &&
           (frame.type==='subagent-unavailable' || accessible())) send({ type: 'frame', id, frame })
+    }
+    async function emitText(text) {
+      while(text) {
+        if (connection.bufferedAmount>96*1024) await drain(connection,abort.signal)
+        if (abort.signal.aborted || connection!==socket || !allowed(session)) return
+        const part=prefix(text,textLimit)
+        emit({type:'draft',text:part})
+        text=text.slice(part.length)
+      }
     }
     function publishAgents(changedParent) {
       if (!subagents || !ready || abort.signal.aborted) return
@@ -558,8 +605,9 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       if (!target || !accessible()) return emit({type:'subagent-unavailable'})
       if (abort.signal.aborted || !allowed(session)) return
       for await (const frame of controller.follow({
-        address: target.address, maxMessages: 16, assistantStream: true,
+        address: target.address, maxMessages: longText ? 48 : 24, assistantStream: true,
       }, abort.signal)) {
+        if (connection.bufferedAmount>96*1024) await drain(connection,abort.signal)
         if (frame.type === 'snapshot') {
           // A fork may include earlier messages and tools inherited from the parent.
           const records=child ? frame.records.filter(record=>record.event.seq>target.start) : frame.records
@@ -567,11 +615,9 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           const attempt = frame.assistantStream?.activeAttempt
           thinking=attempt?.stream?.some(item=>item.type==='reasoning-chunks' ||
             (item.type==='chunk' && item.chunk?.type==='reasoning-delta'))===true
-          let draft=streamText(attempt?.stream).slice(0,textLimit)
-          // Leave room for one complete history entry even when JSON heavily escapes the draft.
-          while (Buffer.byteLength(JSON.stringify(draft))>96*1024) draft=draft.slice(0,Math.floor(draft.length/2))
+          const fullDraft=fitText(streamText(attempt?.stream),entryBudget,longText)
           // 快照只带最近 5 轮对话；更早的内容由 Web/App 上拉时按轮向宿主补取。
-          const page=transcriptPage(records,24,historyWireBudget-Buffer.byteLength(JSON.stringify(draft)),child)
+          const page=transcriptPage(records,longText ? 48 : 24,child,longText)
           const tail=trimToRounds(page.messages,snapshotRounds)
           const retained=[]
           const messages=tail.messages.map(entry=>taggedMessage(entry,cacheScope)).filter(entry=>{
@@ -581,12 +627,17 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           })
           ready=true
           lastAgents=undefined
+          // A reconnect must replay the missing suffix before accepting new deltas.
+          const draft=fullDraft.length<=textLimit &&
+            Buffer.byteLength(JSON.stringify(messages))+Buffer.byteLength(JSON.stringify(fullDraft))<=historyWireBudget
+            ? fullDraft : ''
           emit({ type: 'snapshot', messages,draft,...(retained.length?{retained}:{}),
             ...(child && (tail.trimmed || page.trimmed || frame.hasMore && records[0]?.event.seq>target.start+1)
               ? {before:tail.trimmed ? tail.before : page.before} : {}),
             thinking,
             running: Boolean(attempt) || (child ? children().get(target.id)?.running : latestTurn?.event.type === 'turn/start'),
             ...(latestTurn?.event.type==='turn/end' ? turnOutcome(latestTurn.event) : {}) })
+          if (!draft && fullDraft) await emitText(fullDraft)
           if (!child) {
             emit(questionFrame(questions.get(session)?.card,owner))
             if (commandsService) void pushCommands(watches.get(id))
@@ -604,7 +655,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
             emit({type:'trace',entry:trace})
             refreshStats()
           }
-          const entry = message(frame,child)
+          const entry = message(frame,child,longText)
           if (entry) emit({ type: 'message', message: taggedMessage(entry,cacheScope) })
           // 队列只在收件箱增删与回合边界后重读；投递中的引导不需要新帧。
           if (['agent/inbox/spliced','user/message','turn/start','turn/end'].includes(frame.event?.type)) refreshQueue()
@@ -627,7 +678,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
           const part = frame.frame
           if (part.type === 'start') emit({ type: 'activity' })
           if (part.type === 'chunk' && part.chunk?.type === 'text-delta') {
-            emit({ type: 'draft', text: part.chunk.text.slice(0, textLimit) })
+            await emitText(part.chunk.text)
           } else if (part.type==='chunk' && part.chunk?.type==='reasoning-delta') {
             // 协议 v2：除 thinking 翻转外，把推理增量作为独立 draft 流推送（截断 48000）。
             if (!thinking) {
@@ -671,7 +722,9 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       if (!valid()) return
       const byRounds=Number.isSafeInteger(rounds) && rounds>=1 && rounds<=12
       const max=byRounds ? 48 : Number.isSafeInteger(limit) && limit>=1 && limit<=48 ? limit : 24
-      page=await controller.page({address:target.address,
+      const read=sessionPageReader(controller)
+      if (!read) return send({type:'history-response',id,session,branch,unsupported:true})
+      page=await read({address:target.address,
         ...(Number.isSafeInteger(before) && before>=0 ? {beforeSeq:before} : {}),maxMessages:max},signal)
     } catch {
       return // Transient host failure: VACP surfaces a gateway timeout and the next pull-up retries.
@@ -680,10 +733,14 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     if (child && !branchAvailable(session,target.path,children(),isAvailable))
       return send({type:'history-response',id,session,branch,unavailable:true})
     const records=child ? page.records.filter(record=>record.event.seq>target.start) : page.records
-    const base=transcriptPage(records,96,historyWireBudget,child)
+    const base=transcriptPage(records,96,child,longText)
     const portion=Number.isSafeInteger(rounds) && rounds>=1 && rounds<=12
       ? trimToRounds(base.messages,rounds) : base
     const next=portion.trimmed ? portion.before : base.before
+    if (connection.bufferedAmount>96*1024) {
+      try {await drain(connection,signal)} catch {return}
+      if (!valid() || child && !branchAvailable(session,target.path,children(),isAvailable)) return
+    }
     send({type:'history-response',id,session,branch,
       messages:portion.messages.filter(entry=>!Number.isSafeInteger(after) || entry.seq>after).map(entry=>taggedMessage(entry,cacheScope)),
       hasMore:portion.trimmed || base.trimmed || page.hasMore===true && records.length>0 && (!child || records[0].event.seq>target.start+1),
@@ -706,8 +763,9 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
     let result=null
     try {
       if (changes===true) {
-        if (owner===true && await canReadChanges(session) && valid()) {
-          const page=await controller.page({address:{kind:'session',sessionId:session},maxMessages:100},signal)
+        const read=sessionPageReader(controller)
+        if (read && owner===true && await canReadChanges(session) && valid()) {
+          const page=await read({address:{kind:'session',sessionId:session},maxMessages:100},signal)
           if (await canReadChanges(session)) result=sessionFileChanges(page)
         }
       } else if (rename!==undefined) {
@@ -719,7 +777,9 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
         const {seq,index,maxBytes}=file ?? image
         if (!Number.isSafeInteger(seq) || seq<0 || !Number.isInteger(index) || index<0 || index>=12 ||
             !Number.isSafeInteger(maxBytes) || maxBytes<1 || maxBytes>fileLimit) return
-        const {records}=await controller.page({address:{kind:'session',sessionId:session},throughSeq:seq,maxMessages:1},signal)
+        const readHistory=sessionPageReader(controller)
+        if (!readHistory) return send({type:'model-response',id,result:null})
+        const {records}=await readHistory({address:{kind:'session',sessionId:session},throughSeq:seq,maxMessages:1},signal)
         const event=records.find(record=>record.event?.seq===seq)?.event
         const part=attachmentParts(event).find(item=>item.index===index && (file ? item.download : item.image))
         let data, totalBytes
@@ -1099,20 +1159,23 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
       heartbeat = setTimeout(() => connection.close(), 17000)
     }
     renewHeartbeat()
-    connection.onopen = () => send({ type: 'hello', v: 1, workspace: id, token: account.token, files: true, largeFiles:true, instance,
-      steer:true,chatFileInfo:true,chatFiles:typeof controller.page==='function',chatImages:typeof controller.page==='function' && typeof controller.attachment==='function',
-      history:typeof controller.page==='function',sessionChanges:typeof controller.page==='function',subagents,
-      statusAck:Boolean(requestOutcome && controller.page),historyRounds:typeof controller.page==='function',
-      renameChat:typeof controller.rename==='function' && Boolean(renameSession),
-      archiveChat:Boolean(archiveSession),
-      team:!teamControl && Boolean(teamDirectory),teamFiles:Boolean(teamDirectory),teamMembers:Boolean(teamDirectory),teamGit:Boolean(teamDirectory),
-      nativeTeamwork:true,teamDelegation:Boolean(teamDirectory),teamImageRecovery:Boolean(teamControl),modelRouting:Boolean(prepareSessionModel),
-      queueDock:typeof controller.updateQueue==='function' && typeof controller.state==='function',
-      queueEdit:typeof controller.updateQueue==='function' && typeof controller.state==='function',
-      stopChat:typeof controller.cancel==='function',
-      slashCommands:Boolean(commandsService) && typeof controller.resolveAgent==='function',
-      forkChat:typeof controller.fork==='function',
-      modelPicker })
+    connection.onopen = () => {
+      const history=Boolean(sessionPageReader(controller))
+      send({ type: 'hello', v: 1, workspace: id, token: account.token, files: true, largeFiles:true, instance,
+        steer:true,chatFileInfo:true,chatFiles:history,chatImages:history && typeof controller.attachment==='function',
+        history,historyProbe:true,sessionChanges:history,subagents,
+        statusAck:Boolean(requestOutcome && history),historyRounds:history,
+        renameChat:typeof controller.rename==='function' && Boolean(renameSession),
+        archiveChat:Boolean(archiveSession),
+        team:!teamControl && Boolean(teamDirectory),teamFiles:Boolean(teamDirectory),teamMembers:Boolean(teamDirectory),teamGit:Boolean(teamDirectory),
+        nativeTeamwork:true,teamDelegation:Boolean(teamDirectory),teamImageRecovery:Boolean(teamControl),modelRouting:Boolean(prepareSessionModel),
+        queueDock:typeof controller.updateQueue==='function' && typeof controller.state==='function',
+        queueEdit:typeof controller.updateQueue==='function' && typeof controller.state==='function',
+        stopChat:typeof controller.cancel==='function',
+        slashCommands:Boolean(commandsService) && typeof controller.resolveAgent==='function',
+        forkChat:typeof controller.fork==='function',
+        modelPicker })
+    }
     connection.onmessage = ({ data }) => {
       if (disposed || socket !== connection || typeof data !== 'string') return
       renewHeartbeat()
@@ -1127,6 +1190,7 @@ export function connectDshChannel(controller, fileUploads, account, id, shares, 
         if (msg.teamResultAck!==true) resetOutbox(false)
         else outbox ??= teamResultOutbox()
         supportsPages = msg.catalogPages === true
+        longText = msg.longText === true
         lastCatalogue = undefined
         attempts = 0
         void publish().then(()=>{
@@ -1534,7 +1598,9 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
   }
   async function readLastOutcome(session,background=false) {
     const entry=nativeEntries.get(session)
-    if (disposed || !identity || !entry || entry.running || !ctx.sessionController?.page) return false
+    if (disposed || !identity || !entry || entry.running) return false
+    const read=sessionPageReader(ctx.sessionController)
+    if (!read) return false
     const known=outcomes.get(session)
     if (known && known.stamp===entry.updatedAt) {
       if (known.checked) {
@@ -1551,7 +1617,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
     outcomes.set(session,pending)
     pending.reading=(async()=>{
       try {
-        const page=await ctx.sessionController.page({address:{kind:'session',sessionId:session},maxMessages:8},
+        const page=await read({address:{kind:'session',sessionId:session},maxMessages:8},
           AbortSignal.any([signal,AbortSignal.timeout(8000)]))
         if (signal.aborted || outcomes.get(session)!==pending || nativeEntries.get(session)?.updatedAt!==pending.stamp) return false
         const last=page.records.findLast(record=>['turn/start','turn/end'].includes(record.event?.type))
@@ -1579,7 +1645,7 @@ export function mountRemoteConversations(ctx, readAccount, run, instance, prepar
   let checkingHistory
   async function fillRecentOutcomes() {
     const {signal}=outcomeReads
-    if (disposed || !identity || checkingHistory===signal || !ctx.sessionController?.page) return
+    if (disposed || !identity || checkingHistory===signal || !sessionPageReader(ctx.sessionController)) return
     checkingHistory=signal
     try {
       const recent=new Map()

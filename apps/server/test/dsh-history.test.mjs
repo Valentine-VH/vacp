@@ -65,6 +65,7 @@ test('history pagination relays one backwards page per request', {
   const delegated={event:{type:'user/message',seq:4,data:{source:{kind:'agent-message'},message:{
     content:[{type:'text',text:'Agent root sent a message: '},{type:'text',text:'子任务'}]}}}}
   const addresses=[]
+  let hostLimit=2
   const paged=async request=>{
     if(request.address.kind==='subagent'){
       if (request.turnWindow) {
@@ -82,7 +83,7 @@ test('history pagination relays one backwards page per request', {
     if (request.throughSeq===7) return {records:[presented]}
     const before=request.beforeSeq
     const end=before===undefined ? log.length : log.findIndex(item=>item.event.seq>=before)
-    const records=log.slice(0,end===-1?log.length:end).slice(-2)
+    const records=log.slice(0,end===-1?log.length:end).slice(-Math.min(hostLimit,request.maxMessages))
     return {records,hasMore:records.length>0 && records[0].event.seq>1,cursor:records.at(-1)?.event.seq??0}
   }
   const controller={
@@ -181,14 +182,39 @@ test('history pagination relays one backwards page per request', {
     const oldest=await chat.history(req,space,device,'one',String(older.before))
     assert.deepEqual(oldest.messages.map(item=>[item.seq,item.text]),[[1,'消息 1']])
     assert.equal(oldest.hasMore,false)
-    // Hosts that predate the capability keep a clear upgrade hint instead of empty pages.
-    await assert.rejects(chat.history(req,space,legacyDevice,'one'),{status:409})
+    // The same connection can become ready without reinstalling the plugin.
+    await assert.rejects(chat.history(req,space,legacyDevice,'one'),{status:409,message:/历史读取接口/})
+    legacyController.events=paged
+    const recovered=await chat.history(req,space,legacyDevice,'one')
+    assert.deepEqual(recovered.messages.map(m=>m.seq),[4,5])
     // A malformed cursor is rejected before reaching the device.
     await assert.rejects(chat.history(req,space,device,'one','not-a-seq'),{status:400})
     await assert.rejects(chat.history(req,space,device,'one','4',undefined,undefined,'4'),{status:400})
     log.push(delivery)
     const latestFiles=(await chat.history(req,space,device,'one')).messages.at(-1).files
     assert.deepEqual(latestFiles,[{name:attachment.name,bytes:doc.length,file:0}])
+    const long='中文🐳'.repeat(30000)
+    log.push(record(8,long+'甲'),record(9,long+'乙'))
+    const tail=await chat.history(req,space,device,'one')
+    assert.deepEqual(tail.messages.map(row=>row.seq),[9])
+    assert.ok(tail.messages[0].text===long+'乙')
+    assert.equal(tail.before,9)
+    assert.equal(tail.hasMore,true)
+    const prior=await chat.history(req,space,device,'one',String(tail.before))
+    assert.ok(prior.messages.at(-1)?.text===long+'甲')
+    log.length=0
+    hostLimit=48
+    for (let i=0;i<12;i++) {
+      log.push({event:{seq:i*2+1,type:'user/message',data:{source:{kind:'user'},content:[{type:'text',text:'问题'+i}]}}},
+        record(i*2+2,'回答'+i))
+    }
+    let cursor
+    for (const [start,count] of [[15,10],[5,10],[1,4]]) {
+      const page=await chat.history(req,space,device,'one',cursor)
+      assert.deepEqual(page.messages.map(row=>row.seq),Array.from({length:count},(_,i)=>start+i))
+      assert.equal(page.hasMore,start!==1)
+      cursor=String(page.before)
+    }
     // Exercise the 600 KiB file below and above the configured cap, independent of deployment defaults.
     await pool.query('UPDATE vacp_file_relay_settings SET enabled=true, download_kib=512 WHERE singleton')
     const download=await chat.downloadFile(req,space,device,'one','6','0')

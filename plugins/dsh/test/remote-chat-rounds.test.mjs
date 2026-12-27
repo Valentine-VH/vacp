@@ -25,6 +25,107 @@ function fakeChannel(t, controller, packets, workspaceModels) {
   return {socket,link}
 }
 
+test('long native text survives reconnect, continued streaming, commit and history without oversized frames',async t=>{
+  const packets=[]
+  const prefix='鲸'.repeat(47999)+'🐳'+'中文'.repeat(9000)
+  const delta='a'.repeat(47999)+'🐳'+'最后一行'
+  const body=prefix+delta
+  const record=(seq,text)=>({event:{seq,type:'assistant/message',data:{message:{content:[{type:'text',text}]}}}})
+  const records=[record(1,body),record(2,body)]
+  const {socket}=fakeChannel(t,{
+    async *follow(){
+      yield {type:'snapshot',records,assistantStream:{activeAttempt:{stream:[{type:'text-chunks',texts:[prefix]}]}}}
+      yield {type:'assistant-stream',frame:{type:'chunk',chunk:{type:'text-delta',text:delta}}}
+      yield {type:'event',...record(3,body)}
+      await new Promise(()=>{})
+    },
+    async page({beforeSeq}){return {records:records.filter(row=>row.event.seq<beforeSeq)}}
+  },packets)
+  socket.onopen()
+  socket.receive({type:'welcome',v:1,longText:true})
+  socket.receive({type:'watch',id:'watcher',session:'shared',owner:true,cacheScope:'a'.repeat(64)})
+  await setImmediate()
+  const frames=packets.filter(p=>p.type==='frame').map(p=>p.frame)
+  const snapshot=frames.find(f=>f.type==='snapshot')
+  const chunks=frames.filter(f=>f.type==='draft' && f.text).map(f=>f.text)
+  assert.ok(chunks.every(s=>s.isWellFormed() && s.length<=48000))
+  assert.ok(snapshot.draft+chunks.join('')===body)
+  assert.ok(frames.find(f=>f.type==='message').message.text===body)
+  assert.deepEqual(snapshot.messages.map(m=>m.seq),[2])
+  assert.ok(snapshot.messages[0].text===body)
+  socket.receive({type:'history-request',id:'older',session:'shared',before:2,rounds:3})
+  await setImmediate()
+  const page=packets.find(p=>p.id==='older')
+  assert.ok(page.messages[0].text===body)
+  assert.equal(page.hasMore,false)
+  assert.ok(packets.every(packet=>Buffer.byteLength(JSON.stringify(packet))<512*1024))
+})
+
+test('escaped text respects byte budgets and still advances history with old and new servers',async t=>{
+  const packets=[]
+  const records=[{event:{seq:42,type:'assistant/message',data:{content:[
+    {type:'text',text:('🐳\u0001"\\').repeat(60000)},
+    {type:'reasoning',text:'\u0001'.repeat(16000)}
+  ]}}}]
+  const {socket}=fakeChannel(t,{async page(){return {records,hasMore:true}}},packets)
+  socket.onopen()
+  for (const longText of [false,true]) {
+    socket.receive({type:'welcome',v:1,longText})
+    socket.receive({type:'history-request',session:'shared',id:'page'+longText,rounds:3})
+    await setImmediate()
+    const page=packets.find(packet=>packet.id==='page'+longText)
+    assert.equal(page.before,42)
+    assert.ok(Buffer.byteLength(JSON.stringify(page))<400*1024)
+    const text=page.messages[0].text
+    assert.ok(text.isWellFormed() && text.endsWith('请在 DSH 查看完整内容]'))
+    assert.equal(text.length>48000,longText)
+  }
+})
+
+test('history uses native events with its controller receiver, even when the page alias is removed',async t=>{
+  const packets=[]
+  const controller={
+    async events({address,beforeSeq,maxMessages},signal){
+      assert.equal(this,controller)
+      assert.deepEqual(address,{kind:'session',sessionId:'shared'})
+      assert.equal(beforeSeq,15)
+      assert.equal(maxMessages,48)
+      assert.ok(signal instanceof AbortSignal)
+      return {records:roundRecords(),hasMore:false}
+    },
+  }
+  const {socket}=fakeChannel(t,controller,packets)
+  socket.onopen()
+  const hello=packets.find(p=>p.type==='hello')
+  assert.equal(hello.history,true)
+  assert.equal(hello.historyRounds,true)
+  assert.equal(hello.chatFiles,true)
+  socket.receive({type:'welcome',v:1})
+  socket.receive({type:'history-request',session:'shared',id:'modern',before:15,rounds:5})
+  await setImmediate()
+  const page=packets.find(p=>p.id==='modern')
+  assert.deepEqual(page.messages.map(m=>m.seq),[5,6,7,8,9,10,11,12,13,14])
+  assert.equal(page.before,5)
+})
+
+test('history rechecks the native reader after the device handshake',async t=>{
+  const packets=[]
+  const controller={}
+  const {socket}=fakeChannel(t,controller,packets)
+  socket.onopen()
+  const hello=packets.find(p=>p.type==='hello')
+  assert.equal(hello.history,false)
+  assert.equal(hello.historyProbe,true)
+  socket.receive({type:'welcome',v:1})
+  socket.receive({type:'history-request',session:'shared',id:'early',rounds:5})
+  await setImmediate()
+  assert.equal(packets.find(p=>p.id==='early')?.unsupported,true)
+  controller.events=async()=>({records:roundRecords()})
+  socket.receive({type:'history-request',session:'shared',id:'ready',rounds:5})
+  await setImmediate()
+  assert.equal(packets.find(p=>p.id==='ready')?.messages.length,10)
+})
+
 test('registered gateway models cannot enable or serve a picker without the DSH model controller',async t=>{
   const packets=[]
   const controller={projections:async()=>({values:{}}),selectModel:t.mock.fn()}
@@ -55,7 +156,26 @@ function roundRecords() {
   return records
 }
 
-test('snapshot carries the last 5 rounds and history pages 3 rounds at a time', async t=>{
+test('five rounds with six assistant steps each fit the opening snapshot',async t=>{
+  const packets=[]
+  const records=roundRecords().flatMap(row=>Array(row.event.type==='user/message'?1:6).fill(row))
+    .map(({event},i)=>({event:{...event,seq:i+1}}))
+  const {socket}=fakeChannel(t,{
+    async *follow({maxMessages}){
+      yield {type:'snapshot',records:records.slice(-maxMessages)}
+      await new Promise(()=>{})
+    },
+  },packets)
+  socket.onopen()
+  socket.receive({type:'welcome',v:1,longText:true})
+  socket.receive({type:'watch',id:'watcher',session:'shared',owner:true})
+  await setImmediate()
+  const snapshot=packets.find(p=>p.frame?.type==='snapshot').frame
+  assert.equal(snapshot.messages.length,35)
+  assert.deepEqual(snapshot.messages.filter(m=>m.role==='user').map(m=>m.turn),[3,4,5,6,7])
+})
+
+test('snapshot carries the last 5 rounds and supports a smaller explicit page to fill cache gaps', async t=>{
   const packets=[]
   const records=roundRecords()
   const pages=[]

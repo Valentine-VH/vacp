@@ -3,6 +3,7 @@ import { Alert, Button, Drawer, Popover, Spin, Typography } from 'antd'
 import { ArrowLeftOutlined, CloseOutlined, DownOutlined, NodeIndexOutlined, RightOutlined, TeamOutlined } from '@ant-design/icons'
 import { useNativeBack } from '@vacp/mobile-ui'
 import { ChatTranscript, type ChatMessage } from './components/chat'
+import { historyRounds } from './components/chat/history-cache'
 import { DshReasoning, DshTurnProgress } from './DshTurnProgress'
 import { DshTrajectory, toTraceRows } from './DshTrajectory'
 import { dshProgress, dshThinking, groupDshRounds, progressKind, type RoundMessage } from './dsh-chat-rounds'
@@ -151,7 +152,7 @@ function ChildSession({channel,agent,branch,depth,enter}:{
     setLoading(true)
     setFailed(false)
     try {
-      const page=await transport.api<{messages:RoundMessage[];before?:number;hasMore:boolean}>(path+'/history?before='+before)
+      const page=await transport.api<{messages:RoundMessage[];before?:number;hasMore:boolean}>(path+'/history?before='+before+'&rounds='+historyRounds)
       if (version!==revision.current) return
       setState(previous=>({...previous,messages:mergeChildMessages(page.messages,previous.messages),
         before:page.hasMore && page.before!==undefined && page.before<before ? page.before : undefined}))

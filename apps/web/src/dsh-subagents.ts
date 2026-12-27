@@ -40,7 +40,7 @@ export function childFrame(state:ChildState,frame:ChildFrame):ChildState {
     case 'message': return {...state,messages:mergeChildMessages(state.messages,[frame.message]),
       ...(frame.message.role==='assistant'?{draft:'',reasoning:'',thinking:false}:{})}
     case 'draft': return frame.reset ? {...state,draft:'',reasoning:'',thinking:false} :
-      {...state,draft:(state.draft+(frame.text??'')).slice(0,48000),
+      {...state,draft:(state.draft+(frame.text??'')).slice(0,384*1024),
         reasoning:(state.reasoning+(frame.reasoning??'')).slice(0,48000),
         thinking:frame.text ? false : frame.thinking ?? state.thinking}
     case 'activity': return {...state,running:true,result:undefined}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
-import { dropHistoryCache, readHistoryCache, readHistoryPage, writeHistoryCache } from '../src/components/chat/history-cache.ts'
+import { dropHistoryCache, historyWindow, readHistoryCache, readHistoryPage, writeHistoryCache } from '../src/components/chat/history-cache.ts'
 
 const channel = 'dsh-conversations/device/session'
 const key = 'vacp:chat-history:user'
@@ -11,6 +11,38 @@ Object.defineProperty(globalThis, 'localStorage', {
   configurable: true,
 })
 beforeEach(() => storage.clear())
+
+test('twelve cached rounds with multiple replies reopen as 5 + 5 + 2 across storage shards',()=>{
+  const rows=Array.from({length:84},(_,i)=>({seq:i+1,role:i%7?'assistant':'user'}))
+  writeHistoryCache('user',channel,rows,false)
+  const head=readHistoryCache('user',channel)
+  assert.deepEqual(head.messages,rows.slice(49))
+  const pending=[]
+  for(const page of [rows.slice(14,49),rows.slice(0,14)]) {
+    while(head.pages.length && !historyWindow(pending).full)
+      pending.unshift(...readHistoryPage('user',channel,head.pages.pop()))
+    assert.deepEqual(pending.splice(historyWindow(pending).start),page)
+  }
+  assert.equal(pending.length,0)
+  assert.deepEqual(historyWindow(rows,71),{start:70,rounds:2,full:false})
+})
+
+test('storage pressure replaces stale clipped text with a whole recent message and reopens paging',()=>{
+  const latest={seq:33,text:'鲸'.repeat(100000)+'🐳'}
+  writeHistoryCache('user',channel,[{...latest,text:latest.text.slice(0,48000)}],false)
+  const set=localStorage.setItem
+  localStorage.setItem=(name,value)=>{
+    if (value.length>110000) throw new DOMException('full','QuotaExceededError')
+    set(name,value)
+  }
+  try {
+    writeHistoryCache('user',channel,[{seq:20,text:'x'.repeat(80000)},latest],false,0)
+    const restored=readHistoryCache('user',channel)
+    assert.ok(restored.messages.length===1 && restored.messages[0].text===latest.text)
+    assert.equal(restored.hasMore,true)
+    assert.equal(restored.before,33)
+  } finally {localStorage.setItem=set}
+})
 
 test('trimming a fully loaded history reopens paging from the first retained message', () => {
   writeHistoryCache('user', channel, messagesThrough(320), false, 0)
