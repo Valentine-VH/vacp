@@ -84,7 +84,7 @@ function serviceAlias(value) {
 
 const commandHelp = [
   '/vacp help — 查看用法',
-  '仓库技能 codex-plan — 选模型、检测可用性、确认是否终审后，由 Codex 规划、DSH 执行',
+  '仓库技能 acp-plan — 由配置的 ACP Agent 规划、DSH 执行，未配置时用本机 Codex。每次最多等待 1 小时。',
   '/vacp status — 查看登录状态及本会话的资源配置',
   '/vacp <skill|mcp> enable <ID> | disable <ID> — 在本会话启停自动使用',
   '/vacp <skill|mcp> list | search <关键词> | use <ID> [任务或工具及参数]',
@@ -193,11 +193,14 @@ export async function mountRuntime(ctx,replace,runtime={}) {
     tunnel=undefined
     void previous?.pending.then(bridge=>bridge.close()).catch(()=>{})
   }
-  ctx.effect(()=>ctx.webServer.register({
-    kind:'exact',path:'/api/vacp-plugin/local-codex',auth:'required',
+  // Keep the Codex-only status route for desktops still running the previous UI.
+  for(const target of ['local-planner','local-codex'])ctx.effect(()=>ctx.webServer.register({
+    kind:'exact',path:'/api/vacp-plugin/'+target,auth:'required',
     async handler(req,res,peer) {
       if (!isDshOwner(ctx.connection,req,peer)) return send(res,403,{message:'需要 DSH 所有者权限。'})
-      if (req.method!=='GET') return send(res,405,{message:'仅支持检测本机 Codex。'})
+      if (req.method!=='GET') return send(res,405,{message:'仅支持检测本机规划配置。'})
+      if(target==='local-planner' && (process.env.VACP_ACP_COMMAND!==undefined || process.env.VACP_ACP_ARGS!==undefined))
+        return send(res,200,{status:'acp-configured'})
       return send(res,200,await localCodexStatus())
     },
   }))
@@ -324,10 +327,15 @@ export async function mountRuntime(ctx,replace,runtime={}) {
     return syncAgent(agent,manager,await readAccount())
   })
   ctx.effect(()=>()=>{delete runtime.refresh})
-  async function restoreResources(account) {
+  async function restoreResources(account,workspaces) {
     if (!account) return clearResources()
     const selected=await readBinding(profile,account.serverAddress,account.email,'@skills')
-    selectedSkill=selected?.official?.includes(officialId) ? await repositorySkill(profile) : undefined
+    // A plugin upgrade pins a new digest. Only refresh a previously enabled official skill.
+    const workspace=workspaces?.[0]?.id
+    selectedSkill=selected?.official?.includes(officialId)
+      ? await repositorySkill(profile,workspace && createVacpClient(account.address),account,workspace)
+        .catch(error=>{ctx.logger.warn('VACP 官方技能同步失败：%s',error.message)})
+      : undefined
     refreshSkill?.()
     const configs=new Map()
     for (const [agent,manager] of activeResources) {
@@ -378,7 +386,7 @@ export async function mountRuntime(ctx,replace,runtime={}) {
   async function sync(account, workspaces) {
     if (disposed) return
     providers.sync(account, workspaces)
-    await restoreResources(account)
+    await restoreResources(account,workspaces)
     report(account)
     await remote?.sync(account, workspaces)
   }
@@ -386,7 +394,7 @@ export async function mountRuntime(ctx,replace,runtime={}) {
   async function signedInView(account, workspaces) {
     const pending=[]
     try { providers.sync(account,workspaces) } catch { pending.push('模型') }
-    try { await restoreResources(account) } catch { pending.push('Skill / MCP') }
+    try { await restoreResources(account,workspaces) } catch { pending.push('Skill / MCP') }
     report(account)
     try { await remote?.sync(account,workspaces) } catch { pending.push('Chat / Team') }
     const view=accountView(account,workspaces,Boolean(remote))
@@ -708,7 +716,10 @@ export async function mountRuntime(ctx,replace,runtime={}) {
           const settings={}
           for(const key of ['skills','mcps'])
             settings[key]=await readBinding(profile,account.serverAddress,account.email,'@'+key)??{}
-          if(req.method==='GET')return send(res,200,settings)
+          if(req.method==='GET'){
+            if(!selectedSkill)delete settings.skills.official
+            return send(res,200,settings)
+          }
           const {workspace,id,enabled,kind='skills'}=await readJson(req,2048)
           if(typeof enabled!=='boolean')return send(res,400,{message:'开关参数无效'})
           if(!['skills','mcps'].includes(kind)||!workspaceIdPattern.test(workspace??'')||!workspaceIdPattern.test(id??''))

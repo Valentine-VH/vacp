@@ -4,7 +4,7 @@ import {join} from 'node:path'
 import {workspaceResourceSession} from './resource-bindings.js'
 
 export const officialId='999c48dc-988e-4e7e-bd94-742a3ff10d65'
-const digest='c30c60823d1964a492e15fc792ac8c41eb65fd6c59b6b56769881aee7b95f501'
+const digest='aecc0a9f6357cb6cae6ae543e6b740d4e315d6c67428f832d527c141e9d57986'
 function verify(content){
   if(typeof content!=='string'||createHash('sha256').update(content).digest('hex')!==digest)
     throw Error('仓库技能校验失败')

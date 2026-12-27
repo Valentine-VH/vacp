@@ -331,11 +331,12 @@ export function Skills({ id, writable, api }: { id: string; writable: boolean; a
           } },
           { title:'操作',width:174,render:(_,row)=>'source' in row?
             <Button type="link" size="small" onClick={()=>Modal.info({
-              title:'使用 codex-plan',okText:'知道了',content:<>
-                <p>请在运行 DSH 的设备上安装 Node.js 20+ 并登录 Codex CLI。使用构建 67 或更新的 DSH 插件，在 VACP → 技能仓库中点击「下载并启用」，无需绑定工作区。</p>
+              title:'使用 acp-plan',okText:'知道了',content:<>
+                <p>请在 DSH 设备上安装 Node.js 20+ 和配套的 VACP 插件，在「技能仓库」中点击「下载并启用」。如果已安装同构建号的旧插件，请手动覆盖安装。</p>
+                <p>在 DSH 的运行环境中设置 <code>VACP_ACP_COMMAND</code> 为 ACP 可执行文件，启动参数用 <code>VACP_ACP_ARGS</code> 指定为 JSON 字符串数组。两项都未设置时使用本机已登录的 Codex CLI。</p>
                 <p>在 DSH 会话中发送以下指令，再补充你的任务。</p>
-                <Typography.Paragraph copyable>用 codex-plan 规划并施工</Typography.Paragraph>
-                <p>选择模型并检测可用性后，确认是否需要终审。检测、规划和终审会使用本机 Codex 额度。</p>
+                <Typography.Paragraph copyable>用 acp-plan 规划并施工</Typography.Paragraph>
+                <p>选择模型，检测通过后确认是否终审。检测、规划和可选终审分别消耗一次模型调用，每次最多等待 1 小时。对侧报错或断连时立即结束，不自动切换或重试。</p>
               </>
             })}>使用说明</Button>:repositoryActions(row) },
         ]} />

@@ -29,7 +29,7 @@
 | MCP | 管理服务地址和认证凭据，按工作空间分配资源。VACP 可代填上游凭据，客户端通过代理调用。 |
 | VACP 宿主插件 | DSH 支持账号密码或一次性授权码登录、按 DSH 工作区配置默认 Skill 和 MCP，也可以通过 `/vacp` 或 CLI 查询和使用资源。OpenCode 插件提供仓库查询与下载工具。[OpenCode 使用说明](plugins/opencode/README.md) |
 | [Vector Agent Harness (VAH)](apps/vector-agent-harness/README.md) | 独立的多目录编程助手，桌面、TUI 和 CLI 共用本机会话。[VACP 模型插件](plugins/va-harness/README.md)的 `/login` 支持下载默认源或自选地址、邮箱密码和网页授权码登录。选择空间和模型即可使用。 |
-| Codex 规划 | DSH 插件构建 67 起，在技能仓库下载并启用 `codex-plan`。在 DSH 说「用 codex-plan 规划并施工」，先选本机模型，短请求检测成功后再决定是否终审。检测、规划、可选终审分别使用一次本机 Codex 额度。需要 Node.js 20+ 和已登录的 Codex CLI。 |
+| ACP 规划 | 在 DSH 技能仓库启用 `acp-plan`，对 DSH 说「用 acp-plan 规划并施工」。选择模型，检测通过后决定是否终审。优先使用[配置的 ACP Agent](docs/spec/dsh-plugin.md#acp-规划)，未配置时使用本机已登录的 Codex CLI。每次最多等待 1 小时，收到完整回复、报错或断连时立即结束。需要 Node.js 20+。 |
 | 插件仓库 | 提供内置插件安装包、SHA-256 校验值和安装指南，支持按工作空间管理 GitHub 插件来源。DSH 可从插件仓库检查并安装兼容的更新。 |
 | VA-Workspace+ | 在同一 DSH 宿主上查看 ACP 会话、模型和用量。勾选历史会话即可加入左侧「ACP 会话」分组，点击打开原会话。[VA-Workspace+ 说明](apps/plugin/vacp-workspace-plus/README.md) |
 
