@@ -84,6 +84,10 @@ test('mobile Chat, Team and device requests use existing workspace handlers', ()
   ]
   for (const [method, path] of routes) {
     assert.equal(mobileRoute(method, mobilePrefix + 'app/' + path), '/api/v1/' + path)
+    if (path.includes('dsh-conversations/')) {
+      const canonical=path.replace('dsh-conversations/','agent-conversations/')
+      assert.equal(mobileRoute(method,mobilePrefix+'app/'+canonical),'/api/v1/'+canonical)
+    }
   }
   assert.equal(mobileRoute('POST', mobilePrefix + 'auth/refresh'), mobilePrefix + 'auth/refresh')
 })
@@ -120,7 +124,11 @@ test('mobile operations expose only their declared methods and resources', () =>
     ['POST', 'app/dsh-conversations/client/session/subagents/child/messages'],
     ['PUT', 'app/dsh-conversations/client/session/subagents/child/question'],
     ['GET', 'app/dsh-conversations/client/session/history?before=10&before=1'],
-  ]) assert.equal(mobileRoute(method, mobilePrefix + path), undefined)
+  ]) {
+    assert.equal(mobileRoute(method, mobilePrefix + path), undefined)
+    if (path.includes('dsh-conversations/'))
+      assert.equal(mobileRoute(method,mobilePrefix+path.replace('dsh-conversations/','agent-conversations/')),undefined)
+  }
 })
 
 test('mobile board counts allow just GET summary=counts on the workspace board', () => {

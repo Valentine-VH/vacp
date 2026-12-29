@@ -12,7 +12,7 @@ export function AgentChatSettings({workspaceId,target,api,onClose,onSave}:{
   workspaceId:string;target:AgentChatTarget;api:Api;onClose:()=>void;onSave?:()=>void
 }) {
   const route=target.instanceId===target.id ? target.id : target.id+'~'+target.instanceId
-  const path='workspaces/'+workspaceId+'/dsh-conversations/'+encodeURIComponent(route)+'/chat-settings'
+  const path='workspaces/'+workspaceId+'/agent-conversations/'+encodeURIComponent(route)+'/chat-settings'
   const [groups,setGroups]=useState<Group[]>([])
   const [loading,setLoading]=useState(true)
   const [saving,setSaving]=useState('')

@@ -39,10 +39,14 @@
 .dsh-picker-search input::placeholder { color:var(--picker-muted); }
 .dsh-picker-search .ant-btn { height:40px; max-width:38%; }
 .dsh-picker-search .ant-btn > span:not(.ant-btn-icon) { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
-.dsh-picker-caption { min-height:26px; gap:9px; }
+.dsh-picker-caption { min-height:26px; flex-wrap:wrap; gap:6px 9px; }
 .dsh-picker-caption h2 { margin:0; font-size:17px; color:inherit; font-weight:600; }
 .dsh-picker-caption [role=status] { color:var(--picker-muted); font-size:13px; }
 .dsh-picker-caption .ant-btn { margin-inline-start:auto; padding-inline:0; }
+.dsh-picker-caption:has(.dsh-source-filter) .ant-btn { margin-inline-start:0; }
+.dsh-picker-caption .dsh-source-filter { margin-inline-start:auto; font-size:13px; }
+.agent-source-option { display:inline-flex; align-items:center; gap:5px; vertical-align:middle; }
+.dsh-picker[data-mobile=true] .dsh-source-filter .ant-segmented-item-label { min-width:42px; line-height:36px; }
 .dsh-picker .dsh-picker-caption .ant-btn-link,.dsh-picker .dsh-picker-recent .mw-section .ant-btn-link {
   color:var(--picker-accent);
 }
@@ -81,6 +85,7 @@
 .dsh-agent-check,.dsh-agent-marker { color:var(--picker-accent); }
 .dsh-agent-marker { font-size:12px; font-weight:500; }
 .agent-connection[data-restricted=true] { color:var(--attention,#a45b00); }
+.agent-connection[data-readonly=true]::before { display:none; }
 .dsh-agent-star {
   flex:none; width:40px; height:40px; border-radius:10px; display:grid; place-items:center;
   color:var(--picker-muted); font-size:17px;
@@ -109,7 +114,10 @@
 @container (max-width:330px) {
   .dsh-picker-toolbar .ant-checkbox-label { padding-inline:5px 2px; }
   .dsh-picker-search .ant-btn:not([data-filtered=true]) > span:not(.ant-btn-icon) { display:none; }
-  .dsh-agent-choice .agent-directory-icon { display:none; }
+  .dsh-picker-caption { column-gap:5px; }
+  .dsh-picker-caption h2 { font-size:14px; }
+  .dsh-picker-caption [role=status] { font-size:12px; }
+  .dsh-agent-choice .agent-directory-summary { gap:6px; }
   .dsh-picker[data-mobile=true] .dsh-picker-search input::placeholder { font-size:13px; }
 }
 

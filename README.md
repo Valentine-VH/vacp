@@ -4,7 +4,7 @@
 
 **Vector Agent Control Plane · 可自托管的 Agent 协作与资源管理平台**
 
-从浏览器或 Android 手机续聊 DeepSeek Harness（DSH）原会话，在 Team 房间里让成员和多个 Agent 协作，并在工作空间里统一配置模型、Skill 和 MCP。Agent 在接入的宿主上执行，VACP 管理身份、授权、资源分发和消息转发。
+在浏览器或 Android 的 Chat 中选择 Vector Agent Harness（VAH）或 DeepSeek Harness（DSH），新建或继续原会话。Team 房间支持成员与多个 Agent 协作。工作空间统一配置模型、Skill 和 MCP。Agent 在接入的宿主上执行，VACP 管理身份、授权、资源分发和消息转发。
 
 **0.0.1** · React / Ant Design X · NestJS / PostgreSQL · Capacitor Android
 
@@ -15,7 +15,7 @@
 ### Chat 与 Team
 
 - **DSH 内置 Web 控制台。** 在支持内置浏览器的 DSH 桌面版中打开「VACP → 本机配置 → VACP-Console」（默认关闭）。插件构建 41 起，配套服务端和 Web 更新后，在插件登录一次即可从侧栏免密进入控制台，沿用当前账号的权限。旧登录需要退出插件后重新登录一次。页面与 API 通过插件的加密连接加载。文件下载等能力受 DSH 内置浏览器限制。
-- **远程续聊。** 先选设备实例，再选该设备上已授权的 DSH 工作区，即可新建会话或继续原对话。支持流式回复、附件、模型与推理等级选择、Token 用量和执行轨迹。兼容的 DSH 插件会把待回答问题和权限审批同步到 Web 与 Android。
+- **远程续聊。** 在 Chat 中按 VAH 或 DSH 筛选设备，再选择已授权的工作区。VAH 只展示本人主动同步的会话，DSH 支持按工作区向成员共享。附件、排队、模型选择、权限审批等功能按当前连接和会话权限显示。[接入方式与能力差异](docs/spec/chat-agents.md)
 - **团队协作。** 房间成员可以点名 Agent，也可按房间设置由 Leader 响应。Leader 能向同房间的 DSH 成员分派子任务并汇总结果。同一个 DSH 实例可以加入多个会话成员，各成员的 Team 上下文独立于个人 Chat。房间创建者与有权限的管理者可以改名、调整成员和 Agent 角色。[Team 多会话成员](docs/spec/team-session-membership.md) · [协作规则](docs/spec/team-collaboration.md)
 - **任务协作。** 在 Team 对话中分派任务、查看执行进度和失败原因。需要并行开发时，设备所有者可使用独立 Git 工作树。
 - **移动工作台。** 在服务地址后加 `/m/`，或点击桌面控制台左下角的「移动工作台」。手机浏览器和 Android APK 共用会话、团队、设备和更多页面。横屏或在平板上打开 `/m/` 也会保持移动布局。APK 另支持多服务配对、会话完成通知和版本检查。[访问与部署](docs/spec/mobile-web-and-android.md#访问移动工作台) · [Android 安装](apps/mobile-android/README.md)
@@ -78,6 +78,10 @@ pnpm dev
 | 移动 Web | [打开移动工作台](http://127.0.0.1:5176/m/#chat) |
 | 移动端本地演示 | [免登录体验](http://127.0.0.1:5176/mobile-demo/)，使用示例数据，仅开发模式可用 |
 | API | [存活检查](http://127.0.0.1:3320/health/live) · [就绪及数据库连接](http://127.0.0.1:3320/health/ready) |
+
+### 选择 Chat Agent
+
+可以单独使用任一种 Agent，也可以同时接入。若使用 VAH，在客户端登录 VACP 后打开「VACP 账号 → 对话同步」，选择工作区和访问范围。若使用 DSH，请按下方步骤接入。设备上线后，在 Chat 的「全部 / VAH / DSH」中选择来源，再打开对应设备。已打开会话时可在顶部切换 Agent。
 
 ### 第一次连通 DSH
 

@@ -1,6 +1,6 @@
 // Shared by the web navigation and the admin directory. Keep this module data-only.
 export const workspaceSections = [
-  { key: 'chat', label: 'Chat', group: '协作', access: '登录用户', description: '新建或继续已授权的 Agent 会话。', keywords: '聊天 对话 消息 DSH' },
+  { key: 'chat', label: 'Chat', group: '协作', access: '登录用户', description: '选择 VAH 或 DSH，新建或继续已授权的 Agent 会话。', keywords: '聊天 对话 消息 VAH DSH' },
   { key: 'agent-teams', label: 'Team', group: '协作', access: '工作空间成员', description: '与成员和 Agent 群聊、私聊，分派任务。', keywords: '团队 聊天室 并行协作 重新派发' },
   { key: 'workspace', label: '当前空间', group: '空间与资源', access: '登录用户', description: '查看成员角色，管理当前工作空间。', keywords: '权限 所有权 交接 新建 重命名 工作空间设置' },
   { key: 'skills', label: 'Skill 技能', group: '空间与资源', access: '工作空间成员', description: '浏览技能库，审核版本并配置空间可用的技能。', keywords: '工具 上传' },

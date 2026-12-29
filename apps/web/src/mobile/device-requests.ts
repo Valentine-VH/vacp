@@ -5,7 +5,7 @@ import type {Api} from './transport'
 export function createDeviceRequests(api:Api) {
   let current:{request:Promise<unknown>;expires:number}|undefined
   const read:Api=<T,>(path:string,method?:string,body?:object)=>{
-    if(path!=='dsh-conversations/devices' || (method && method!=='GET'))return api<T>(path,method,body)
+    if((path!=='agent-conversations/devices' && path!=='dsh-conversations/devices') || (method && method!=='GET'))return api<T>(path,method,body)
     if(current && Date.now()<current.expires)return current.request as Promise<T>
     const entry={request:api<T>(path),expires:Infinity}
     current=entry

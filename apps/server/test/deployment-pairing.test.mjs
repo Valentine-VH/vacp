@@ -136,7 +136,17 @@ test('downloaded DSH and VAH packages, Web certificate and live TLS tunnel agree
   const {DshCertificateController,VahReleaseController,AgentPluginsController} = await import('../dist/agent-plugins.js')
   const {installEncryptedDshTransport} = await import('../dist/dsh-encrypted-transport.js')
   const {pool} = await import('../dist/database.js')
-  t.mock.method(pool,'query',async sql => {
+  const vahToken = 'vacp_va_account_' + 'v'.repeat(43)
+  let revoked = false
+  t.mock.method(pool,'query',async (sql, params) => {
+    if (sql.includes('FROM vacp_plugin_accounts a')) {
+      assert.match(sql,/a\.plugin='va-harness'/)
+      assert.match(sql,/a\.expires_at>now\(\)/)
+      assert.match(sql,/a\.closed_at IS NULL/)
+      assert.match(sql,/m\.role<>'viewer'/)
+      assert.match(sql,/NOT EXISTS .*vacp_plugin_workspace_revocations/)
+      return {rowCount: !revoked && params[0] === digest(vahToken) ? 1 : 0}
+    }
     if (sql.includes('FROM vacp_sessions')) return {rows:[{id:'member'}]}
     if (sql.includes('FROM vacp_workspaces w LEFT JOIN vacp_members')) return {rows:[{role:'member'}]}
     if (sql.startsWith('DELETE FROM vacp_plugin_install_links')) return {rows:[]}
@@ -173,14 +183,37 @@ test('downloaded DSH and VAH packages, Web certificate and live TLS tunnel agree
   const desktop=base+'/apps/va-harness'
   const desktopFile='vah-desktop-0.0.1-b2-win32-x64.zip'
   const desktopUrl=desktop+'/'+desktopFile
-  const contents=Buffer.from('PK\x03\x04desktop release')
+  const contents=Buffer.concat([Buffer.from('PK\x03\x04desktop release'),Buffer.alloc(3*1024*1024,42)])
   const desktopManifest={filename:desktopFile,version:'0.0.1',build:2,bytes:contents.length,sha256:digest(contents),pluginSha256:release.sha256}
+  const updater = origin + '/api/v1/pairing/va-harness/desktop'
+  const desktopGrant = {headers:{authorization:'Bearer ' + vahToken}}
+  assert.equal((await fetch(updater,{headers})).status,401)
+  assert.equal((await fetch(updater,{headers:{authorization:'Bearer vacp_plugin_'+'v'.repeat(43)}})).status,401)
+  assert.deepEqual(await (await fetch(updater,desktopGrant)).json(),{release:null})
   assert.equal((await fetch(desktop)).status,401)
   assert.equal((await fetch(desktopUrl)).status,401)
   assert.deepEqual(await (await fetch(desktop,{headers})).json(),{release:null,plugin:release})
   writeFileSync(join(f.env.VACP_AGENT_PLUGIN_DIR,desktopFile),contents)
   writeFileSync(join(f.env.VACP_AGENT_PLUGIN_DIR,'vah-desktop.json'),JSON.stringify(desktopManifest))
   assert.deepEqual(await (await fetch(desktop,{headers})).json(),{release:desktopManifest,plugin:release})
+  assert.deepEqual(await (await fetch(updater,desktopGrant)).json(),{release:desktopManifest})
+  const vaultDownload = await fetch(updater+'/'+desktopFile,desktopGrant)
+  assert.equal(vaultDownload.status,200)
+  assert.match(vaultDownload.headers.get('cache-control'),/private, no-store/)
+  assert.equal(digest(Buffer.from(await vaultDownload.arrayBuffer())),desktopManifest.sha256)
+  if (process.env.VA_HARNESS_DIR) {
+    const {updateRequest} = await import(pathToFileURL(join(process.env.VA_HARNESS_DIR,'dist/desktop/update-transport.js')).href)
+    const signal = AbortSignal.timeout(30_000)
+    const lookup = await updateRequest(origin,fingerprint,vahToken,signal)
+    assert.deepEqual(await lookup.json(),{release:desktopManifest})
+    const download = await updateRequest(origin,fingerprint,vahToken,signal,desktopFile)
+    assert.equal(digest(Buffer.from(await download.arrayBuffer())),desktopManifest.sha256)
+    await assert.rejects(updateRequest(origin,'0'.repeat(64),vahToken,signal),{code:'UPDATE_PIN'})
+  }
+  revoked = true
+  assert.equal((await fetch(updater,desktopGrant)).status,401)
+  assert.equal((await fetch(updater+'/'+desktopFile,desktopGrant)).status,401)
+  revoked = false
   const desktopResponse=await fetch(desktopUrl,{headers})
   assert.equal(desktopResponse.status,200)
   assert.equal(desktopResponse.headers.get('content-type'),'application/zip')
@@ -189,6 +222,7 @@ test('downloaded DSH and VAH packages, Web certificate and live TLS tunnel agree
   assert.equal(digest(Buffer.from(await desktopResponse.arrayBuffer())),desktopManifest.sha256)
   assert.equal((await fetch(desktopUrl.replace('b2','b1'),{headers})).status,404)
   writeFileSync(join(f.env.VACP_AGENT_PLUGIN_DIR,desktopFile),Buffer.alloc(contents.length))
+  assert.equal((await fetch(updater+'/'+desktopFile,desktopGrant)).status,404)
   assert.equal((await fetch(desktopUrl,{headers})).status,404)
   writeFileSync(join(f.env.VACP_AGENT_PLUGIN_DIR,desktopFile),contents)
   const published=origin+'/api/v1/pairing/va-harness/releases/'+release.version

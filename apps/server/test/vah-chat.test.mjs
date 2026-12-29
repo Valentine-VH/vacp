@@ -122,9 +122,9 @@ test("VAH opt-in chat: paired plugin, Pi, Web and mobile follow the same local s
   const mobile = { "x-forwarded-proto": "https" }
   const login = await json("mobile/auth/login", mobile, { ...owner.credentials, device: "VAH test Android" })
   mobile.authorization = "Bearer " + login.access
-  const web = (path, body, code) => json("dsh-conversations/" + path, owner.headers, body, code)
-  const android = (path, body, code) => json("mobile/app/dsh-conversations/" + path, mobile, body, code)
-  const workspace = "workspaces/" + space + "/dsh-conversations/"
+  const web = (path, body, code) => json("agent-conversations/" + path, owner.headers, body, code)
+  const android = (path, body, code) => json("mobile/app/agent-conversations/" + path, mobile, body, code)
+  const workspace = "workspaces/" + space + "/agent-conversations/"
   const registry = new PluginRegistry(f.home)
   registry.install(plugin)
   const client = make()
@@ -138,7 +138,7 @@ test("VAH opt-in chat: paired plugin, Pi, Web and mobile follow the same local s
   try { token = handle.context.getSecret().accountToken } finally { await handle.close() }
   const instance = { instanceId: randomUUID(), hostName: "fixture", version: "0.0.1" }
   async function deniedHello(hello) {
-    const socket = new WebSocket(origin.replace("http:", "ws:") + "/api/v1/dsh-connector/ws")
+    const socket = new WebSocket(origin.replace("http:", "ws:") + "/api/v1/agent-connector/ws")
     try {
       const code = await new Promise((resolve, reject) => {
         const timeout = setTimeout(() => reject(Error("connector did not reject invalid client")), 4500)
@@ -150,6 +150,7 @@ test("VAH opt-in chat: paired plugin, Pi, Web and mobile follow the same local s
     } finally { socket.close() }
   }
   await deniedHello({ token, instance, plugin: "dsh", team: true })
+  await deniedHello({ token, instance, plugin: "unknown" })
   await deniedHello({ token, plugin: "va-harness" })
   const dsh = await json("agent-plugin-auth/account/login", {}, { ...peer.credentials, plugin: "dsh",
     device: "Chat test", version: "0.0.1" })
@@ -166,6 +167,9 @@ test("VAH opt-in chat: paired plugin, Pi, Web and mobile follow the same local s
   const info = await client.request("sync.list", {})
   assert.deepEqual(info.rules, [])
   const rule = { ...project, mode: "write", scope: space, extra: false }
+  const upgrades=[]
+  const track=req=>upgrades.push(req.url)
+  server.on("upgrade",track)
   const selection = await client.request("sync.save", { tag: info.tag, rules: [rule] })
   await assert.rejects(client.request("sync.save", { tag: info.tag, rules: [] }), { code: "SYNC_CHANGED" })
   const device = await until(async () => {
@@ -175,6 +179,13 @@ test("VAH opt-in chat: paired plugin, Pi, Web and mobile follow the same local s
     return device
   }, "VAH device did not connect")
   assert.equal(device.plugin, "va-harness")
+  server.off("upgrade",track)
+  assert.ok(upgrades.includes("/api/v1/agent-connector/ws"))
+  assert.equal(device.capabilities.maxLength, 16000)
+  assert.equal(device.capabilities.queue, false)
+  assert.equal(device.capabilities.attachments, false)
+  assert.equal((await json("dsh-conversations/devices", owner.headers))[0].id, device.id)
+  assert.equal(device.canContinue, true)
   assert.deepEqual(device.groups.map(g => g.id), [workspaceId])
   assert.equal((await android("devices"))[0].id, device.id)
   assert.deepEqual(await json(workspace + "devices", peer.headers), [])
@@ -186,6 +197,32 @@ test("VAH opt-in chat: paired plugin, Pi, Web and mobile follow the same local s
   assert.equal(first.sessions[0].files, false)
   assert.ok(!JSON.stringify(first).includes("private-question") && !JSON.stringify(first).includes(f.base))
   const path = workspace + device.id + "/" + sessionId + "/"
+  await json(path+"messages",owner.headers,{id:randomUUID(),text:"a".repeat(16001)},400)
+  // A legacy DSH connector and VAH can publish the same workspace/session IDs.
+  // Only the selected login's catalogue and rights should reach either client.
+  const legacy = new WebSocket(origin.replace("http:", "ws:") + "/api/v1/dsh-connector/ws")
+  try {
+    legacy.onopen = () => legacy.send(JSON.stringify({type:"hello",v:1,workspace:space,
+      token:dsh.accountToken,instance:{...instance,instanceId:device.instanceId},files:true}))
+    legacy.onmessage = event => {
+      if (JSON.parse(event.data).type==="welcome") legacy.send(JSON.stringify({type:"catalog",
+        groups:[{id:workspaceId,name:"DSH shared",memberAccess:"read"}],
+        sessions:[{id:sessionId,title:"DSH session",updatedAt:1,groups:[workspaceId]}]}))
+    }
+    const shared=await until(async ()=>(await web("devices")).find(d=>d.plugin==="dsh"),"missing DSH agent")
+    assert.equal(shared.instanceId,device.instanceId)
+    assert.notEqual(shared.id,device.id)
+    assert.equal(shared.capabilities.queue,true)
+    assert.equal(shared.capabilities.maxLength,32000)
+    assert.equal(shared.capabilities.attachments,true)
+    assert.deepEqual((await android("devices")).map(d=>d.plugin).sort(),["dsh","va-harness"])
+    const otherCatalogue=await android("devices/"+shared.id+"/catalogue?group="+workspaceId)
+    assert.equal(otherCatalogue.sessions[0].title,"DSH session")
+    assert.equal(otherCatalogue.sessions[0].writable,false)
+    assert.equal((await web(catalogue)).sessions[0].writable,true)
+    assert.deepEqual((await json(workspace+"devices",peer.headers)).map(d=>d.plugin),["dsh"])
+  } finally { legacy.close() }
+  await until(async ()=>(await web("devices")).length===1,"DSH did not disconnect")
   const history = await json(path + "history", owner.headers)
   assert.deepEqual(history.messages.map(m => m.text), ["owner-question", "同步回复 · VAH"])
   assert.deepEqual(await json("mobile/app/" + path + "history", mobile), history)
@@ -217,8 +254,16 @@ test("VAH opt-in chat: paired plugin, Pi, Web and mobile follow the same local s
   const input = { id: randomUUID(), text: "mobile-question" }
   assert.equal((await json("mobile/app/" + path + "messages", mobile, input)).status, "accepted")
   assert.equal((await json(path + "messages", owner.headers, input)).status, "accepted")
-  await until(() => frames.find(f => f.type === "state" && f.result === "completed"), "Web did not receive completion")
-  await until(() => appFrames.find(f => f.type === "state" && f.result === "completed"), "App did not receive completion")
+  for (const [name,events] of [["Web",frames],["App",appFrames]]) {
+    await until(() => {
+      const state=events.find(f => f.type==="state" && f.result)
+      if (state) assert.equal(state.result,"completed",name+" received "+state.result)
+      return state
+    }, name+" did not receive completion").catch(error=>{
+      t.diagnostic(name+" frames: "+events.map(f=>f.type).join(", ")+", upstream requests: "+upstream.requests.length)
+      throw error
+    })
+  }
   assert.ok(frames.some(f => f.type === "draft" && f.text))
   assert.ok(appFrames.some(f => f.type === "draft" && f.text))
   await until(() => changes.find(e => e.workspaceId === workspaceId && e.sessionId === sessionId), "secondary VAH missed App reply")
@@ -247,6 +292,8 @@ test("VAH opt-in chat: paired plugin, Pi, Web and mobile follow the same local s
   await local
   const changed = await client.request("sync.save", { tag: selection.tag, rules: [{ ...rule, extra: true, mode: "read" }] })
   await until(async () => (await android(catalogue)).sessions?.some(s => s.id === direct.sessionId && !s.writable), "extra local session missing")
+  assert.equal((await android("devices"))[0].canContinue, false)
+  assert.equal((await web("devices"))[0].canContinue, false)
   await json(path + "messages", owner.headers, { id: randomUUID(), text: "denied" }, 403)
   await json("mobile/app/" + path + "cancel", mobile, {}, 403)
   await client.close()

@@ -21,14 +21,21 @@
   color:inherit; font-size:14px; line-height:1.5;
 }
 .agent-device-table .agent-directory-summary { padding:4px 0; }
-.agent-directory-icon {
-  display:inline-flex; align-items:center; justify-content:center;
-  flex:none; width:34px; height:34px; border-radius:10px; font-size:18px;
-  background:var(--ant-color-fill-quaternary,#808a9c10); color:var(--muted,var(--console-muted,#53617a));
+.agent-source {
+  --source-bg:#e7f0ff; --source-ink:#1b56ae;
+  display:inline-flex; flex:none; flex-direction:column; justify-content:center; align-items:center;
+  min-width:42px; height:44px; gap:2px; padding-inline:4px; box-sizing:border-box; border-radius:10px;
+  background:var(--source-bg); color:var(--source-ink); font:700 11px/1.1 system-ui,sans-serif;
+  letter-spacing:.025em; white-space:nowrap;
 }
-.agent-directory-summary[data-local=true] .agent-directory-icon {
-  color:var(--accent,#254ad6); background:var(--tint,#eaf0ff);
-}
+.agent-source[data-plugin=va-harness] { --source-bg:#eee9ff; --source-ink:#6341bc; }
+.agent-source[data-plugin=opencode] { --source-bg:#e8edf2; --source-ink:#344358; font-size:10px; }
+.agent-source > .anticon { font-size:18px; }
+.agent-logo { display:inline-block; vertical-align:middle; flex:none; object-fit:contain; }
+.agent-source[data-compact=true] { flex-direction:row; gap:4px; min-width:0; height:20px; padding-inline:4px 6px; border-radius:5px; }
+html[data-mobile-mode=night] .agent-source { --source-bg:#1b3957; --source-ink:#a4d0ff; }
+html[data-mobile-mode=night] .agent-source[data-plugin=va-harness] { --source-bg:#392d57; --source-ink:#d4c3ff; }
+html[data-mobile-mode=night] .agent-source[data-plugin=opencode] { --source-bg:#303e4b; --source-ink:#d5deed; }
 .agent-directory-body { display:grid; gap:4px; min-width:0; }
 .agent-directory-name,.agent-directory-meta { display:flex; align-items:center; gap:4px 9px; flex-wrap:wrap; overflow-wrap:anywhere; }
 .agent-directory-name strong { font-size:15px; font-weight:600; }
@@ -64,6 +71,6 @@
 .agent-login-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-top:16px; }
 @media(max-width:480px) {
   .agent-directory-summary { gap:8px; }
-  .agent-directory-icon { width:28px; height:28px; font-size:16px; }
+  .agent-directory-summary .agent-source { min-width:38px; height:42px; }
   .agent-directory-meta { font-size:12px; gap:2px 7px; }
 }

@@ -2,6 +2,7 @@ import {plannerRelease} from './official-skills.js'
 import { Body, Controller, Delete, ForbiddenException, Get, Header, HttpCode, NotFoundException, Param, Post, Put, Query, Req, UnauthorizedException, BadRequestException } from '@nestjs/common'
 import { randomBytes, randomUUID } from 'node:crypto'
 import {agentChatEditable,agentOnline,closeConnections} from './agent-presence.js'
+import {chatPlugin,chatProvider} from './chat-providers.js'
 import { browserSessionHash, field, uuid } from './identity.js'
 import { isMobileRequest } from './mobile-access.js'
 import { digest } from './crypto.js'
@@ -144,15 +145,15 @@ export class AgentPluginSessionsController {
     for(const row of rows) {
       const canConfigureChat=row.canConfigureChat
       delete row.canConfigureChat
-      if(row.plugin==='va-harness') {
-        // A personal VAH connection must not expose its presence or grant
-        // remote sharing controls to another workspace member.
+      const plugin=chatPlugin(row.plugin)
+      if (!plugin) continue
+      if(chatProvider(plugin).ownerOnly) {
+        // Personal connectors expose their presence only to the owner.
         if (row.userId===user.id) for (const i of row.instances) {
           i.online=row.status==='active' && (agentOnline(workspace,row.id,i.id) || agentOnline('default',row.id,i.id))
         }
         continue
       }
-      if(row.plugin!=='dsh') continue
       row.online=row.status==='active' && agentOnline(workspace,row.id)
       row.canEditChat=canConfigureChat && row.online && agentChatEditable(workspace,row.id)
       for(const i of row.instances) {
@@ -445,6 +446,7 @@ export class AgentPluginAccountController {
 
   @Get('workspaces')
   @Header('Cache-Control','no-store')
+  @Header('X-VACP-Agent-Connector','1')
   async workspaces(@Req() req:PluginRequest) {
     const {rows:[account]}=await pool.query(`
       UPDATE vacp_plugin_accounts SET last_seen=now() WHERE token_hash=$1 AND expires_at>now()

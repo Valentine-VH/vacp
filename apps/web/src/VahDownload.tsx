@@ -28,6 +28,7 @@ export default function VahDownload({workspaceId,api}:Props) {
   if(!files) return <div className="vah-loading"><Spin aria-label="读取桌面版发布信息"/></div>
   const {desktop,addOn}=vahLinks(workspaceId,files)
   const {release,plugin}=files
+  const build = desktop && release ? release.build : 0
   return <div className="vah-download">
     <section className="vah-feature" aria-label="Windows 桌面版">
       <div className="vah-copy">
@@ -42,6 +43,7 @@ export default function VahDownload({workspaceId,api}:Props) {
             <span>ZIP · {(release.bytes/1048576).toFixed(1)} MiB</span>
           </div>
           <div className="vah-included"><CheckCircleOutlined/>已含 VACP 插件和运行环境</div>
+          {build >= 15 && <p>新安装默认使用 Metro，升级沿用经典外观。可在「桌面设置 → 外观」随时切换。</p>}
           <details className="vah-digest">
             <summary>查看文件与 SHA-256</summary>
             <div>{release.filename}</div>
@@ -69,7 +71,15 @@ export default function VahDownload({workspaceId,api}:Props) {
       {plugin?.presetOrigin && <div className="vah-origin"><span>下载默认源</span>
         <Typography.Text copyable={{text:plugin.presetOrigin,tooltips:['复制服务地址','已复制']}}>{plugin.presetOrigin}</Typography.Text>
       </div>}
-      <p className="vah-privacy">文件工具只读，提问和相关项目内容会发送给所选模型。对话同步默认关闭。使用 VAH B6 和插件 B2 起，可在「VACP 账号 → 对话同步」选择工作区。保持 VAH 在线，用同一账号打开「Chat → Agent 会话」。</p>
+      {build >= 10 && <p>使用 B10 及以上配对版，可在「桌面设置 → 在线更新」检查更新。更早版本请下载上方 ZIP，退出旧版后完整解压到新目录。</p>}
+      <p className="vah-privacy">{build >= 9
+        ? '新项目的桌面对话默认工作区可写。可在输入框底部切换为只读。完全权限还可执行本机命令、访问工作区外文件。'
+        : build >= 7
+          ? <>桌面版默认只读。点击{build >= 8 ? '输入框底部的「只读」' : '右上角盾牌'}可允许当前对话写入工作区。完全权限还可执行本机命令、访问工作区外文件。</>
+          : '文件工具只读。'}提问和相关项目内容会发送给所选模型。</p>
+      <p className="vah-privacy">{build >= 9
+        ? <>首次登录默认接入本人的个人 Chat，已有同步设置保留。远程续聊默认只读。{build >= 11 && '允许远程修改文件需单独授权。'}</>
+        : '对话同步默认关闭，远程续聊仅可读取工作区。'}可在「VACP 账号 → 对话同步」调整。保持 VAH 在线，用同一账号打开「Chat → Agent 会话」。</p>
     </section>
     {plugin && addOn && <section className="vah-extra">
       <div><ApiOutlined/><h2>单独下载 VACP 插件</h2><span>v{plugin.version} B{plugin.build}</span>

@@ -1,6 +1,7 @@
 import type {AgentTag} from './AgentTags'
+import {chatPlugin,chatProvider,type ChatPlugin} from '../../server/src/chat-providers.ts'
 
-export type Plugin = 'dsh' | 'opencode' | 'va-harness'
+export type Plugin = ChatPlugin | 'opencode'
 export const names:Record<Plugin,string> = {dsh:'DeepSeek Harness',opencode:'OpenCode','va-harness':'Vector Agent Harness (VAH)'}
 export const statuses:Record<string,string> = {active:'已登录',expired:'已过期',revoked:'已撤销'}
 export type PluginLogin = {
@@ -26,15 +27,20 @@ export function loginDevices(sessions:PluginLogin[]):DeviceRow[] {
 
 export const loginKey=(row:DeviceRow)=>row.id+'/'+row.instanceId
 
+export function showsConnection(row:DeviceRow) {
+  const plugin=chatPlugin(row.plugin)
+  return !!plugin && row.status==='active' && (!chatProvider(plugin).ownerOnly || row.online!==undefined)
+}
+
 export function deviceStatus(row:DeviceRow) {
   if(row.status!=='active')return statuses[row.status] ?? row.status
   if(row.inventoryOnly)return '未接入此空间'
-  if(row.plugin!=='dsh' && !(row.plugin==='va-harness' && row.online!==undefined))return statuses.active
+  if(!showsConnection(row))return statuses.active
   return row.online?'在线':'离线'
 }
 
 export function isOnline(row:DeviceRow) {
-  return (row.plugin==='dsh' || row.plugin==='va-harness') && row.status==='active' && !row.inventoryOnly && Boolean(row.online)
+  return showsConnection(row) && !row.inventoryOnly && Boolean(row.online)
 }
 
 // Only fold the directory view. Chat routes and management operations need the exact login/instance pair.

@@ -2,7 +2,7 @@ import {useState} from 'react'
 import {BackendPausedError} from './backendConnection'
 import {loginDevices,type PluginLogin} from './agent-devices'
 import type {AgentDeviceView} from './AgentPluginLogins'
-import {chatAgents,type ChatAgent} from './dsh-chat-agents'
+import {agentChatPath,chatAgents,type ChatAgent} from './chat-agents'
 import {isAccessDenied} from './mobile/access-denied'
 import {useWorkbench,type Api} from './mobile/transport'
 import {usePageVisible} from './usePageVisible'
@@ -22,8 +22,7 @@ export function useChatAgents({api,user,workspaceId,view,preview,pullRefresh}:{
   const [refreshing,setRefreshing]=useState(false)
   const both=!!workspaceId && !!preview && preview!==view
   const visible=usePageVisible()
-  const path=(mode:AgentDeviceView)=>mode==='space' && workspaceId
-    ? 'workspaces/'+workspaceId+'/dsh-conversations' : 'dsh-conversations'
+  const path=(mode:AgentDeviceView)=>agentChatPath(mode==='space'?workspaceId:undefined)
   usePolling(async signal=>{
     const embedded=new URLSearchParams(location.search).get('view')==='dsh-console'
     const inventory=workspaceId ? api<PluginLogin[]>('workspaces/'+workspaceId+'/agent-plugin-sessions'+(embedded?'?inventory=members':''))
@@ -38,7 +37,7 @@ export function useChatAgents({api,user,workspaceId,view,preview,pullRefresh}:{
           const old=new Map(previous[mode]?.devices.map(item=>[item.id,item]))
           const devices=result.devices.map(item=>{
             const cached=old.get(item.id)
-            return item.online===false && cached && !item.groups.length
+            return item.online===false && cached && (item.plugin??'dsh')===(cached.plugin??'dsh') && !item.groups.length
               ? {...item,groups:cached.groups,catalogueBatch:cached.catalogueBatch} : item
           })
           return {...previous,[mode]:{devices,single:result.single}}

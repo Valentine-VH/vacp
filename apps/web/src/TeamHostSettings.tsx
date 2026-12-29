@@ -8,7 +8,7 @@ import type {Api} from './mobile/transport'
 type Host = {id:string;hostName:string;serviceAlias?:string;instanceId:string;enabled:boolean;webAllowed:boolean}
 
 export function TeamHostSettings({workspaceId,workspaceName,api,compact=false}:{workspaceId:string;workspaceName:string;api:Api;compact?:boolean}) {
-  const base='workspaces/'+workspaceId+'/dsh-conversations/'
+  const base='workspaces/'+workspaceId+'/agent-conversations/'
   const [hosts,setHosts]=useState<Host[]>([])
   const [revision,refresh]=useState(0)
   const [loading,setLoading]=useState(true)

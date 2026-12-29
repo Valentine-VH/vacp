@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { certificateInfo, generationDirectory, releaseDirectory } from './deployment-pairing.js'
 import { dshRotation, publishedGeneration, servingIdentity, servingOrigin } from './system-certificates.js'
-import { accountHash, type PluginRequest } from './agent-plugin-sessions.js'
+import { accountHash, harnessAccountHash, type PluginRequest } from './agent-plugin-sessions.js'
 import { pool } from './database.js'
 import { uuid } from './identity.js'
 import { requireWorkspaceAccess, type WorkspaceRequest } from './workspace-access.js'
@@ -363,6 +363,39 @@ export class AgentPluginsController {
 
 @Controller('api/v1/pairing/va-harness')
 export class VahReleaseController {
+  // Only a live VAH grant with access to at least one space can fetch the
+  // portable application. This never issues a console session or plugin token.
+  private async app(req: PluginRequest, filename?: string) {
+    const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? ''
+    const grant = await pool.query(`
+      SELECT 1 FROM vacp_plugin_accounts a
+      JOIN vacp_members m ON m.user_id=a.user_id AND m.role<>'viewer'
+      WHERE a.token_hash=$1 AND a.plugin='va-harness' AND a.expires_at>now() AND a.closed_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM vacp_plugin_workspace_revocations r
+          WHERE r.account_id=a.id AND r.workspace_id=m.workspace_id)
+      LIMIT 1`, [harnessAccountHash(token)])
+    if (!grant.rowCount) throw new UnauthorizedException('请重新登录 VAH 或检查工作空间授权')
+    const [entry] = await catalog(false, true)
+    const plugin = entry.releases[0]
+    return plugin && await desktopArchive(directory, plugin.sha256, filename)
+  }
+
+  @Get('desktop')
+  @Header('Cache-Control','private, no-store')
+  async desktop(@Req() req: PluginRequest) {
+    return {release: (await this.app(req))?.release ?? null}
+  }
+
+  @Get('desktop/:filename')
+  @Header('Cache-Control','private, no-store')
+  @Header('X-Content-Type-Options','nosniff')
+  async desktopDownload(@Req() req: PluginRequest, @Param('filename') filename: string) {
+    const archive = await this.app(req, filename)
+    if (!archive?.stream) throw new NotFoundException('此版本已变更，请重新检查 VAH 更新')
+    return new StreamableFile(archive.stream, {type:'application/zip', length:archive.release.bytes,
+      disposition:`attachment; filename="${archive.release.filename}"`})
+  }
+
   @Get('releases/:version')
   @Header('Cache-Control','no-store')
   async release(@Param('version') version:string) {

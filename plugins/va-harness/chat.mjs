@@ -31,9 +31,9 @@ export function chat(context) {
       return ref.startsWith("vacp://" + space + "/") && binding(ref, space) === endpointId
     },
     async connect({ scope, instanceId, signal, ready, receive }) {
-      const { base } = await api()
+      const { base, chatPath } = await api()
       signal.throwIfAborted()
-      const url = new URL("/api/v1/dsh-connector/ws", base)
+      const url = new URL(chatPath, base)
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
       return new Promise(resolve => {
         const socket = new WebSocket(url)

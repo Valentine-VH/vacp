@@ -1,9 +1,10 @@
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { Button, Skeleton } from 'antd'
-import { FormOutlined, MessageOutlined, TeamOutlined } from '@ant-design/icons'
+import { MessageOutlined, TeamOutlined } from '@ant-design/icons'
+import { AgentLogo } from '../AgentLogo'
 import { RecentConversations, type RecentConversation } from '../components/chat/ConversationList'
 import { deletionPrefix } from '../components/chat/local-message-deletion'
-import type { ChatAgent as Device } from '../dsh-chat-agents'
+import type { ChatAgent as Device } from '../chat-agents'
 import { createCatalogueCache, loadCatalogues, mergeCatalogueSessions } from '../dsh-catalogue'
 import { dshSessionStatus } from '../dsh-session-status'
 import { usePolling } from '../usePolling'
@@ -88,7 +89,7 @@ export function RecentChats({devices,labels,workspace,user,source,api,view,origi
           const blank=item.blank && !hasDraft(drafts?.get(channel))
           found.set(channel,{id:channel,channel,blank:item.blank,chatTail:item,title:blank?'开始对话':item.title,
             detail:[labels.get(device.id),names.get(item.group)].filter(Boolean).join(' · '),
-            icon:blank?<FormOutlined/>:<MessageOutlined/>,status:item.blank?undefined:dshSessionStatus(item),
+            icon:<AgentLogo plugin={device.plugin} size={24}/>,status:item.blank?undefined:dshSessionStatus(item),
             updatedAt:item.updatedAt,target:{kind:'chat',id:item.id,group:item.group,deviceId:device.id,view}})
         }
       } catch { if(!signal.aborted)saved.clear() }

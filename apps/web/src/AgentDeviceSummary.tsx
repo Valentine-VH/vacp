@@ -1,8 +1,10 @@
 import {MemberName} from './components/MemberName'
 import { Checkbox, Input, Tag } from 'antd'
 import type { ReactNode } from 'react'
-import { LaptopOutlined, SearchOutlined } from '@ant-design/icons'
-import { deviceStatus, isOnline, loginKey, names, type DeviceGroup, type DeviceRow } from './agent-devices'
+import { CodeSandboxOutlined, SearchOutlined } from '@ant-design/icons'
+import {AgentLogo} from './AgentLogo'
+import { deviceStatus, isOnline, loginKey, names, type DeviceGroup, type DeviceRow, type Plugin } from './agent-devices'
+import {chatSource} from './chat-agents'
 import {deviceLabel} from './components/device-label'
 import './agent-devices.css'
 
@@ -20,7 +22,7 @@ export function DeviceSearch({query,onQuery,onlineOnly,onOnlineOnly}:{
   query:string;onQuery:(value:string)=>void;onlineOnly:boolean;onOnlineOnly:(value:boolean)=>void
 }) {
   return <div className="agent-directory-search">
-    <Input aria-label="搜索设备" placeholder="别名、主机、标签或 ID" prefix={<SearchOutlined/>}
+    <Input aria-label="搜索设备" placeholder="来源、别名、主机、标签或 ID" prefix={<SearchOutlined/>}
       value={query} allowClear onChange={event=>onQuery(event.target.value)}/>
     <Checkbox checked={onlineOnly} onChange={event=>onOnlineOnly(event.target.checked)}>仅在线</Checkbox>
   </div>
@@ -30,25 +32,33 @@ export function ConnectionStatus({row}:{row:DeviceRow}) {
   return <span className="agent-connection" data-online={isOnline(row)}>{deviceStatus(row)}</span>
 }
 
+export function AgentSource({plugin='dsh',compact=false}:{plugin?:Plugin;compact?:boolean}) {
+  const label=plugin==='opencode'?'OpenCode':chatSource(plugin)
+  return <span className="agent-source" data-plugin={plugin} data-compact={compact}
+    title={names[plugin]} role="img" aria-label={'来源 '+label}>
+    {plugin==='opencode' ? !compact && <CodeSandboxOutlined aria-hidden/> : <AgentLogo plugin={plugin} size={compact?16:24}/>}
+    <span>{label}</span>
+  </span>
+}
+
 export function AgentDeviceSummary({group,showOwner,compact=false}:{
   group:DeviceGroup;showOwner:boolean;compact?:boolean
 }) {
   const {primary:row,records,local}=group
   const title=row.serviceAlias || row.hostName || row.device
-  return <DeviceIdentity title={title} hostName={row.hostName} instance={row.instanceId} tags={row.tags}
+  return <DeviceIdentity plugin={row.plugin} title={title} hostName={row.hostName} instance={row.instanceId} tags={row.tags}
     local={local} status={<ConnectionStatus row={row}/>}>
     {showOwner && <MemberName person={row}/>}
-    <span>{row.plugin==='dsh'?'DSH':names[row.plugin]}</span>
     {records.length>1 && <b>{records.length} 条登录</b>}
     {compact && <RecentActivity row={row}/>}
   </DeviceIdentity>
 }
 
-export function DeviceIdentity({title,hostName,instance,instanceLabel,tags,local,status,children}:{
-  title:string;hostName?:string;instance:string;instanceLabel?:string;tags?:DeviceRow['tags'];local:boolean;status:ReactNode;children:ReactNode
+export function DeviceIdentity({plugin,title,hostName,instance,instanceLabel,tags,local,status,children}:{
+  plugin:Plugin;title:string;hostName?:string;instance:string;instanceLabel?:string;tags?:DeviceRow['tags'];local:boolean;status:ReactNode;children:ReactNode
 }) {
   return <span className="agent-directory-summary" data-local={local}>
-    <span className="agent-directory-icon"><LaptopOutlined aria-hidden/></span>
+    <AgentSource plugin={plugin}/>
     <span className="agent-directory-body">
       <span className="agent-directory-name">
         <strong>{title}</strong>

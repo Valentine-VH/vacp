@@ -1,5 +1,6 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "jsx": "react-jsx", "module": "ESNext", "moduleResolution": "Bundler", "types": ["vite/client"] },
+  "compilerOptions": { "jsx": "react-jsx", "module": "ESNext", "moduleResolution": "Bundler", "types": ["vite/client"],
+    "noEmit": true, "allowImportingTsExtensions": true },
   "include": ["src", "capacitor.config.ts", "vite.config.ts"]
 }

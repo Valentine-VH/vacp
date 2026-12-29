@@ -47,6 +47,7 @@ export function service(context, server, fingerprint = "") {
 export async function client(context, saved) {
   const { server, fingerprint } = service(context, saved.server, saved.fingerprint)
   const base = fingerprint ? await openTransport(context, server, fingerprint) : server
+  let agentConnector = false
   async function request(path, { method = "GET", token, body, gateway = false, logout = false } = {}) {
     const endpoint = base + (gateway ? "" : prefix) + path
     const headers = new Headers({ Accept: "application/json" })
@@ -76,6 +77,7 @@ export async function client(context, saved) {
         "登录请求被拒绝，请确认 VACP 服务端已支持 va-harness 并检查登录信息")
       context.fail("VACP_REQUEST_FAILED", "VACP 请求失败，HTTP " + response.status)
     }
+    if (path === "/workspaces") agentConnector = response.headers.get("x-vacp-agent-connector") === "1"
     if (response.status === 204) return
     try { return await response.json() }
     catch { context.fail("VACP_PROTOCOL", "VACP 返回了无效数据，请检查 API 地址") }
@@ -83,6 +85,8 @@ export async function client(context, saved) {
 
   return {
     base,
+    // Older VACP servers expose the same protocol only under its original name.
+    get chatPath() { return agentConnector ? "/api/v1/agent-connector/ws" : "/api/v1/dsh-connector/ws" },
     async login(credentials) {
       const response = await request("/login", { method: "POST", body: {
         plugin: "va-harness", version: context.build ? `${context.version} B${context.build}` : context.version, ...credentials,
@@ -114,6 +118,8 @@ export async function client(context, saved) {
             isDefault: space.defaultModel === alias, selected: context.defaultModel === key,
             contextWindow: limits?.contextWindow ?? 32768, maxOutputTokens: limits?.maxOutputTokens ?? 4096,
             supportsImage: limits?.supportsImage === true,
+            reasoningEfforts: ["off","minimal","low","medium","high","xhigh","max"].filter(level =>
+              Array.isArray(limits?.reasoningEfforts) && limits.reasoningEfforts.includes(level)),
           })
         }
       }
@@ -141,6 +147,7 @@ export async function client(context, saved) {
         model: item.alias, baseUrl: base + "/v1", apiKey: session.accessToken,
         scope: JSON.stringify([server, grant.user.id, space]),
         contextWindow: item.contextWindow, maxOutputTokens: item.maxOutputTokens, supportsImage: item.supportsImage,
+        reasoningEfforts: item.reasoningEfforts,
       }
     },
     async logout(grant) {

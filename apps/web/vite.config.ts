@@ -30,6 +30,7 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react(), mobilePetPacks(true), mobileEntry()],
     server: { proxy: {
+      '/api/v1/agent-connector/': { target: api, ws: true },
       '/api/v1/dsh-connector/': { target: api, ws: true },
       '/api/v1/mobile/secure': { target: api, ws: true },
       '/health': api,

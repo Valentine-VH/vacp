@@ -6,7 +6,7 @@ import { AppModule, bindHealthProbe, bindShutdownHooks } from './app.module.js'
 import { publicOrigin } from './deployment-pairing.js'
 import { startCertificateHousekeeping } from './system-certificates.js'
 import { startSkillScanDispatcher } from './skill-scan-dispatcher.js'
-import { installDshConnector } from './dsh-conversations.js'
+import { installAgentConnector } from './agent-conversations.js'
 import { encryptedDshPath, installEncryptedDshTransport } from './dsh-encrypted-transport.js'
 import { encryptedMobilePath, installEncryptedMobileProbe } from './mobile-encrypted-probe.js'
 import { isMobileRequest, rewriteMobileUrl } from './mobile-access.js'
@@ -15,7 +15,7 @@ import { consoleFile } from './console-files.js'
 
 let cacheCleanup: ReturnType<typeof setInterval> | undefined
 let stopSkillScan: (() => Promise<void>) | undefined
-let stopDshConnector: (() => void) | undefined
+let stopAgentConnector: (() => void) | undefined
 let stopEncryptedDsh: (() => void) | undefined
 let stopEncryptedMobile: (() => void) | undefined
 let stopCertificateHousekeeping: (() => void) | undefined
@@ -33,7 +33,7 @@ bindShutdownHooks({
   beforeApplicationShutdown() {
     clearInterval(cacheCleanup)
     stopCertificateHousekeeping?.()
-    stopDshConnector?.()
+    stopAgentConnector?.()
     stopEncryptedDsh?.()
     stopEncryptedMobile?.()
   },
@@ -96,5 +96,5 @@ const server = adapter.getInstance().server
 stopCertificateHousekeeping = startCertificateHousekeeping()
 stopEncryptedDsh = installEncryptedDshTransport(server, port)
 stopEncryptedMobile = installEncryptedMobileProbe(server, databaseReady)
-stopDshConnector = installDshConnector(server, [encryptedDshPath,encryptedMobilePath])
+stopAgentConnector = installAgentConnector(server, [encryptedDshPath,encryptedMobilePath])
 await app.listen(port, '127.0.0.1')

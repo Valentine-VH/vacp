@@ -4,7 +4,7 @@ import { createServer } from "node:http"
 import { once } from "node:events"
 import { createHash, randomUUID } from "node:crypto"
 import plugin from "../index.mjs"
-import { loginService, service } from "../client.mjs"
+import { client, loginService, service } from "../client.mjs"
 
 function context() {
   return {
@@ -16,6 +16,22 @@ function context() {
     fail(code, message) { throw Object.assign(Error(message), { code }) },
   }
 }
+
+test("Chat selects a same-origin connector after workspace discovery and accepts legacy servers", async t => {
+  let modern = false
+  const server = createServer((req, res) => {
+    if (modern) res.setHeader("X-VACP-Agent-Connector", "1")
+    res.end("[]")
+  }).listen(0, "127.0.0.1")
+  t.after(() => server.close())
+  await once(server, "listening")
+  const api = await client(context(), { server: "http://127.0.0.1:" + server.address().port })
+  for (const enabled of [false, true, false]) {
+    modern = enabled
+    await api.spaces({ accountToken: "test" })
+    assert.equal(api.chatPath, enabled ? "/api/v1/agent-connector/ws" : "/api/v1/dsh-connector/ws")
+  }
+})
 
 test("chat bindings require the same account, origin, space and model even across logins", () => {
   const ctx = context()
@@ -130,7 +146,8 @@ test("private account grant, default selection, model access recheck and local l
     received.push([path, req.headers.authorization])
     const json = value => res.setHeader("Content-Type", "application/json").end(JSON.stringify(value))
     if (path === "/login") return json({ accountToken: grant, expiresAt, user: { id: randomUUID(), email: "sample@example.test" } })
-    if (path === "/workspaces") return json([{ id: space, name: "Team", models: state.list, defaultModel: "team/alpha" }])
+    if (path === "/workspaces") return json([{ id: space, name: "Team", models: state.list, defaultModel: "team/alpha",
+      modelLimits: { "team/alpha": { reasoningEfforts: ["high", "bad", "off", "high"] } } }])
     if (path === "/workspaces/" + space + "/session") {
       state.hits++
       return json({ accessToken: access, expiresAt, workspaceId: space, plugin: "va-harness" })
@@ -150,6 +167,7 @@ test("private account grant, default selection, model access recheck and local l
     const model = await plugin.resolveModel(ctx.defaultModel, ctx)
     assert.equal(model.apiKey, access)
     assert.equal(model.model, "team/alpha")
+    assert.deepEqual(model.reasoningEfforts, ["off", "high"])
   }
   assert.equal(state.hits, 1)
   for (const [path, header] of received) {

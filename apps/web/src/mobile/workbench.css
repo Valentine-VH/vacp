@@ -76,6 +76,7 @@
 .dsh-mobile-session-list .dsh-mobile-agent-heading > div {flex:1;min-width:0;}
 .dsh-mobile-session-list .dsh-mobile-agent-heading h1 {font-size:20px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}
 .dsh-mobile-session-list .dsh-session-filters {grid-template-columns:minmax(0,1fr) auto var(--mw-touch);}
+.dsh-mobile-session-list .dsh-session-filters[data-vah=true] {grid-template-columns:minmax(0,1fr) var(--mw-touch);}
 .dsh-mobile-session-list .dsh-session-filters :is(.ant-select,.ant-btn,.ant-input-affix-wrapper) {min-height:var(--mw-touch);border-radius:12px;}
 .dsh-mobile-session-list .dsh-session-filters .ant-btn {width:100%;padding-inline:12px;}
 .dsh-mobile-session-list .dsh-session-filters .ant-input-prefix {color:var(--muted);margin-inline-end:8px;}

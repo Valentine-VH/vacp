@@ -6,6 +6,7 @@ type Agent = Exclude<Actor, 'me' | 'lin'>
 
 type Device = {
   actor: Agent
+  plugin: 'dsh'|'va-harness'
   instance: string
   platform: string
   online: boolean
@@ -13,9 +14,9 @@ type Device = {
 }
 
 export const devices: Device[] = [
-  { actor: 'dsh', instance: '63a4c011', platform: 'Windows', online: true, groups: ['默认工作区', '未分组'] },
-  { actor: 'field', instance: 'c7b07ad2', platform: 'macOS', online: true, groups: ['移动实验室', '未分组'] },
-  { actor: 'build', instance: 'a5e2819f', platform: 'Linux', online: false, groups: ['默认工作区'] },
+  { actor: 'dsh', plugin:'dsh', instance: '63a4c011', platform: 'Windows', online: true, groups: ['默认工作区', '未分组'] },
+  { actor: 'field', plugin:'va-harness', instance: 'c7b07ad2', platform: 'macOS', online: true, groups: ['移动实验室', '未分组'] },
+  { actor: 'build', plugin:'dsh', instance: 'a5e2819f', platform: 'Linux', online: false, groups: ['默认工作区'] },
 ]
 
 export type Message = {

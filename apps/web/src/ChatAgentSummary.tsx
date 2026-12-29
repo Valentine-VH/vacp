@@ -1,23 +1,25 @@
 import {MemberName} from './components/MemberName'
 import {useRef,useState,type ComponentRef} from 'react'
 import {Button,Input,Modal} from 'antd'
-import {CheckOutlined,CopyOutlined,InfoCircleOutlined} from '@ant-design/icons'
+import {CheckOutlined,CopyOutlined,EyeOutlined,InfoCircleOutlined} from '@ant-design/icons'
 import {useNativeBack} from '@vacp/mobile-ui'
-import {DeviceIdentity} from './AgentDeviceSummary'
-import {matchedWorkspaces,type ChatAgentOption} from './dsh-chat-agents'
+import {AgentSource,DeviceIdentity} from './AgentDeviceSummary'
+import {names} from './agent-devices'
+import {matchedWorkspaces,type ChatAgentOption} from './chat-agents'
 import {useWorkbench} from './mobile/transport'
 
 function ChatAvailability({option}:{option:ChatAgentOption}) {
+  if(option.readOnly)return <span className="agent-connection" data-readonly="true"><EyeOutlined aria-hidden/>{option.status}</span>
   return <span className="agent-connection" data-online={option.ready} data-restricted={option.disabled}>{option.status}</span>
 }
 
 export function ChatAgentSummary({option,showOwner,query='',marker}:{option:ChatAgentOption;showOwner:boolean;query?:string;marker?:string}) {
-  const {agent,name,instance,instanceLabel,login,local,ready,loginCount}=option
+  const {agent,displayName,instance,instanceLabel,login,local,ready,loginCount}=option
   const workspaceNames=matchedWorkspaces(option,query)
   const workspaceLabel=workspaceNames.length
     ? workspaceNames.slice(0,2).join('、')+(workspaceNames.length>2?' 等 '+workspaceNames.length+' 个工作区':'')
     : agent.groups.length+' 个工作区'
-  return <DeviceIdentity title={name} hostName={agent.hostName} instance={instance} instanceLabel={instanceLabel} local={local} tags={agent.tags}
+  return <DeviceIdentity plugin={agent.plugin??'dsh'} title={displayName} hostName={agent.hostName} instance={instance} instanceLabel={instanceLabel} local={local} tags={agent.tags}
     status={<><ChatAvailability option={option}/>{marker && <span className="dsh-agent-marker">{marker}</span>}</>}>
     {showOwner && <MemberName person={agent}/>}
     {login ? <b title={agent.id}>{agent.currentInstance?'控制台登录':'登录'} {login}</b> : loginCount>1 && <span>{loginCount} 条登录</span>}
@@ -26,7 +28,7 @@ export function ChatAgentSummary({option,showOwner,query='',marker}:{option:Chat
 }
 
 export function ChatAgentHint({option}:{option:ChatAgentOption}) {
-  return <small className="dsh-agent-hint">{option.local && <b>本机</b>}<code title={option.label}>{option.shortId}</code><ChatAvailability option={option}/></small>
+  return <small className="dsh-agent-hint"><AgentSource plugin={option.agent.plugin} compact/>{option.local && <b>本机</b>}<code title={option.label}>{option.shortId}</code><ChatAvailability option={option}/></small>
 }
 
 export function unavailableReason(option:ChatAgentOption) {
@@ -70,11 +72,14 @@ export function ChatAgentDetails({option,onClose}:{option:ChatAgentOption;onClos
   const {compact}=useWorkbench()
   useNativeBack('popup',compact,onClose)
   const {agent,instance}=option
-  const reason=unavailableReason(option)
+  const reason=agent.plugin==='va-harness' && option.readOnly
+    ? '如需发送消息，请在 VAH 的「VACP 账号 → 对话同步」将工作区设为「可续聊」。新建对话还需选择默认空间模型。'
+    : unavailableReason(option)
   return <Modal open title="Agent 详情" width={480} footer={null} onCancel={onClose} className="dsh-agent-detail">
     <ChatAgentSummary option={option} showOwner/>
     {reason && <p className="dsh-agent-help">{reason}</p>}
     <dl>
+      <dt>来源</dt><dd>{names[agent.plugin??'dsh']}</dd>
       <dt>实例 ID</dt><dd><InstanceId value={instance}/></dd>
       {agent.id!==instance && <><dt>登录记录</dt><dd><code>{agent.id.split('~')[0]}</code></dd></>}
       {!!agent.groups.length && <><dt>{option.ready?'已共享工作区':'上次可用工作区'}</dt>
@@ -89,9 +94,10 @@ export function ChatAgentOrigin({option,groupName}:{option:ChatAgentOption;group
   return <>
     <button type="button" className="dsh-agent-origin" aria-label={'查看当前 Agent，'+origin}
       title={origin} onClick={()=>setOpen(true)}>
+      <AgentSource plugin={option.agent.plugin} compact/>
       <span className="dsh-agent-origin-text">
         <span className="dsh-agent-origin-device">
-          <span>{option.name}</span>
+          <span>{option.displayName}</span>
           {option.distinguish && <b>{option.shortId}</b>}
         </span>
         {groupName && <span>· {groupName}</span>}

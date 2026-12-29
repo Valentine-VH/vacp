@@ -7,7 +7,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Alert, Button, Empty, Modal, Space, Typography } from 'antd'
 import { ArrowLeftOutlined, ControlOutlined, EditOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons'
 import { AgentDeviceSummary, DeviceSearch, LoginPicker, date } from '../AgentDeviceSummary'
-import { filterDevices, groupDevices, loginKey, deviceStatus, statuses } from '../agent-devices'
+import { filterDevices, groupDevices, loginKey, deviceStatus, names, showsConnection, statuses } from '../agent-devices'
+import { chatPlugin, chatProvider, type ChatPlugin } from '../../../server/src/chat-providers'
 import { MobileSheet } from './MobileSheet'
 import { TeamHostSettings } from '../TeamHostSettings'
 import { SwipeActions } from '../components/SwipeActions'
@@ -19,7 +20,7 @@ import { isAccessDenied } from './access-denied'
 import {AgentChatSettings,type AgentChatTarget} from '../AgentChatSettings'
 import {AgentTagLabel,AgentTagManager} from '../AgentTags'
 
-type Device={id:string; groups:{id:string;name:string}[]; scopes:{id:string}[]}
+type Device={id:string; plugin?:ChatPlugin; groups:{id:string;name:string}[]; scopes:{id:string}[]}
 
 export function AgentDevices({api,workspaceId,userId,open,webAuthorization,canManageTags,teamWorkspace}:{
   api:Api;workspaceId:string;userId:string;open:(device:string,view:AgentDeviceView)=>void;webAuthorization?:boolean;canManageTags?:boolean
@@ -59,7 +60,7 @@ export function AgentDevices({api,workspaceId,userId,open,webAuthorization,canMa
   useNativeBack('popup',managingTags,()=>setManagingTags(false))
   useNativeBack('popup',Boolean(openActions),()=>setOpenActions(undefined))
   usePolling(async signal => {
-    const [grants,devices]=await Promise.allSettled([api<PluginLogin[]>(base+'?inventory=members'),api<Device[]>('dsh-conversations/devices')])
+    const [grants,devices]=await Promise.allSettled([api<PluginLogin[]>(base+'?inventory=members'),api<Device[]>('agent-conversations/devices')])
     if(signal.aborted)return
     if(grants.status==='fulfilled'){setSessions(grants.value);setLoaded(true)}
     else if(isAccessDenied(grants.reason)){
@@ -73,9 +74,11 @@ export function AgentDevices({api,workspaceId,userId,open,webAuthorization,canMa
 
   const rows=loginDevices(sessions.filter(row=>view==='space' || row.userId===userId)).map(row=>{
     const routeId=row.instanceId===row.id?row.id:row.id+'~'+row.instanceId
-    const device=row.status==='active' && (row.plugin==='dsh' || row.plugin==='va-harness') ? online.find(d=>d.id===routeId) : undefined
-    const connected=device?.scopes.some(scope=>scope.id===workspaceId ||
-      (row.plugin==='va-harness' && row.userId===userId && scope.id==='default'))?device:undefined
+    const plugin=chatPlugin(row.plugin)
+    const device=row.status==='active' && plugin && (!chatProvider(plugin).ownerOnly || row.userId===userId)
+      ? online.find(d=>d.id===routeId && chatPlugin(d.plugin)===plugin) : undefined
+    const connected=device?.groups.length && device.scopes.some(scope=>scope.id===workspaceId ||
+      (row.userId===userId && scope.id==='default'))?device:undefined
     return {...row,key:loginKey(row),connected}
   })
   const groups=groupDevices(rows)
@@ -144,8 +147,9 @@ export function AgentDevices({api,workspaceId,userId,open,webAuthorization,canMa
       </Space>}
       <dl className="mw-device-info">
         <div><dt>用户</dt><dd><MemberName person={selected} showEmail/></dd></div>
+        <div><dt>来源</dt><dd>{names[selected.plugin]}</dd></div>
         <div><dt>客户端</dt><dd>{selected.device} · {selected.pluginVersion}</dd></div>
-        {(selected.plugin==='dsh' || selected.plugin==='va-harness' && selected.online!==undefined) && selected.status==='active' && <div><dt>设备连接</dt><dd>{deviceStatus(selected)}</dd></div>}
+        {showsConnection(selected) && <div><dt>设备连接</dt><dd>{deviceStatus(selected)}</dd></div>}
         <div><dt>登录状态</dt><dd>{statuses[selected.status]}{selected.currentLogin && ' · 当前登录'}</dd></div>
         <div><dt>登录编号</dt><dd><Typography.Text code copyable={{text:selected.id}}>{selected.id.slice(0,8)}</Typography.Text></dd></div>
         <div className="mw-instance"><dt>实例识别号</dt><dd><Typography.Text copyable>{selected.instanceId}</Typography.Text></dd></div>

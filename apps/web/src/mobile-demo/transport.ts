@@ -10,12 +10,13 @@ const limits = { enabled: true, maxFiles: 3, maxTotalKiB: 8192 }
 const now = () => new Date().toISOString()
 const started = now()
 const nodes = devices.map(device => ({
+  plugin:device.plugin,canContinue:device.online,
   id: device.instance, instanceId: device.instance, hostName: people[device.actor], name: device.platform,
   email: user.email, own: true, online: device.online, scopes: device.online ? [space] : [],
-  supportsGroups: true, groups: device.groups.map(name => ({id: name, name})),
+  supportsGroups: true, groups: device.groups.map(name => ({id: name, name,canCreate:device.online})),
 }))
 const grants = nodes.map(node => ({
-  id: node.id, userId: user.id, email: user.email, nickname: user.nickname, plugin: 'dsh', device: node.name,
+  id: node.id, userId: user.id, email: user.email, nickname: user.nickname, plugin: node.plugin, device: node.name,
   pluginVersion: 'demo', status: 'active', createdAt: started, lastSeen: started, canManage: false,
   instances: [{id: node.id, hostName: node.hostName, online: node.online, lastSeen: started, pluginVersion: 'demo'}],
 }))
@@ -37,7 +38,7 @@ const actorId = (actor: Actor) => actor === 'me' ? user.id : actor
 
 function session(thread: Session) {
   const blank = !thread.messages.length
-  return {id: thread.id, title: thread.title, scope: 'default', blank, files: true, modelPicker: false,
+  return {id: thread.id, title: thread.title, scope: 'default', blank, files: devices.find(d=>d.actor===thread.device)?.plugin==='dsh', modelPicker: false,
     updatedAt: Date.parse(thread.time), ...chatTail(thread), running: replies.has(thread.id),
     preview: blank ? undefined : excerpt(thread), outcome: blank || replies.has(thread.id) ? undefined : 'completed'}
 }
@@ -116,8 +117,8 @@ function request(path: string, method = 'GET', input: Input = {}) {
     if (route === 'auth/me') return user
     if (route === 'workspaces') return [space]
     if (route === 'agent-plugin-sessions') return grants
-    if (route === 'dsh-conversations/devices') return nodes
-    if (route === 'dsh-conversations/pending' || route === 'dsh-conversations/team-hosts') return []
+    if (route === 'agent-conversations/devices') return nodes
+    if (route === 'agent-conversations/pending' || route === 'agent-conversations/team-hosts') return []
     if (target === 'file-relay-settings') return limits
     if (route === 'agent-teams/rooms') return params.has('kind') || params.has('archived') ? [] :
       threads.filter(t => t.kind === 'team').map(room)
@@ -131,7 +132,7 @@ function request(path: string, method = 'GET', input: Input = {}) {
       return {available: true, createScope: 'default', syncedAt: Date.now(), sessions: sessions.map(session)}
     }
   }
-  if (base === 'dsh-conversations' && id === 'sessions' && method === 'POST') {
+  if (base === 'agent-conversations' && id === 'sessions' && method === 'POST') {
     const device = devices.find(item => item.instance === target)
     if (device?.online && input.group && input.id) {
       const created: Session = {kind: 'chat', id: input.id, title: '新会话', time: now(), messages: [],

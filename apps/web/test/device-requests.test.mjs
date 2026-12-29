@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {createDeviceRequests} from '../src/mobile/device-requests.ts'
 
-const devices='dsh-conversations/devices'
+const devices='agent-conversations/devices'
 
 test('Chat and Devices share brief discovery results, but manual refresh always revalidates',async t=>{
   let time=1000

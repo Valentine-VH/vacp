@@ -460,6 +460,7 @@ html[data-mobile-mode="night"] :is(.dsh-time-record-title strong,.dsh-time-marke
 .dsh-group-toggle:disabled { cursor:default; }
 .dsh-session-filters { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; min-width:0; }
 .dsh-session-filters:has(.ant-select) .mw-conversation-search { grid-column:1/-1; }
+.desktop-chat-workbench .dsh-session-filters[data-questions=false]:not(:has(.ant-btn)) { grid-template-columns:minmax(0,1fr); }
 .dsh-session-filters :is(.ant-select,.ant-input-affix-wrapper) { min-width:0; }
 .dsh-session-empty { display:grid; justify-items:start; gap:4px; color:var(--muted,var(--console-muted)); }
 .dsh-session-empty .ant-btn { padding-inline:0; }
