@@ -45,7 +45,7 @@ test('DSH login persists without an alias and survives a failed model sync', {
   const {installAnchor,pluginPackages}=dshSdk()
   const dir=await mkdtemp(join(tmpdir(),'vacp-login-'))
   const routes=new Map(), cleanups=[]
-  const gatewayCalls=[], logins=[]
+  const gatewayCalls=[], logins=[], reports=[]
   let activeSkill,downloads=0
   let mounting, grant, failModels=true, revocations=0, remoteInjection
   t.after(async()=>{
@@ -100,7 +100,10 @@ test('DSH login persists without an alias and survives a failed model sync', {
       downloads++
       return Response.json(plannerDownload)
     }
-    if(path.endsWith('/instance'))return new Response(null,{status:204})
+    if(path.endsWith('/instance') && init.method==='PUT'){
+      reports.push(JSON.parse(init.body))
+      return new Response(null,{status:204})
+    }
     if(path.endsWith('/session') && init.method==='DELETE')revocations++
     return new Response(null,{status:204})
   })
@@ -170,6 +173,9 @@ test('DSH login persists without an alias and survives a failed model sync', {
   const result=await account('POST',{address:'http://example.test',fingerprint:'a'.repeat(64),
     email:'test@example.test',password:'fixture-password'})
   assert.equal(result.account.email,'test@example.test')
+  assert.equal(logins.at(-1).version,loggedOut.pluginVersion)
+  assert.equal(reports.at(-1).instanceId,result.instanceId)
+  assert.equal(reports.at(-1).version,loggedOut.pluginVersion+' B'+loggedOut.pluginBuild)
   assert.match(result.message,/模型.*同步失败/)
   assert.equal(grant.payload.token,'test')
   assert.equal(revocations,0)

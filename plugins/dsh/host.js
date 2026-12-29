@@ -34,7 +34,9 @@ async function profileInstance(dir) {
   })
   const instanceId = (await readFile(path,'utf8')).trim()
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(instanceId)) throw new Error('Invalid VACP instance ID')
-  return {instanceId,hostName:hostname().trim().slice(0,160)||'未知主机',version:manifest.version}
+  // Both the heartbeat and the chat hello describe the running plugin build.
+  const version = manifest.version + ' B' + manifest.vacpBuild
+  return {instanceId,hostName:hostname().trim().slice(0,160)||'未知主机',version}
 }
 
 function send(res, status, data) {
