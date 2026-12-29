@@ -1,0 +1,39 @@
+.chat-pending {
+  --pending-muted: var(--muted,var(--console-muted,#53617a));
+  --pending-accent: var(--accent,var(--ant-color-primary,#254ad6));
+  min-width: 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line,var(--console-border,#e2e8f2));
+}
+.chat-pending header, .chat-pending-row, .chat-pending h2 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.chat-pending h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.chat-pending h2 span {
+  border-radius: 10px;
+  padding: 0 7px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--pending-accent);
+  background: color-mix(in srgb,var(--pending-accent) 10%,transparent);
+}
+.chat-pending button {
+  border: 0;
+  border-radius: 8px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.chat-pending header button { padding: 6px; color: var(--pending-accent); font-size: 13px; }
+.chat-pending button:hover, .chat-pending button:focus-visible {
+  background: color-mix(in srgb,var(--pending-accent) 7%,transparent);
+}
+.chat-pending-row { width: 100%; margin-top: 3px; padding: 6px; text-align: start; }
+.chat-pending-row > span:first-child { display: grid; min-width: 0; gap: 2px; }
+.chat-pending-row strong, .chat-pending-row small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-pending-row strong { font-size: 14px; font-weight: 500; }
+.chat-pending-row small, .chat-pending-row .anticon { font-size: 12px; color: var(--pending-muted); }

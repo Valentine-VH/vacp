@@ -13,6 +13,7 @@ import { ArrowLeftOutlined, BulbOutlined, CheckOutlined, DeleteOutlined, DownOut
 import type { ConversationsProps } from '@ant-design/x'
 import { ChatComposer, ChatHeading, ChatPanel, ConversationListButton, RecentConversations, useConversationList, useChatAttachments, defaultPromptItems, type ChatMessage, type ChatFileLimits, type ChatSenderRef, type ChatComposerProps } from './components/chat'
 import { ChatAgentHint, ChatAgentOrigin, unavailableReason } from './ChatAgentSummary'
+import { PendingChats } from './PendingChats'
 import { ChatAgentDirectory, emptyAgentFilters } from './ChatAgentDirectory'
 import { agentChatPath as scopePath, chatStorageKey, chatAgentOptions, recentAgentLabels, type ChatAgentOption } from './chat-agents'
 import { useChatAgents } from './useChatAgents'
@@ -48,6 +49,7 @@ import './dsh-conversations.css'
 type Session = DshTail & { id: string; title: string; blank?:boolean; updatedAt?:number; lastSentAt?:number; scope:string; files:boolean; modelPicker:boolean; canChangePermissions?:boolean
   steer?:boolean; chatImages?:boolean; sessionChanges?:boolean; canRename?:boolean; canArchive?:boolean; writable?:boolean; queueDock?:boolean; group?:string
   slashCommands?:boolean; queueEdit?:boolean; forkChat?:boolean; stop?:boolean; outcome?:'completed'|'stopped'|'error'; running?:boolean; question?:boolean }
+type ChatSelection = {id:string;group:string;scope?:string}
 type Catalogue = { available:boolean; syncedAt?:number; unavailableReason?:'unauthorized'|'offline'; createScope?:string; sessions:Session[]; availableGroups?:string[] }
 const archiveDetail='将从原客户端和 VACP 的会话列表移除。聊天记录保留，可在原客户端恢复。'
 type MessageAuthor = {wireId:string;name:string;own:boolean}
@@ -90,7 +92,9 @@ export default function AgentConversations({ api,initialDevice,initialDeviceView
   const [filters,setFilters]=useState(emptyAgentFilters)
   const {source,active,directory,refreshing,refresh,keepOnly}=useChatAgents({api,workspaceId,user,view,preview,pullRefresh})
   const [selectedDevice,setSelectedDevice]=useState(()=>initialDevice??(compact?undefined:selectionCache.get('chat-agent/'+view)))
-  const [direct,setDirect]=useState(initialSession)
+  const [direct,setDirect]=useState<ChatSelection|undefined>(initialSession)
+  const [pendingRevision,setPendingRevision]=useState(0)
+  const visible=usePageVisible()
   const devices=active?.devices??[]
   const agents=chatAgentOptions(devices,selectedDevice)
   const current=agents.find(item=>item.value===selectedDevice)
@@ -127,7 +131,7 @@ export default function AgentConversations({ api,initialDevice,initialDeviceView
   useEffect(()=>{
     if(!active?.denied)return
     if(compact && selectedDevice)leaveDevice()
-    else setSelectedDevice(undefined)
+    else { setSelectedDevice(undefined);setDirect(undefined) }
   },[active?.denied])
 
   function changeView(next:AgentDeviceView) {
@@ -139,17 +143,19 @@ export default function AgentConversations({ api,initialDevice,initialDeviceView
     } else {
       keepOnly(next)
       setView(next)
+      setDirect(undefined)
       selectionCache.set('agent-view',next)
       setSelectedDevice(compact?undefined:selectionCache.get('chat-agent/'+next))
     }
   }
-  function choose(option:ChatAgentOption) {
+  function choose(option:ChatAgentOption,target?:ChatSelection) {
     if(preview) {
       keepOnly(browsing)
       setView(browsing)
       setPreview(undefined)
     }
     if(!compact)setFilters(emptyAgentFilters)
+    setDirect(target)
     setSelectedDevice(option.value)
   }
   function cancelPreview() {
@@ -160,11 +166,16 @@ export default function AgentConversations({ api,initialDevice,initialDeviceView
   const loadError=(message?:string)=>!recovering && message && <Alert type="error" title={message} showIcon action={
     <Button size="small" loading={refreshing} onClick={refresh}>重试</Button>
   }/>
+  const options=browsing===view?agents:chatAgentOptions(directory?.devices??[])
+  const pending=visible && !recovering && !directory?.error && options.some(o=>o.ready && !o.readOnly && o.capabilities.questions) &&
+    <PendingChats key={browsing} api={api} workspace={browsing==='space'?workspaceId:undefined}
+      agents={options} onOpen={choose} refreshKey={JSON.stringify([pullRefresh,refreshing,pendingRevision])}/>
   const picker=<ChatAgentDirectory api={api} workspaceId={workspaceId} key={browsing} view={browsing} onView={workspaceId?changeView:undefined}
     dialog={!!preview} cache={selectionCache} filters={filters} setFilters={setFilters}
-    options={browsing===view?agents:chatAgentOptions(directory?.devices??[])}
+    options={options}
     selected={browsing===view?selectedDevice:undefined} onChoose={choose} listRef={mobileAgentDirectory}
     loading={!directory} refreshing={refreshing} refresh={refresh} error={loadError(directory?.error)}>
+    {pending}
     {compact && active && !active.error && <RecentChats api={api} devices={devices} labels={recentAgentLabels(agents)}
       source={source} workspace={workspaceId} user={user.id} origin={origin} view={view}
       onOpen={target=>{setDirect(target);setSelectedDevice(target.deviceId)}}/>}
@@ -176,7 +187,7 @@ export default function AgentConversations({ api,initialDevice,initialDeviceView
     </div>
   </>
   const chat=canOpen && <ScopedChat key={source+'/'+current.value} source={source} workspaceId={workspaceId}
-    initialSession={compact?direct:selectedDevice===initialDevice && view==='space'?initialSession:undefined}
+    initialSession={direct} pendingChats={!preview && pending} onAnswered={()=>setPendingRevision(n=>n+1)}
     returnFromDirect={compact && direct?leaveDevice:undefined}
     agent={current} deviceHeading={mobileHeading} userId={user.id} api={api}/>
   const missing=selectedDevice && active && !active.error && !canOpen && !recovering && <Alert type="info" showIcon
@@ -279,9 +290,11 @@ function AgentSessionGroup({statusRefresh,title,items,listKey,onSelect,rowAction
 
 const deviceCatalogues=createCatalogueCache<Session>()
 
-function ScopedChat({source,workspaceId,deviceHeading,userId,agent,api,initialSession,returnFromDirect}: {
+function ScopedChat({source,workspaceId,deviceHeading,userId,agent,api,initialSession,returnFromDirect,pendingChats,onAnswered}: {
   returnFromDirect?:()=>void
-  initialSession?:{id:string;group:string}
+  initialSession?:ChatSelection
+  pendingChats:ReactNode
+  onAnswered:()=>void
   source:string;agent:ChatAgentOption;workspaceId?:string;deviceHeading?:ReactNode;userId:string;api:Api
 }) {
   const {agent:device,value:deviceId}=agent
@@ -304,6 +317,7 @@ function ScopedChat({source,workspaceId,deviceHeading,userId,agent,api,initialSe
   const [error, setError] = useState('')
   const [selectedSession,setSelectedSession] = useState(initialSession?.id??'')
   const [threadGroup,setThreadGroup]=useState(initialSession?.group??'')
+  const [targetScope,setTargetScope]=useState(initialSession?.scope)
   const [mobileThreadOpen,setMobileThreadOpen] = useState(!!initialSession)
   const [onlyQuestions,setOnlyQuestions]=useState(()=>capabilities.questions && !initialSession && navigation?.get(listKey+'/questions')==='yes')
   function clearFilters() {
@@ -322,6 +336,17 @@ function ScopedChat({source,workspaceId,deviceHeading,userId,agent,api,initialSe
   const [revision,setRevision] = useState(0)
   const [syncedAt,setSyncedAt] = useState<number>()
   const [pendingArchive,setPendingArchive]=useState<Session>()
+  const answerRefresh=useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(()=>()=>clearTimeout(answerRefresh.current),[])
+  function refreshAfterAnswer() {
+    // The host acknowledges the answer before publishing its updated catalogue.
+    // Re-read both counts together. Another question may already be queued.
+    clearTimeout(answerRefresh.current)
+    answerRefresh.current=setTimeout(()=>{
+      setRevision(n=>n+1)
+      onAnswered()
+    },400)
+  }
 
   const pageVisible=usePageVisible()
   useLayoutEffect(()=>{
@@ -330,12 +355,23 @@ function ScopedChat({source,workspaceId,deviceHeading,userId,agent,api,initialSe
     if (page) page.scrollTop=listScroll.current
     listScroll.current=null
   },[mobileThreadOpen])
-  function openThread(id:string,group:string) {
+  function openThread(id:string,group:string,scope?:string) {
+    setTargetScope(scope)
     setThreadGroup(group)
     listScroll.current=document.querySelector('.mw-page[data-active="true"]')?.scrollTop??0
     setSelectedSession(id)
     setMobileThreadOpen(true)
   }
+  // A pending row can target another session on the already mounted desktop device.
+  const previousTarget=useRef(initialSession)
+  useLayoutEffect(()=>{
+    if(initialSession?.scope && initialSession!==previousTarget.current) {
+      clearFilters()
+      openThread(initialSession.id,initialSession.group,initialSession.scope)
+      setRevision(n=>n+1)
+    }
+    previousTarget.current=initialSession
+  },[initialSession])
   const batch=device.catalogueBatch===true
   const origin=useContext(ServerLinkContext)?.origin??window.location.origin
   const retainOffline=device.own===true || source===scopePath('default')
@@ -399,7 +435,8 @@ function ScopedChat({source,workspaceId,deviceHeading,userId,agent,api,initialSe
 
   const groupVisible=groups.some(group=>group.id===threadGroup)
   const session = groupVisible
-    ? catalogue?.sessions.find(item => item.id===selectedSession && item.group===threadGroup) : undefined
+    ? catalogue?.sessions.find(item => item.id===selectedSession && item.group===threadGroup &&
+      (!targetScope || item.scope===targetScope)) : undefined
   // A newly forked thread can be selected before it appears in the catalogue.
   const opened=useRef<Session | undefined>(undefined)
   useEffect(()=>{
@@ -503,7 +540,7 @@ function ScopedChat({source,workspaceId,deviceHeading,userId,agent,api,initialSe
       options={[{value:'',label:'全部工作区'},...ordered.map(item=>({value:item.id,label:item.name}))]}
       onChange={id=>{setGroupFilter(id);navigation?.set(listKey+'/group',id)}}/>}
     {capabilities.questions && <Button aria-pressed={onlyQuestions} type={onlyQuestions?'primary':'default'}
-      title="只看等待回答或审批的会话"
+      title="只看当前 Agent 等待回答或审批的会话"
       onClick={()=>{setOnlyQuestions(!onlyQuestions);navigation?.set(listKey+'/questions',onlyQuestions?'no':'yes')}}>
       待处理{questions.length>0 && ' '+questions.length}
     </Button>}
@@ -543,6 +580,9 @@ function ScopedChat({source,workspaceId,deviceHeading,userId,agent,api,initialSe
   </section>
   return <>
       {!compact && <aside className="vacp-chat-conversations" aria-label="会话列表">
+        {pendingChats}
+        {targetScope && selectedSession && catalogue?.available && !session &&
+          <Alert type="info" title="会话已移除或不再共享，请选择其他会话。"/>}
         {!inlineRefresh && <div className="dsh-desktop-list-actions">{addSession}{refresh}</div>}{filters}{sessionGroups}
       </aside>}
       {pendingArchive && <ConversationActionDialog item={pendingArchive} onClose={()=>setPendingArchive(undefined)}
@@ -563,7 +603,7 @@ function ScopedChat({source,workspaceId,deviceHeading,userId,agent,api,initialSe
         fileRelay={session?.files === true ? fileRelay : undefined} title={session?.title} blank={session?.blank}
         groupName={groups.find(item=>item.id===session?.group)?.name}
         conversations={compact?{activeKey:selectedSession}:undefined}
-        onAccepted={()=>setRevision(value=>value+1)}
+        onAccepted={()=>setRevision(value=>value+1)} onAnswered={refreshAfterAnswer}
         mobileThreadOpen={mobileThreadOpen} onMobileBack={back} api={api} />
         : <ChatPanel messages={[]} welcome={noMatches?{title:emptyTitle,description:'调整搜索内容或清除左侧筛选条件。'}:welcome} />}
   </>
@@ -723,10 +763,11 @@ function DshDraftComposer({ drafts, channel, commands = [], openModel, onEmptyCh
   </div>
 }))
 
-function Conversation({ channel, target, userId, online, api, fileRelay, title, groupName, agent, conversations, onAccepted, writable, modelPicker, canChangePermissions, queueDock, queueEdit, slashCommands, stop, steer, chatImages, onRename,onArchive,onFork,
+function Conversation({ channel, target, userId, online, api, fileRelay, title, groupName, agent, conversations, onAccepted, onAnswered, writable, modelPicker, canChangePermissions, queueDock, queueEdit, slashCommands, stop, steer, chatImages, onRename,onArchive,onFork,
   mobileThreadOpen, onMobileBack,sessionChanges,blank }: {
   blank?:boolean
   sessionChanges:boolean
+  onAnswered:()=>void
   target:ChatTarget
   channel: string; userId: string; online: boolean; api: Api; fileRelay?: ChatFileLimits; title?: string; groupName?: string; conversations?: ConversationsProps; onAccepted?:()=>void;
   modelPicker:boolean; canChangePermissions?:boolean; steer:boolean; chatImages:boolean
@@ -1535,7 +1576,10 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
         </Flex>}/>}
       {waitingMessage && <Alert type="info" title={waitingMessage} description={agent.label} showIcon/>}
       {question && (writable ? <DshQuestionCard key={question.id} card={question} connected={connectedToSession}
-        submit={answers=>api(channel+'/question','PUT',{id:question.id,answers})}/>
+        submit={async answers=>{
+          await api(channel+'/question','PUT',{id:question.id,answers})
+          onAnswered()
+        }}/>
         : <Alert type="info" title="等待有操作权限的成员处理请求" showIcon/>)}
       {modelWarning && <Alert type="warning" title={modelWarning} showIcon action={modelPicker &&
         <Button size="small" disabled={settingsDisabled} onClick={openModelPicker}>选择模型</Button>}/>}

@@ -22,6 +22,7 @@ test('mobile Chat, Team and device requests use existing workspace handlers', ()
     ['GET', 'workspaces/' + workspace + '/dsh-conversations/devices'],
     ['GET', 'workspaces/' + workspace + '/dsh-conversations/devices/client/catalogue?group=shared'],
     ['GET', 'workspaces/' + workspace + '/dsh-conversations/team-hosts'],
+    ['GET', 'dsh-conversations/pending'],
     ['GET', 'workspaces/' + workspace + '/dsh-conversations/pending'],
     ['GET', 'workspaces/' + workspace + '/agent-teams/board'],
     ['GET', 'workspaces/' + workspace + '/agent-teams/board/tasks/' + room],
@@ -95,6 +96,9 @@ test('mobile Chat, Team and device requests use existing workspace handlers', ()
 test('mobile operations expose only their declared methods and resources', () => {
   for (const [method, path] of [
     ['GET', 'auth/login'], ['POST', 'app/auth/login'], ['GET', 'app/system/settings'],
+    ['GET', 'app/dsh-conversations/team-hosts'],
+    ['GET', 'app/dsh-conversations/pending?user=someone'],
+    ['POST', 'app/dsh-conversations/pending'],
     ['PUT', 'app/dsh-conversations/client/team-execution'],
     ['POST', 'app/workspaces/' + workspace + '/dsh-conversations/client/team-execution'],
     ['DELETE', 'app/workspaces'], ['DELETE', 'app/workspaces/' + workspace + '/agent-plugin-sessions'],

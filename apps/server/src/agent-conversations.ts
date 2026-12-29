@@ -10,7 +10,7 @@ import { readInstance, rememberInstance } from './agent-plugin-sessions.js'
 import { chatProvider, type ChatCapabilities } from './chat-providers.js'
 import { chatCapabilities, connector, readAgentHello } from './agent-connector.js'
 import {devices,deviceKey} from './agent-presence.js'
-import { readCatalogues } from './dsh-catalogue.js'
+import { catalogueScopeOrder, readCatalogues } from './dsh-catalogue.js'
 import { inTransaction, pool } from './database.js'
 import {resolveFiles,stagePart,type UploadScope} from './upload-parts.js'
 import { digest } from './crypto.js'
@@ -870,10 +870,17 @@ function newWatch(session:string,userId:string,writable:boolean):Watch {
   return watch
 }
 
-async function onlineDevices(access: ChatAccess, workspace?: string, id?: string) {
-  const candidates = [...devices.values()].filter(device => device.ready && (!workspace || device.workspace===workspace) &&
+function onlineCandidates(access: ChatAccess, workspace?: string, id?: string) {
+  return [...devices.values()].filter(device => device.ready && (!workspace || device.workspace===workspace) &&
     (id===undefined || device.routeId===id) &&
     canSeeDevice(device,access) && device.ws.readyState===WebSocket.OPEN)
+}
+
+function onlineDevices(access: ChatAccess, workspace?: string, id?: string) {
+  return verifyDevices(access,onlineCandidates(access,workspace,id))
+}
+
+async function verifyDevices(access: ChatAccess, candidates: Device[]) {
   const allowed = await Promise.all(candidates.map(device=>scope(device.workspace,device,device.instanceId)))
   candidates.forEach((device,index)=>{
     device.serviceAlias=allowed[index]?.serviceAlias
@@ -881,6 +888,12 @@ async function onlineDevices(access: ChatAccess, workspace?: string, id?: string
   })
   return candidates.filter((device,index)=>allowed[index] && devices.get(deviceKey(device.workspace,device.routeId))===device &&
     canSeeDevice(device,access) && device.ws.readyState===WebSocket.OPEN)
+}
+
+function pendingQuestion(device:Device,userId:string,session:SharedSession) {
+  // Legacy catalogues do not distinguish shared questions from owner-only approvals.
+  return session.question && session.questionAccess!=='desktop' &&
+    (device.userId===userId || session.questionAccess==='operate') && canOperateSession(device,userId,session)
 }
 
 const deviceInfo = (device: Device) => ({id:device.routeId,name:device.name,hostName:device.hostName,serviceAlias:device.serviceAlias,
@@ -977,21 +990,39 @@ export class AgentConversationsController {
 
   @Get('pending')
   @Header('Cache-Control','no-store')
-  async pending(@Req() req:WorkspaceRequest,@Param('workspace') workspace:string) {
-    if (!workspace) throw new NotFoundException()
+  async pending(@Req() req:WorkspaceRequest,@Param('workspace') workspace?:string) {
     const access=await chatAccess(req,workspace)
-    const online=await onlineDevices(access,workspace)
-    const result=[]
-    for (const device of online) {
-      const visible=new Set(visibleGroups(device,access.userId).map(group=>group.id))
+    const candidates=onlineCandidates(access,workspace).filter(device=>
+      (workspace || device.userId===access.userId) && chatProvider(device.plugin).capabilities.questions)
+    // Skip idle routes, but verify all their scopes together when any scope has a question.
+    const routes=new Set<string>()
+    for (const device of candidates) {
+      if (routes.has(device.routeId)) continue
       for (const session of device.sessions.values()) {
-        if (!session.question || !canOperateSession(device,access.userId,session)) continue
-        // Legacy catalogues do not distinguish shared questions from owner-only approvals.
-        if (session.questionAccess==='desktop' || (device.userId!==access.userId && session.questionAccess!=='operate')) continue
-        const group=session.groups.find(id=>visible.has(id))
-        if (group) result.push({deviceId:device.routeId,deviceName:device.serviceAlias||device.name,
+        if (!pendingQuestion(device,access.userId,session)) continue
+        routes.add(device.routeId)
+        break
+      }
+    }
+    const online=await verifyDevices(access,candidates.filter(device=>routes.has(device.routeId)))
+    const result=[]
+    const prior=new Map<string,{groups:Set<string>;sessions:Device['sessions']}[]>()
+    for (const device of online.sort(catalogueScopeOrder)) {
+      const owner=device.userId===access.userId
+      const groups=new Set(visibleGroups(device,access.userId)
+        .filter(group=>owner || memberAccess(group)==='operate').map(group=>group.id))
+      const earlier=prior.get(device.routeId)??[]
+      for (const session of device.sessions.values()) {
+        if (!pendingQuestion(device,access.userId,session)) continue
+        // Match the catalogue even when the higher-priority session has no question.
+        const group=session.groups.find(id=>groups.has(id) &&
+          !earlier.some(row=>row.groups.has(id) && row.sessions.get(session.id)?.groups.includes(id)))
+        if (!group) continue
+        result.push({scope:device.workspace,deviceId:device.routeId,deviceName:device.serviceAlias||device.name,
           id:session.id,group,title:session.title,updatedAt:session.updatedAt})
       }
+      earlier.push({groups,sessions:device.sessions})
+      prior.set(device.routeId,earlier)
     }
     return result.sort((a,b)=>b.updatedAt-a.updatedAt)
   }

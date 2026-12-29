@@ -14,6 +14,10 @@ type GroupResult = {
   syncedAt?:number; createScope?:string; tag?:string; sessions?:Entry[]
 }
 
+// Requests without a workspace can see the same native session over multiple routes.
+export const catalogueScopeOrder=(a:Device,b:Device)=>
+  Number(b.workspace===defaultScope)-Number(a.workspace===defaultScope) || a.workspace.localeCompare(b.workspace)
+
 // The old single-group endpoint and the batch endpoint share the exact same
 // authorization, scope precedence, and receipt rules.
 export async function readCatalogues(access:ChatAccess,id:string,online:Device[],requested:GroupRequest[]):Promise<GroupResult[]> {
@@ -47,7 +51,7 @@ export async function readCatalogues(access:ChatAccess,id:string,online:Device[]
   // from the old sessions, or treat a client's hash as an authorization.
   const sources=online.filter(device=>devices.get(deviceKey(device.workspace,id))===device && device.ready &&
     device.ws.readyState===WebSocket.OPEN)
-    .sort((a,b)=>Number(b.workspace===defaultScope)-Number(a.workspace===defaultScope) || a.workspace.localeCompare(b.workspace))
+    .sort(catalogueScopeOrder)
   const groups=new Map<string,{devices:Device[];entries:Map<string,Entry>}>()
   for (const source of sources) {
     const visible=new Set<string>()

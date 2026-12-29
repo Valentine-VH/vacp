@@ -19,7 +19,7 @@ const boardCounts = new RegExp('^app/workspaces/' + uuid + '/agent-teams/board\\
 const taskPath = 'workspaces/' + uuid + '/agent-teams/board/tasks/' + uuid
 const taskHistory = new RegExp('^app/' + taskPath + '\\?(?:before=' + uuid + '(?:&reports=summary)?|reports=summary)$')
 const routes: Record<string, RegExp> = {
-  GET: new RegExp('^(?:auth/me|workspaces|' + board + '|' + taskPath + '(?:/reports/' + uuid + ')?|' + workspace + '(?:agent|dsh)-conversations/(?:pending|team-hosts)|' + chat + '(?:devices|devices/' + id + '/catalogue|file-relay-settings)|' +
+  GET: new RegExp('^(?:auth/me|workspaces|' + board + '|' + taskPath + '(?:/reports/' + uuid + ')?|' + workspace + '(?:agent|dsh)-conversations/team-hosts|' + chat + '(?:pending|devices|devices/' + id + '/catalogue|file-relay-settings)|' +
     chat + id + '/' + id + '/(?:stream|history|' + subagentRead + '|changes|model|messages/[0-9a-fA-F-]{36}|images/[0-9]{1,16}/[0-9]{1,2}/preview|files/[0-9]{1,16}/(?:[0-9]|1[01])(?:/(?:preview|info))?)|' + workspace + '(?:projects|agent-plugin-sessions|(?:agent|dsh)-conversations/' + id + '/chat-settings|agent-teams/(?:directory|file-relay-settings|notifications/updates))|' +
     rooms + '(?:/' + id + '/(?:messages|updates|files/' + id + '(?:/preview)?))?)$'),
   POST: new RegExp('^(?:workspaces|' + boardItems + '|' + workspace + 'projects|' + chat + 'devices/' + id + '/catalogue|' + chat + id + '/sessions|' + chat + id + '/' + id + '/(?:uploads|messages|command|fork|cancel|status-refresh)|' + rooms + '(?:/' + id + '/(?:uploads|messages|sync|agent-members|participants))?)$'),
