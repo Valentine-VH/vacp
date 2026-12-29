@@ -11,7 +11,7 @@ type Provider = {
 export const chatProviders = {
   'va-harness': {
     label:'VAH', ownerOnly:true, requiresInstance:true, remoteConfiguration:false,
-    capabilities:{maxLength:16000,queue:false,attachments:false,questions:false,subagents:false,
+    capabilities:{maxLength:16000,queue:false,attachments:false,questions:true,subagents:false,
       statusRefresh:false,contiguousHistory:true},
   },
   dsh: {

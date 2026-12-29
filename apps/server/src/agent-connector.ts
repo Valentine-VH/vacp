@@ -18,10 +18,10 @@ type Connector = {
 // A client's advertised features cannot extend its provider's permissions.
 const connectors:Record<ChatPlugin,Connector> = {
   'va-harness': {
-    hello:({type,v,token,workspace,instance,history,historyRounds,stopChat})=>
-      ({type,v,token,workspace,instance,history,historyRounds,stopChat}),
+    hello:({type,v,token,workspace,instance,history,historyRounds,stopChat,approvals})=>
+      ({type,v,token,workspace,instance,history,historyRounds,stopChat,approvals}),
     tokenHash:harnessAccountHash,
-    accepts:type=>typeof type==='string' && ['catalog','frame','watch-ended','history-response','create-result','receipt'].includes(type),
+    accepts:type=>typeof type==='string' && ['catalog','frame','watch-ended','history-response','create-result','receipt','model-response'].includes(type),
     sessionId:(device,id)=>digest(JSON.stringify([device.routeId,device.workspace,id])).slice(0,32),
     sendSessionId:true,team:false,sessionReadOnly:true,
   },
@@ -47,5 +47,6 @@ export function chatCapabilities(device:Device, previous?:ChatCapabilities):Chat
   const capabilities=chatProvider(device.plugin).capabilities
   // One login can serve several spaces. Session permissions are checked separately.
   return {...capabilities,attachments:capabilities.attachments && (device.files || previous?.attachments===true),
+    questions:capabilities.questions && (device.plugin!=='va-harness' || device.approvals===true || previous?.questions===true),
     subagents:capabilities.subagents && (device.subagents===true || previous?.subagents===true)}
 }

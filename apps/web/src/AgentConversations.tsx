@@ -3,6 +3,7 @@ import { sha256 } from 'js-sha256'
 import type { ChatReceipt } from './mobile/chat-drafts'
 import { refreshVisibleStatuses } from './dsh-status-refresh'
 import { DshQuestionCard, type DshQuestion } from './DshQuestionCard'
+import { isVahApproval, submitVahApproval } from './vah-approval'
 import {usePageVisible} from './usePageVisible'
 import {usePolling} from './usePolling'
 import { playPetCompletion, useNativeBack, useServiceRecovering } from '@vacp/mobile-ui'
@@ -320,6 +321,7 @@ function ScopedChat({source,workspaceId,deviceHeading,userId,agent,api,initialSe
   const [targetScope,setTargetScope]=useState(initialSession?.scope)
   const [mobileThreadOpen,setMobileThreadOpen] = useState(!!initialSession)
   const [onlyQuestions,setOnlyQuestions]=useState(()=>capabilities.questions && !initialSession && navigation?.get(listKey+'/questions')==='yes')
+  useEffect(()=>{if(!capabilities.questions)setOnlyQuestions(false)},[capabilities.questions])
   function clearFilters() {
     setQuery('');setOnlyQuestions(false);setGroupFilter('')
     for (const field of ['search','questions','group']) navigation?.delete(listKey+'/'+field)
@@ -780,6 +782,7 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
 }) {
   const {transport,drafts,compact,chatStream,conversations:library}=useWorkbench()
   const {capabilities,source:assistant}=agent
+  const vah=agent.agent.plugin==='va-harness'
   const storageKey=chatStorageKey(channel)
   const foreground=usePageVisible()
   const notificationTarget=useRef(target)
@@ -979,6 +982,7 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
     setStreamAttempt(0)
     setConnected(false)
     setCommands([])
+    if(vah)setQuestion(null)
     if (!online) {
       setSubagents(undefined)
       return
@@ -1148,8 +1152,11 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
           setCommands(frame.items)
           break
       }
-    },attempt=>{setConnected(false);setCommands([]);setStreamAttempt(attempt)},requestPath,notificationTarget.current)
-  }, [channel, online, transport, streamRevision, chatStream, compact])
+    },attempt=>{
+      if(vah)setQuestion(null)
+      setConnected(false);setCommands([]);setStreamAttempt(attempt)
+    },requestPath,notificationTarget.current)
+  }, [channel, online, transport, streamRevision, chatStream, compact, vah])
 
   useEffect(()=>{
     if (!connected || !modelPicker) {
@@ -1493,6 +1500,8 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
   const streamRecovering=online && streamAttempt!==0
   const showConnection=!recovering && !streamRecovering
   const connectedToSession = connected && online
+  const canAnswer = writable && (!vah || (capabilities.questions && channel.startsWith(scopePath()+'/') &&
+    question && isVahApproval(question)))
   const activeRun = running && connectedToSession && !question && !waitingMessage
   const connectionLabel = connectedToSession ? '已连接' : !online ? '设备离线' : '正在连接'
   function refreshChoices(open:boolean) {
@@ -1575,12 +1584,17 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
           {showStop && writable && <Button size="small" danger loading={stoppingRun} onClick={()=>void stopTurn()}>停止本轮</Button>}
         </Flex>}/>}
       {waitingMessage && <Alert type="info" title={waitingMessage} description={agent.label} showIcon/>}
-      {question && (writable ? <DshQuestionCard key={question.id} card={question} connected={connectedToSession}
+      {question && (canAnswer ? <DshQuestionCard key={question.id} card={question} connected={connectedToSession} vah={vah}
         submit={async answers=>{
-          await api(channel+'/question','PUT',{id:question.id,answers})
+          if(vah) {
+            const result=await submitVahApproval(api,channel,question,answers)
+            // A later approval can arrive before the original PUT returns.
+            setQuestion(current=>current?.id===question.id?null:current)
+            if(result==='expired')setNotice('本次审批已失效或已在其他端处理，请核对会话状态。')
+          } else await api(channel+'/question','PUT',{id:question.id,answers})
           onAnswered()
         }}/>
-        : <Alert type="info" title="等待有操作权限的成员处理请求" showIcon/>)}
+        : <Alert type="info" title={vah?'请在 VAH 桌面端处理此请求':'等待有操作权限的成员处理请求'} showIcon/>)}
       {modelWarning && <Alert type="warning" title={modelWarning} showIcon action={modelPicker &&
         <Button size="small" disabled={settingsDisabled} onClick={openModelPicker}>选择模型</Button>}/>}
       {visibleReceipts.map(row=><div className="vacp-delivery-row" role="status" key={row.id}>

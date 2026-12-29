@@ -366,6 +366,12 @@ html[data-mobile-mode="night"] :is(.dsh-time-record-title strong,.dsh-time-marke
 
 .dsh-user-question { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--ant-color-border, #ccd2dc); border-radius: 12px; max-height: 45dvh; overflow: auto; overflow-wrap: anywhere; }
 .dsh-user-question fieldset { display: grid; gap: 8px; border: 0; padding: 0; margin: 0; min-width: 0; }
+.dsh-user-question .vah-approval-detail {
+  min-width: 0; min-height: 5em; max-height: 24dvh; overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 8px;
+  font-size: 13px; line-height: 1.5; background: var(--ant-color-fill-quaternary, #80808012); border-radius: 6px;
+}
+.dsh-user-question .vah-approval-detail + fieldset { display: flex; flex-wrap: wrap; gap: 16px; }
 .dsh-user-question small { display: block; opacity: .75; }
 .dsh-turn-progress {display:grid;gap:7px;min-width:0;}
 .dsh-progress-meta,.dsh-progress-tools summary {font-size:13px;color:var(--muted,var(--ant-color-text-secondary,#53617a));}

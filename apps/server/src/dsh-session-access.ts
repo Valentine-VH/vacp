@@ -77,10 +77,11 @@ export type Device = Scope & {
   archiveChat?: boolean
   queueDock?: boolean
   stopChat?: boolean
+  approvals?: boolean
   slashCommands?: boolean
   queueEdit?: boolean
   forkChat?: boolean
-  modelQueries: Map<string,{session:string;archive?:boolean;finish:(result?:unknown)=>void}>
+  modelQueries: Map<string,{session:string;archive?:boolean;approval?:string;finish:(result?:unknown)=>void}>
   historyQueries: Map<string,{session:string;branch?:string;finish:(result?:unknown)=>void}>
   subagents?: boolean
   commandQueries: Map<string,{session:string;finish:(result?:unknown)=>void}>

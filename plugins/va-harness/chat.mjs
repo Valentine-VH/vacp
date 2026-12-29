@@ -30,7 +30,7 @@ export function chat(context) {
     owns(ref, endpointId, space) {
       return ref.startsWith("vacp://" + space + "/") && binding(ref, space) === endpointId
     },
-    async connect({ scope, instanceId, signal, ready, receive }) {
+    async connect({ scope, instanceId, signal, ready, receive, approvals }) {
       const { base, chatPath } = await api()
       signal.throwIfAborted()
       const url = new URL(chatPath, base)
@@ -62,7 +62,8 @@ export function chat(context) {
           if (Date.parse(grant.expiresAt) <= Date.now()) return end(1008)
           send({ type: "hello", plugin: "va-harness", v: 1, token: grant.accountToken, workspace: scope,
             instance: { instanceId, hostName: hostname().slice(0, 160) || "VAH", version: context.version + " B" + context.build },
-            history: true, historyRounds: true, stopChat: true })
+            history: true, historyRounds: true, stopChat: true,
+            ...(scope === "default" && approvals === true && { approvals: true }) })
         })
         socket.addEventListener("message", event => {
           if (done || signal.aborted) return
@@ -73,7 +74,7 @@ export function chat(context) {
             if (!accepted) {
               if (packet.type !== "welcome" || packet.v !== 1) return end()
               accepted = true
-              ready(send)
+              ready(send, scope === "default" && approvals === true && packet.approvals === true)
             } else if (packet.type !== "heartbeat") receive(packet)
           } catch { end() }
         })

@@ -175,7 +175,39 @@ function readSubagent(value:unknown):Subagent|undefined {
     name:modelField(name)?name:undefined,tokens:count(tokens),duration:count(duration)}
 }
 
-function readFrame(value: unknown): Frame | undefined {
+// VAH supports just one owner-only decision. Reject incomplete or oversized
+// descriptions instead of truncating the tool arguments the user must review.
+const approvalChoices=['允许一次','拒绝']
+type QuestionFrame=Extract<Frame,{type:'question'}>
+function readApproval(value:unknown):QuestionFrame|undefined {
+  if (value===null) return {type:'question',pending:null}
+  const pending=object(value),{id,items}=pending
+  if (Object.keys(pending).length!==4 || typeof id!=='string' || !uuid.test(id) ||
+      pending.kind!=='approval' || pending.ownerOnly!==true || !Array.isArray(items) || items.length!==1) return
+  const item=object(items[0]),{question,detail,options}=item
+  if (Object.keys(item).length!==5 || item.id!=='decision' || item.fixed!==true ||
+      typeof question!=='string' || !question.trim() || question.length>512 ||
+      typeof detail!=='string' || !detail.trim() || detail.length>4096 ||
+      !Array.isArray(options) || options.length!==2 ||
+      !options.every((option,i)=>Object.keys(object(option)).length===1 && object(option).label===approvalChoices[i])) return
+  return {type:'question',pending:{id,kind:'approval',ownerOnly:true,items}}
+}
+
+function approvalAnswer(answers:unknown[]) {
+  const answer=object(answers[0]),{selected}=answer
+  return answers.length===1 && Object.keys(answer).length===3 && answer.id==='decision' && answer.custom==='' &&
+    Array.isArray(selected) && selected.length===1 && approvalChoices.includes(selected[0])
+}
+
+function showApproval(watch:Watch,frame:QuestionFrame) {
+  // A late subscriber should only see the current decision, never a resolved tool's arguments.
+  const old=watch.replay.findIndex(row=>row.type==='question')
+  if (old!==-1) watch.bytes-=Buffer.byteLength(JSON.stringify(watch.replay.splice(old,1)[0]))
+  watch.answerableQuestion=frame.pending?.id
+  watch.emit(frame)
+}
+
+function readFrame(value: unknown, plugin?:ChatPlugin): Frame | undefined {
   const frame = object(value)
   if (frame.type==='subagent-unavailable') return {type:frame.type}
   if (frame.type==='subagents' && Array.isArray(frame.items) && frame.items.length<=128) {
@@ -200,6 +232,7 @@ function readFrame(value: unknown): Frame | undefined {
       ...(typeof frame.result==='string' && frame.result.length<=40 ? {result:frame.result} : {}) }
   }
   if (frame.type==='question') {
+    if (plugin==='va-harness') return readApproval(frame.pending)
     if (frame.pending===null) return {type:'question',pending:null}
     const {id,items,kind,ownerOnly}=object(frame.pending)
     if (typeof id!=='string' || !uuid.test(id) || !Array.isArray(items) || !items.length ||
@@ -393,9 +426,11 @@ function receive(device: Device, msg: Record<string, unknown>) {
     if (!sessions) { device.ws.close(1008); return }
     for (const item of msg.sessions) {
       if (sessionId(item?.id) && !item.id.toLowerCase().startsWith('session-vacp-team-') && typeof item.title === 'string') {
+        const question=item.question===true && (device.plugin!=='va-harness' ||
+          (device.approvals && item.questionAccess==='owner' && item.readOnly!==true))
         sessions.set(item.id, { id: item.id, title: item.title.slice(0, 160),
           ...(adapter.sessionReadOnly && item.readOnly===true ? {readOnly:true} : {}),
-          ...(item.blank===true && !item.running && !item.question && !item.preview && !item.outcome ? {blank:true} : {}),
+          ...(item.blank===true && !item.running && !question && !item.preview && !item.outcome ? {blank:true} : {}),
           ...(typeof item.preview==='string' && Number.isSafeInteger(item.lastSeq) && item.lastSeq>=0 ? {
             preview:Array.from(item.preview.slice(0,240)).slice(0,120).join(''),lastSeq:item.lastSeq,
             replySeqs:Array.isArray(item.replySeqs) ? item.replySeqs.slice(-8).filter((seq:unknown)=>Number.isSafeInteger(seq) && Number(seq)>=0 && Number(seq)<=item.lastSeq) : [],
@@ -403,8 +438,8 @@ function receive(device: Device, msg: Record<string, unknown>) {
           updatedAt: Number.isSafeInteger(item.updatedAt) ? item.updatedAt : 0,
           ...(item.outcome==='completed' || item.outcome==='stopped' || item.outcome==='error' ? {outcome:item.outcome} : {}),
           ...(item.running===true ? {running:true} : {}),
-          ...(item.question===true ? {question:true} : {}),
-          ...(item.question===true && ['owner','operate','desktop'].includes(item.questionAccess) ? {questionAccess:item.questionAccess} : {}),
+          ...(question ? {question:true} : {}),
+          ...(question && ['owner','operate','desktop'].includes(item.questionAccess) ? {questionAccess:item.questionAccess} : {}),
           groups:Array.isArray(item.groups) ? item.groups.slice(0,1000).filter(sessionId) : [] })
       }
     }
@@ -445,6 +480,8 @@ function receive(device: Device, msg: Record<string, unknown>) {
     for (const watch of device.watches.values()) {
       const session=sessions.get(watch.session)
       if (!canSeeSession(device,watch.userId,session) || watch.writable!==canOperateSession(device,watch.userId,session)) watch.end()
+      else if (device.approvals && !session?.question && watch.answerableQuestion)
+        showApproval(watch,{type:'question',pending:null})
     }
   }
   if (typeof msg.id !== 'string') return
@@ -471,7 +508,16 @@ function receive(device: Device, msg: Record<string, unknown>) {
   }
   if (msg.type==='model-response') {
     const pending=device.modelQueries.get(msg.id)
-    if (pending && (pending.archive || device.sessions.has(pending.session))) pending.finish(msg.result)
+    if (!pending || (!pending.archive && !device.sessions.has(pending.session))) return
+    if (device.plugin==='va-harness') {
+      if (!device.approvals || !pending.approval) return
+      if (typeof msg.result!=='boolean') return pending.finish()
+      if (msg.result) for (const watch of device.watches.values()) {
+        if (watch.session===pending.session && watch.answerableQuestion===pending.approval)
+          showApproval(watch,{type:'question',pending:null})
+      }
+    }
+    pending.finish(msg.result)
     return
   }
   if (msg.type==='history-response') {
@@ -546,7 +592,12 @@ function receive(device: Device, msg: Record<string, unknown>) {
   if (msg.type === 'frame') {
     const watch = device.watches.get(msg.id)
     if (!watch || !device.sessions.has(watch.session)) return
-    const frame = readFrame(msg.frame)
+    const frame = readFrame(msg.frame,device.plugin)
+    // An invalid replacement or an end-of-turn frame also expires a displayed VAH card.
+    if (device.approvals && watch.answerableQuestion && (
+      (!frame && object(msg.frame).type==='question') || frame?.type==='state' ||
+      frame?.type==='owner-action' || frame?.type==='desktop-action'
+    )) showApproval(watch,{type:'question',pending:null})
     if (!frame) return
     if (frame.type==='subagents' && !device.subagents) return
     if (watch.branch) {
@@ -555,6 +606,12 @@ function receive(device: Device, msg: Record<string, unknown>) {
       return
     }
     if (frame.type==='subagent-unavailable') return
+    if (device.plugin==='va-harness' && frame.type==='question') {
+      const session=device.sessions.get(watch.session)
+      if (!device.approvals || watch.userId!==device.userId || !watch.writable || !session || session.readOnly) return
+      if (frame.pending && (!session.question || session.questionAccess!=='owner')) return
+      return showApproval(watch,frame)
+    }
     if (frame.type==='question') {
       if (!canOperateSession(device,watch.userId,device.sessions.get(watch.session))) {
         watch.answerableQuestion=undefined
@@ -735,12 +792,14 @@ export function installAgentConnector(server: Server, encryptedPaths: readonly s
           sessionChanges:msg.sessionChanges===true,steer:msg.steer===true,chatImages:msg.chatImages===true,chatFiles:msg.chatFiles===true,chatFileInfo:msg.chatFileInfo===true,renameChat:msg.renameChat===true,archiveChat:msg.archiveChat===true,
           queueDock:msg.queueDock===true,slashCommands:msg.slashCommands===true,queueEdit:msg.queueEdit===true,
           stopChat:msg.stopChat===true,
+          approvals:plugin==='va-harness' && msg.workspace===defaultScope && msg.approvals===true,
           forkChat:msg.forkChat===true,commandQueries:new Map(),forkQueries:new Map() }
         const key = deviceKey(device.workspace, device.routeId)
         devices.get(key)?.ws.close(4001, 'replaced')
         devices.set(key, device)
         if (!await readScope(device.workspace,device,instance?.id)) { ws.close(1008);return }
-        tell(device, { type: 'welcome', v: 1, catalogPages: true, teamResultAck:true, longText:true })
+        tell(device, { type: 'welcome', v: 1, catalogPages: true, teamResultAck:true, longText:true,
+          ...(device.approvals ? {approvals:true} : {}) })
       } catch { ws.close(1008) }
     })
   })
@@ -993,7 +1052,7 @@ export class AgentConversationsController {
   async pending(@Req() req:WorkspaceRequest,@Param('workspace') workspace?:string) {
     const access=await chatAccess(req,workspace)
     const candidates=onlineCandidates(access,workspace).filter(device=>
-      (workspace || device.userId===access.userId) && chatProvider(device.plugin).capabilities.questions)
+      (workspace || device.userId===access.userId) && chatCapabilities(device).questions)
     // Skip idle routes, but verify all their scopes together when any scope has a question.
     const routes=new Set<string>()
     for (const device of candidates) {
@@ -1147,6 +1206,20 @@ export class AgentConversationsController {
     const archiving=update && 'archive' in update
     if (update && !readingAttachment && !canOperateSession(device,userId,device.sessions.get(session)))
       throw new ForbiddenException('此 Agent 工作区只读')
+    let approval:string|undefined
+    if (device.plugin==='va-harness') {
+      if (!device.approvals || !update || !('question' in update))
+        throw new ConflictException('当前 VAH 连接不支持此操作')
+      if (userId!==device.userId || workspace!==defaultScope) throw new ForbiddenException('仅本人可处理 VAH 审批')
+      if (!approvalAnswer(update.question.answers)) throw new BadRequestException('请选择允许一次或拒绝')
+      approval=update.question.id
+      const entry=device.sessions.get(session)
+      if (!entry?.question || entry.questionAccess!=='owner' ||
+          !Array.from(device.watches.values()).some(watch=>watch.session===session && watch.userId===userId &&
+            watch.writable && watch.answerableQuestion===approval) ||
+          Array.from(device.modelQueries.values()).some(query=>query.approval===approval))
+        throw new ConflictException('审批已结束或已变更，请检查当前会话')
+    }
     if (renaming && !device.renameChat) throw new ConflictException('请更新 DSH 插件后重命名会话')
     if (renaming && !canRenameChat(device,access)) throw new ForbiddenException('重命名工作空间会话需要管理员或维护权限')
     if (archiving && userId!==device.userId) throw new ForbiddenException('仅设备所有者可以归档 DSH 会话')
@@ -1177,7 +1250,7 @@ export class AgentConversationsController {
         device.modelQueries.delete(requestId)
         resolve(value)
       }
-      device.modelQueries.set(requestId,{session,archive:archiving,finish})
+      device.modelQueries.set(requestId,{session,archive:archiving,approval,finish})
       if (!tell(device,{type:update && 'question' in update?'question-request':'model-request',id:requestId,session,...change,owner:userId===device.userId})) finish()
     })
     if (archiving && object(result).archived===true) {
@@ -1192,7 +1265,7 @@ export class AgentConversationsController {
     if (renaming && !canRenameChat(device,current.access)) throw new ForbiddenException('重命名权限已变更')
     if (result===undefined) throw new HttpException(renaming?'DSH 未确认新标题，请刷新会话列表':
       readingAttachment?'DSH 未返回附件，请稍后重试':
-      update && 'question' in update?'DSH 未确认回答，请重连后查看问题状态':'DSH 未确认模型请求，请刷新后重试',HttpStatus.GATEWAY_TIMEOUT)
+      update && 'question' in update?chatProvider(device.plugin).label+' 未确认回答，请重连后查看问题状态':'DSH 未确认模型请求，请刷新后重试',HttpStatus.GATEWAY_TIMEOUT)
     return {result,canChange:configurable && canChangePermissions(device,userId,device.sessions.get(session))}
   }
 

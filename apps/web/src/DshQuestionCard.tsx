@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { Alert, Button, Checkbox, Input, Radio, Space } from 'antd'
 
-export type DshQuestion = {id:string;kind?:'approval'|'plan-review'|'question';items:{id:string;question:string;header?:string;detail?:string;
+export type DshQuestion = {id:string;kind?:'approval'|'plan-review'|'question';ownerOnly?:boolean;items:{id:string;question:string;header?:string;detail?:string;
   fixed?:boolean;multiSelect?:boolean;options?:{label:string;description?:string}[]}[]}
-type Answer = {id:string; selected:string[]; custom:string}
+export type Answer = {id:string; selected:string[]; custom:string}
 
-export function DshQuestionCard({card,connected,submit}:{card:DshQuestion;connected:boolean;
+export function DshQuestionCard({card,connected,submit,vah=false}:{card:DshQuestion;connected:boolean;vah?:boolean;
   submit:(answers:Answer[])=>Promise<unknown>}) {
   const [index,setIndex]=useState(0)
   const [answers,setAnswers]=useState<Answer[]>(()=>card.items.map(q=>({id:q.id,selected:[],custom:''})))
@@ -24,8 +24,10 @@ export function DshQuestionCard({card,connected,submit}:{card:DshQuestion;connec
   }
   const label=card.kind==='approval'?'等待你审批':card.kind==='plan-review'?'等待审核计划':'等待你回答'
   return <section className="dsh-user-question" aria-label={label}>
-    <small>{label} · {index+1}/{card.items.length}</small>
-    <strong>{item.question}</strong>{item.detail && <p style={{whiteSpace:'pre-wrap'}}>{item.detail}</p>}
+    <small>{label} · {vah?'VAH · 仅本次 MCP 调用':(index+1)+'/'+card.items.length}</small>
+    <strong>{item.question}</strong>
+    {vah ? <pre className="vah-approval-detail" tabIndex={0} aria-label="MCP 调用详情">{item.detail}</pre>
+      : item.detail && <p style={{whiteSpace:'pre-wrap'}}>{item.detail}</p>}
     <fieldset disabled={busy || !connected}>
       {item.options?.map(option=>{
         const Control=item.multiSelect?Checkbox:Radio

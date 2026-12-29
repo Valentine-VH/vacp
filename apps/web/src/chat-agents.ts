@@ -26,12 +26,15 @@ export const chatStorageKey=(route:string)=>route.replace(/^((?:workspaces\/[^/]
 export function agentCapabilities(agent:ChatAgent):ChatCapabilities {
   const base=chatProvider(agent.plugin).capabilities
   const offered=agent.capabilities
-  if(!offered)return base
+  // Older VAH servers never negotiated remote approvals. DSH predates the capabilities field.
+  const questions=agent.plugin==='va-harness' ? agent.own===true && offered?.questions===true
+    : base.questions && offered?.questions!==false
+  if(!offered)return {...base,questions}
   const limit=offered.maxLength
   return {
     maxLength:typeof limit==='number' && Number.isSafeInteger(limit) && limit>0?Math.min(limit,base.maxLength):base.maxLength,
     queue:base.queue && offered.queue!==false,attachments:base.attachments && offered.attachments!==false,
-    questions:base.questions && offered.questions!==false,subagents:base.subagents && offered.subagents!==false,
+    questions,subagents:base.subagents && offered.subagents!==false,
     statusRefresh:base.statusRefresh && offered.statusRefresh!==false,contiguousHistory:base.contiguousHistory,
   }
 }

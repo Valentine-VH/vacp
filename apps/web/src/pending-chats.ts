@@ -17,6 +17,7 @@ export function pendingChatRows(items:PendingChat[],agents:ChatAgentOption[],wor
     const group=option.agent.groups.find(g=>g.id===item.group)
     const scope=item.scope??workspace
     if(!group || !scope || (workspace && scope!==workspace))return []
+    if(option.agent.plugin==='va-harness' && scope!=='default')return []
     if(option.agent.own===false && (!workspace || group.memberAccess==='read'))return []
     const key=JSON.stringify([item.deviceId,scope,item.id])
     if(seen.has(key))return []

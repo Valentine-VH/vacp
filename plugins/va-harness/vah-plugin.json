@@ -3,7 +3,7 @@
   "id": "vacp",
   "name": "VACP 模型与对话同步",
   "version": "0.0.1",
-  "build": 4,
+  "build": 5,
   "files": ["index.mjs", "client.mjs", "transport.mjs", "chat.mjs"],
   "capabilities": ["commands", "models"]
 }

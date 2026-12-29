@@ -33,6 +33,39 @@ test("Chat selects a same-origin connector after workspace discovery and accepts
   }
 })
 
+test("only a new personal VAH relay and an explicit server acknowledgement enable approvals", async t => {
+  const ctx = context()
+  ctx.saved = { v: 1, server: "http://127.0.0.1:45670", user: { id: randomUUID(), email: "owner@example.test" },
+    accountToken: "vacp_va_account_" + "a".repeat(43), expiresAt: new Date(Date.now() + 60000).toISOString() }
+  const original = globalThis.WebSocket
+  t.after(() => { globalThis.WebSocket = original })
+  for (const [scope, requested, acknowledged, expected] of [
+    ["default", true, true, true], ["default", undefined, true, false],
+    ["default", true, undefined, false], ["default", true, "true", false], [randomUUID(), true, true, false],
+  ]) {
+    let hello, active
+    globalThis.WebSocket = class extends EventTarget {
+      static OPEN = 1
+      readyState = 1
+      constructor() {
+        super()
+        queueMicrotask(() => this.dispatchEvent(new Event("open")))
+      }
+      send(data) {
+        hello = JSON.parse(data)
+        const packet = { type: "welcome", v: 1, approvals: acknowledged }
+        this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(packet) }))
+      }
+      close() {}
+    }
+    const stop = new AbortController()
+    await plugin.chat(ctx).connect({ scope, instanceId: randomUUID(), signal: stop.signal, approvals: requested,
+      ready(_send, enabled) { active = enabled; stop.abort() }, receive() {} })
+    assert.equal(hello.approvals, scope === "default" && requested ? true : undefined)
+    assert.equal(active, expected)
+  }
+})
+
 test("chat bindings require the same account, origin, space and model even across logins", () => {
   const ctx = context()
   const server = "https://service.example.test", space = randomUUID(), user = randomUUID()
