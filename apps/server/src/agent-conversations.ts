@@ -787,6 +787,30 @@ async function getDevice(req: WorkspaceRequest, workspace: string, id: string, s
   return {device,userId:access.userId,access}
 }
 
+// Capture a grant for one project. Revalidate the connector and each session
+// before a batch leaves the server and again before returning the analysis.
+export async function openInsightSource(req:WorkspaceRequest, user:string, scope:string,
+  id:string, group:string, sessions:string[]) {
+  const {device}=await getDevice(req,scope,id)
+  async function check() {
+    const current=await getDevice(req,scope,id)
+    const project=visibleGroups(device,user).find(g=>g.id===group)
+    if (current.device!==device || current.userId!==user || !project ||
+      (device.userId!==user && memberAccess(project)!=='operate'))
+      throw new ForbiddenException('此工作区未授权提炼会话')
+    return sessions.map(key=>{
+      const row=device.sessions.get(key)
+      if (!row || !row.groups.includes(group) || (device.userId!==user && row.readOnly))
+        throw new ForbiddenException('会话已移除或不可操作')
+      return row.title
+    })
+  }
+  const titles=await check()
+  const chat=new AgentConversationsController()
+  return {titles,plugin:device.plugin??'dsh',check,
+    page:(session:string,before?:number)=>chat.history(req,scope,id,session,before?.toString(),'48','12')}
+}
+
 // Each pass shares only in-flight lookups. Never reuse a successful login across credentials or ticks.
 type Listener = {req:WorkspaceRequest; device:Device; watch:Watch; heartbeat():void; end():void; checking?:boolean}
 const listeners=new Set<Listener>()

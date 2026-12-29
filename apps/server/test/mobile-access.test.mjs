@@ -7,6 +7,17 @@ import { isMobileRequest, mobilePrefix, mobileRoute, rewriteMobileUrl } from '..
 const workspace = 'fc104269-659d-43c2-9fc5-6f4d1a51c69e'
 const room = 'f26f308c-5825-4d98-99ac-fd109a485801'
 
+test('conversation insights allow only private operations or workspace-scoped draft review',()=>{
+  const path='workspaces/'+workspace+'/conversation-insights'
+  for(const [method,route] of [['GET',path],['GET',path+'/notes'],['GET',path+'/notes/'+room],
+    ['POST',path+'/analyze'],['POST',path+'/notes'],['DELETE',path+'/notes/'+room],
+    ['GET',path+'/skills/'+room],['POST',path+'/share'],['POST','conversation-insights/analyze']])
+    assert.equal(mobileRoute(method,mobilePrefix+'app/'+route),'/api/v1/'+route)
+  for(const [method,route] of [['GET',path+'/analyze'],['POST','conversation-insights/share'],
+    ['DELETE',path+'/skills/'+room],['POST',path+'/publish'],['GET',path+'/notes?user='+room]])
+    assert.equal(mobileRoute(method,mobilePrefix+'app/'+route),undefined)
+})
+
 test('mobile Chat, Team and device requests use existing workspace handlers', () => {
   const routes = [
     ['POST', 'workspaces'],

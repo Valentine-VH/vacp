@@ -182,6 +182,17 @@ export async function migrateIdentity() {
       id uuid PRIMARY KEY, workspace_id uuid NOT NULL REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
       name text NOT NULL, description text NOT NULL, content text NOT NULL, UNIQUE(workspace_id,name)
     );
+    CREATE TABLE IF NOT EXISTS vacp_conversation_notes (
+      id uuid PRIMARY KEY, workspace_id uuid REFERENCES vacp_workspaces(id) ON DELETE CASCADE,
+      user_id uuid NOT NULL REFERENCES vacp_users(id) ON DELETE CASCADE,
+      kind text NOT NULL CHECK(kind IN ('skill','experience','summary')),
+      name text NOT NULL, description text NOT NULL, content text NOT NULL,
+      reason text NOT NULL, sources jsonb NOT NULL, match_id uuid REFERENCES vacp_skills(id) ON DELETE SET NULL,
+      fingerprint text NOT NULL, updated_at timestamptz(3) NOT NULL DEFAULT clock_timestamp()
+    );
+    CREATE INDEX IF NOT EXISTS vacp_notes_owner ON vacp_conversation_notes(user_id,workspace_id,updated_at DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS vacp_notes_unique ON vacp_conversation_notes
+      (user_id,COALESCE(workspace_id,'00000000-0000-0000-0000-000000000000'::uuid),fingerprint);
     CREATE TABLE IF NOT EXISTS vacp_skill_releases (
       id uuid PRIMARY KEY, skill_id uuid NOT NULL REFERENCES vacp_skills(id) ON DELETE CASCADE,
       version text NOT NULL, name text NOT NULL, description text NOT NULL, content text NOT NULL,

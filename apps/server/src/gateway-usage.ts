@@ -11,6 +11,29 @@ function tokenCount(value: unknown) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 2147483647 ? value : undefined
 }
 
+export function gatewayTokens(report?: Record<string,unknown>): Tokens | undefined {
+  if (!report) return
+  const input = tokenCount(report.prompt_tokens) ?? tokenCount(report.input_tokens)
+  const output = tokenCount(report.completion_tokens) ?? tokenCount(report.output_tokens)
+  const total = tokenCount(report.total_tokens) ?? (input !== undefined && output !== undefined ? input + output : undefined)
+  if (total !== undefined) return { input: input ?? 0, output: output ?? 0, total }
+}
+
+export function recordGatewayUsage(route: Attribution, started: Date, failed: boolean, cancelled: boolean, usage?: Tokens) {
+  return pool.query(`
+    INSERT INTO vacp_gateway_usage_hourly AS usage
+      (workspace_id,bucket,model,user_id,use_case,requests,failed,cancelled,reported,input_tokens,output_tokens,total_tokens)
+    VALUES($1,date_trunc('hour',$2::timestamptz,'UTC'),$3,$4,$5,1,$6,$7,$8,$9,$10,$11)
+    ON CONFLICT(workspace_id,bucket,model,user_id,use_case) DO UPDATE SET
+      requests=usage.requests+1, failed=usage.failed+EXCLUDED.failed, cancelled=usage.cancelled+EXCLUDED.cancelled,
+      reported=usage.reported+EXCLUDED.reported,input_tokens=usage.input_tokens+EXCLUDED.input_tokens,
+      output_tokens=usage.output_tokens+EXCLUDED.output_tokens,total_tokens=usage.total_tokens+EXCLUDED.total_tokens
+  `, [route.workspace_id,started,route.alias,route.user_id,route.use_case,
+    Number(failed),Number(cancelled && !failed),
+    Number(Boolean(usage)),usage?.input ?? 0,usage?.output ?? 0,usage?.total ?? 0])
+    .catch(error => logger.warn('Could not record model gateway usage (' + (error?.code ?? 'unknown') + ')'))
+}
+
 export function trackGatewayUsage(response: ServerResponse, route: Attribution, abort: AbortController) {
   const started = new Date()
   let usage: Tokens | undefined
@@ -21,12 +44,7 @@ export function trackGatewayUsage(response: ServerResponse, route: Attribution, 
     try {
       const parsed = JSON.parse(json)
       if (parsed?.error) failed = true
-      const report = parsed?.usage
-      if (!report) return
-      const input = tokenCount(report.prompt_tokens) ?? tokenCount(report.input_tokens)
-      const output = tokenCount(report.completion_tokens) ?? tokenCount(report.output_tokens)
-      const total = tokenCount(report.total_tokens) ?? (input !== undefined && output !== undefined ? input + output : undefined)
-      if (total !== undefined) usage = { input: input ?? 0, output: output ?? 0, total }
+      usage = gatewayTokens(parsed?.usage) ?? usage
     } catch {
       // Ignore unknown envelopes and SSE markers such as [DONE].
     }
@@ -35,18 +53,7 @@ export function trackGatewayUsage(response: ServerResponse, route: Attribution, 
   function record(cancelled: boolean) {
     if (settled) return
     settled = true
-    void pool.query(`
-      INSERT INTO vacp_gateway_usage_hourly AS usage
-        (workspace_id,bucket,model,user_id,use_case,requests,failed,cancelled,reported,input_tokens,output_tokens,total_tokens)
-      VALUES($1,date_trunc('hour',$2::timestamptz,'UTC'),$3,$4,$5,1,$6,$7,$8,$9,$10,$11)
-      ON CONFLICT(workspace_id,bucket,model,user_id,use_case) DO UPDATE SET
-        requests=usage.requests+1, failed=usage.failed+EXCLUDED.failed, cancelled=usage.cancelled+EXCLUDED.cancelled,
-        reported=usage.reported+EXCLUDED.reported,input_tokens=usage.input_tokens+EXCLUDED.input_tokens,
-        output_tokens=usage.output_tokens+EXCLUDED.output_tokens,total_tokens=usage.total_tokens+EXCLUDED.total_tokens
-    `, [route.workspace_id,started,route.alias,route.user_id,route.use_case,
-      Number(failed || (!cancelled && response.statusCode >= 400)),Number(cancelled && !failed),
-      Number(Boolean(usage)),usage?.input ?? 0,usage?.output ?? 0,usage?.total ?? 0])
-      .catch(error => logger.warn('Could not record model gateway usage (' + (error?.code ?? 'unknown') + ')'))
+    void recordGatewayUsage(route, started, failed || (!cancelled && response.statusCode >= 400), cancelled, usage)
   }
 
   function close() {

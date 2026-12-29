@@ -13,6 +13,7 @@ import { AgentPluginConfigController, AgentPluginProfilesController } from './ag
 import { AgentTeamsController } from './agent-teams.js'
 import { AgentPluginModelsController, ModelGatewayAdminController, ModelGatewayController } from './model-gateway.js'
 import { AgentConversationsController } from './agent-conversations.js'
+import { ConversationInsightsController } from './conversation-insights.js'
 import { AppConnectionsController, MobileAuthController } from './mobile-auth.js'
 import { ClientLoginCodesController } from './client-login-codes.js'
 
@@ -47,7 +48,7 @@ export class McpModule {}
 export class AgentPluginsModule {}
 
 /** Team 房间与 DSH 原会话续聊。 */
-@Module({ controllers: [AgentTeamsController, AgentConversationsController] })
+@Module({ controllers: [AgentTeamsController, AgentConversationsController, ConversationInsightsController] })
 export class ChatModule {}
 
 @Controller()

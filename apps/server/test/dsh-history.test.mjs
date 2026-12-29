@@ -215,6 +215,26 @@ test('history pagination relays one backwards page per request', {
       assert.equal(page.hasMore,start!==1)
       cursor=String(page.before)
     }
+    // Select two non-adjacent turns across multiple pages of the host's history.
+    const insights=new (await import('../dist/conversation-insights.js')).ConversationInsightsController()
+    hostLimit=6
+    const summary=await insights.analyze(req,space,{scope:space,device,group:'shared',mode:'summary',
+      sessions:[{id:'one',seqs:[7,8,21,22]}]})
+    const [draft]=summary.candidates
+    assert.equal(draft.kind,'summary')
+    assert.match(draft.content,/问题3/)
+    assert.match(draft.content,/回答10/)
+    assert.doesNotMatch(draft.content,/问题4|回答9|回答11/)
+    assert.deepEqual(draft.sources.map(s=>[s.plugin,s.session,s.from,s.to]),[['dsh','one',7,22]])
+    assert.deepEqual(draft.sources[0].seqs,[7,8,21,22])
+    const saved=await insights.save(req,space,draft)
+    assert.deepEqual((await insights.note(req,space,saved.id)).sources,draft.sources)
+    const selection={scope:space,device,group:'shared',mode:'summary',sessions:[{id:'one',seqs:[7,99]}]}
+    await assert.rejects(insights.analyze(req,space,selection),{status:409})
+    await assert.rejects(insights.analyze(req,space,{...selection,group:'not-shared'}),{status:403})
+    await assert.rejects(insights.analyze(req,space,{...selection,scope:randomUUID()}),{status:403})
+    await assert.rejects(insights.analyze(req,space,{...selection,mode:'discover',sessions:[{id:'one'},{id:'one'}]}),{status:400})
+    hostLimit=48
     // Exercise the 600 KiB file below and above the configured cap, independent of deployment defaults.
     await pool.query('UPDATE vacp_file_relay_settings SET enabled=true, download_kib=512 WHERE singleton')
     const download=await chat.downloadFile(req,space,device,'one','6','0')

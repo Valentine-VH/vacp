@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Segmented } from 'antd'
 import AgentConversations from './AgentConversations'
+import { InsightLibrary } from './ConversationInsights'
 import { AgentTeams } from './mobile/secondary-pages'
 import { DesktopChatWorkbench } from './components/chat/ChatPanel'
 import { useWorkbench, type Api, type User } from './mobile/transport'
@@ -13,8 +14,9 @@ export default function ChatWorkbench({workspace,user,api,initialDevice,initialD
 }) {
   const [mode,setMode]=useState<'agent'|'members'>('agent')
   const {compact}=useWorkbench()
-  const channelSwitch=workspace && <Segmented className="chat-channel-switch" aria-label="Chat 会话类型" value={mode} onChange={setMode}
-    options={[{label:'Agent 会话',value:'agent'},{label:'成员私聊',value:'members'}]}/>
+  const channelSwitch=<>{workspace && <Segmented className="chat-channel-switch" aria-label="Chat 会话类型" value={mode} onChange={setMode}
+    options={[{label:'Agent 会话',value:'agent'},{label:'成员私聊',value:'members'}]}/>}
+    <InsightLibrary key={workspace?.id} api={api} workspace={workspace?.id}/></>
   const conversations=workspace && mode==='members'
       ? <AgentTeams key={workspace.id} workspaceId={workspace.id} userId={user.id} userName={user.nickname??user.email}
           memberChatsOnly writable={workspace.role!=='viewer'} canManage={false} api={api} feed={feed}/>

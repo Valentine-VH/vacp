@@ -1,0 +1,24 @@
+.desktop-chat-controls:has(.insight-library) { grid-template-columns: 1fr auto; }
+.desktop-chat-controls .insight-library { grid-area: 1 / 2; justify-self: end; color: var(--console-muted); }
+.desktop-chat-controls:has(.insight-library) .chat-channel-switch { grid-column: 1 / -1; }
+.insight-modal { top: 5vh; padding-bottom: 5vh; }
+.insight-modal .ant-modal-body { padding-top: 8px; }
+.insight-modal .ant-select { width: 100%; min-width: 0; }
+.insight-modal small { color: var(--ant-color-text-secondary, #667085); font-size: 13px; line-height: 1.6; }
+.insight-rows { display: flex; flex-direction: column; gap: 8px; max-height: 48dvh; overflow: auto; padding: 2px; }
+.insight-rows .ant-checkbox-wrapper { padding: 8px; overflow-wrap: anywhere; white-space: pre-line; align-items: start; }
+.insight-rows .ant-checkbox-wrapper:hover, .insight-row:hover { background: var(--ant-color-fill-quaternary, rgb(128 128 128 / 7%)); }
+.insight-saved { display: flex; align-items: center; gap: 6px; }
+.insight-row {
+  flex: 1; display: flex; flex-direction: column; gap: 6px; padding: 12px;
+  overflow-wrap: anywhere; min-width: 0; text-align: left; cursor: pointer; background: transparent;
+  font: inherit; color: inherit; border: 1px solid var(--ant-color-border-secondary, #dfe5eb); border-radius: 8px;
+}
+.insight-row .anticon-right { font-size: 11px; }
+.insight-modal .ant-tag { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 520px) {
+  .insight-modal { top: 12px; padding-bottom: 12px; }
+  .insight-modal .ant-modal-container { padding: 16px; }
+  .insight-modal .ant-modal-title { padding-right: 28px; }
+  .insight-rows { max-height: 38dvh; }
+}

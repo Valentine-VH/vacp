@@ -3,6 +3,7 @@ import { sha256 } from 'js-sha256'
 import type { ChatReceipt } from './mobile/chat-drafts'
 import { refreshVisibleStatuses } from './dsh-status-refresh'
 import { DshQuestionCard, type DshQuestion } from './DshQuestionCard'
+import { InsightActions } from './ConversationInsights'
 import {usePageVisible} from './usePageVisible'
 import {usePolling} from './usePolling'
 import { playPetCompletion, useNativeBack, useServiceRecovering } from '@vacp/mobile-ui'
@@ -550,6 +551,8 @@ function ScopedChat({source,workspaceId,deviceHeading,userId,agent,api,initialSe
       {compact && !recovering && error && <Alert type="error" title={error} showIcon />}
       {compact && creationError && <Alert type="warning" title={creationError} showIcon />}
       {channel ? <Conversation key={channel} channel={channel} userId={userId} online={Boolean(session && sessionAvailable(session))}
+        insights={session && {workspace:session.scope==='default'?workspaceId:session.scope,
+          current:session,catalogue:catalogue?.sessions??[],own:device.own===true}}
         target={{kind:'chat',deviceId,group:threadGroup,id:selectedSession,view:source===scopePath('default')?'mine':'space'}}
         agent={agent}
         writable={session?.writable!==false} modelPicker={session?.modelPicker===true} canChangePermissions={session?.canChangePermissions}
@@ -724,7 +727,8 @@ function DshDraftComposer({ drafts, channel, commands = [], openModel, onEmptyCh
 }))
 
 function Conversation({ channel, target, userId, online, api, fileRelay, title, groupName, agent, conversations, onAccepted, writable, modelPicker, canChangePermissions, queueDock, queueEdit, slashCommands, stop, steer, chatImages, onRename,onArchive,onFork,
-  mobileThreadOpen, onMobileBack,sessionChanges,blank }: {
+  mobileThreadOpen, onMobileBack,sessionChanges,blank,insights }: {
+  insights?:{workspace?:string;current:Session;catalogue:Session[];own:boolean}
   blank?:boolean
   sessionChanges:boolean
   target:ChatTarget
@@ -1513,6 +1517,8 @@ function Conversation({ channel, target, userId, online, api, fileRelay, title, 
       {streamRecovering && <ChatReconnect attempt={streamAttempt} onRetry={()=>retryStream(n=>n+1)}/>}
       {!compact && showConnection && <Tag color={connectedToSession ? 'green' : 'orange'}>{connectionLabel}</Tag>}
       {!writable && <Tag>只读</Tag>}
+      {insights && <InsightActions key={JSON.stringify([insights.workspace,insights.current.group])}
+        {...insights} user={userId} device={agent.value} groupName={groupName} messages={messages} online={online} api={api}/>}
       {onRename && <Button size="small" type="text" icon={<EditOutlined/>} aria-label="重命名会话" title="重命名会话"
         disabled={!connectedToSession} onClick={()=>{setRenameError('');setRename(editableTitle)}}>{compact?null:'重命名'}</Button>}
       {onArchive && <Button size="small" type="text" icon={<InboxOutlined/>} aria-label="归档会话" title="归档会话"

@@ -1,5 +1,5 @@
 import { probeModel } from './gateway-probe.js'
-import { All, BadGatewayException, BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Header, HttpCode, Logger, NotFoundException, Param, Patch, Post, Put, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common'
+import { All, BadGatewayException, BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Header, HttpCode, HttpException, Logger, NotFoundException, Param, Patch, Post, Put, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common'
 import type { FastifyAdapter } from '@nestjs/platform-fastify'
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
@@ -10,7 +10,7 @@ import { field, uuid } from './identity.js'
 import { requireWorkspaceAccess, type WorkspaceRequest } from './workspace-access.js'
 import { accountHash, type PluginRequest } from './agent-plugin-sessions.js'
 import { configureUpstream, upstreamRequest, type UpstreamSecret } from './gateway-target.js'
-import { gatewayUsage, trackGatewayUsage } from './gateway-usage.js'
+import { gatewayTokens, gatewayUsage, recordGatewayUsage, trackGatewayUsage } from './gateway-usage.js'
 import { digest, localEncryptionKey } from './crypto.js'
 const gatewayLogger = new Logger('ModelGateway')
 
@@ -625,6 +625,103 @@ const workspaceSession = `
   WHERE s.token_hash=$1 AND s.account_id IS NOT NULL AND s.revoked_at IS NULL AND s.expires_at>now()
 `
 const workspacePluginRpm = 60
+// Chat and session analysis share a workspace member's allowance. The caller's
+// candidate CTE must already have verified the membership and enabled route.
+const admitWorkspaceMember = `
+  INSERT INTO vacp_gateway_plugin_rate AS rate(workspace_id,user_id,minute_bucket,minute_count)
+  SELECT workspace_id,user_id,date_trunc('minute',statement_timestamp()),1 FROM candidate
+  ON CONFLICT(workspace_id,user_id) DO UPDATE
+  SET minute_bucket=EXCLUDED.minute_bucket,
+    minute_count=CASE WHEN rate.minute_bucket=EXCLUDED.minute_bucket THEN rate.minute_count+1 ELSE 1 END
+  WHERE rate.minute_bucket<EXCLUDED.minute_bucket OR
+    (rate.minute_bucket=EXCLUDED.minute_bucket AND rate.minute_count<$3)
+  RETURNING workspace_id,user_id
+`
+
+const analysisRoute = `
+  SELECT r.id,r.workspace_id,r.alias,r.upstream_id,r.upstream_model,r.max_output_tokens,m.user_id
+  FROM vacp_gateway_routes r
+  JOIN vacp_members m ON m.workspace_id=r.workspace_id AND m.user_id=$2 AND m.role<>'viewer'
+  WHERE r.workspace_id=$1 AND r.enabled
+  ORDER BY r.is_default DESC,r.alias LIMIT 1
+`
+const runningAnalyses = new Set<string>()
+
+export async function analysisModel(workspace:string,userId:string) {
+  const {rows:[route]}=await pool.query<{id:string;alias:string}>(
+    `SELECT id,alias FROM (${analysisRoute}) r`, [workspace,userId])
+  return route ?? null
+}
+
+export async function runAnalysisModel(workspace:string,userId:string,routeId:string,
+  messages:{role:'system'|'user';content:string}[]):Promise<string> {
+  if (!uuid.test(routeId)) throw new BadRequestException('提炼模型无效')
+  if (!messages.length || Buffer.byteLength(JSON.stringify(messages)) > 96*1024)
+    throw new BadRequestException('提炼内容为空或过长，请调整会话范围')
+  const key=(workspace+'/'+userId).toLowerCase()
+  if (runningAnalyses.has(key)) throw new HttpException('已有提炼任务进行中，请稍后再试',429)
+  runningAnalyses.add(key)
+  try {
+    // Never silently switch to a different route after the user saw the preview.
+    const {rows:[result]}=await pool.query<{available:boolean;route:GatewayCall|null}>(`
+      WITH candidate AS (
+        SELECT r.*,u.base_url,u.secret_cipher,'会话提炼' AS use_case FROM (${analysisRoute}) r
+        JOIN vacp_gateway_upstreams u ON u.id=r.upstream_id AND u.workspace_id=r.workspace_id
+        WHERE r.id=$4
+      ), admitted AS (${admitWorkspaceMember})
+      SELECT EXISTS(SELECT 1 FROM candidate) AS available,
+        (SELECT to_jsonb(c) FROM candidate c JOIN admitted a USING(workspace_id,user_id)) AS route
+    `,[workspace,userId,workspacePluginRpm,routeId])
+    if (!result.available) throw new ForbiddenException('提炼模型或权限已变更，请刷新后重试')
+    if (!result.route) throw new HttpException('工作空间成员调用过于频繁，请稍后再试',429)
+    return await completeAnalysis(result.route,messages)
+  } finally { runningAnalyses.delete(key) }
+}
+
+async function completeAnalysis(route:GatewayCall,messages:{role:'system'|'user';content:string}[]) {
+  const started=new Date()
+  const stop=new AbortController()
+  const signal=AbortSignal.any([stop.signal,AbortSignal.timeout(90_000)])
+  let failed=true
+  let tokens:ReturnType<typeof gatewayTokens>
+  try {
+    const {url,headers,dispatcher}=upstreamRequest(route.base_url,openSecret(route))
+    const request={method:'POST',redirect:'error',headers,dispatcher,signal,body:JSON.stringify({
+      model:route.upstream_model,messages,stream:false,max_tokens:Math.min(route.max_output_tokens,4096),
+    })} as const
+    const response=await fetch(url,request)
+    if (response.status===429) throw new HttpException('提炼模型限流或额度不足，请稍后再试',429)
+    if (!response.ok) {
+      if (response.status<500 && await contextLimitError(response))
+        throw new BadRequestException('超出模型上下文限制，请缩小会话范围')
+      throw new BadGatewayException('提炼模型请求失败，请检查模型配置')
+    }
+    if (!response.body || response.headers.get('content-type')?.split(';')[0]!=='application/json')
+      throw new BadGatewayException('提炼模型未返回 JSON 响应')
+    const chunks:Uint8Array[]=[]
+    let bytes=0
+    for await (const chunk of response.body) {
+      bytes+=chunk.byteLength
+      if (bytes>512*1024) throw new BadGatewayException('提炼模型响应过大')
+      chunks.push(chunk)
+    }
+    const body=JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    tokens=gatewayTokens(body?.usage)
+    const choice=body?.choices?.[0]
+    const content=choice?.message?.content
+    if (choice?.finish_reason==='length') throw new BadGatewayException('模型输出被截断，请缩小范围或调整模型输出上限')
+    if (body?.error || typeof content!=='string' || !content.trim())
+      throw new BadGatewayException('提炼模型未返回有效正文')
+    failed=false
+    return content
+  } catch (error) {
+    if (error instanceof HttpException) throw error
+    throw new BadGatewayException(signal.aborted?'提炼模型响应超时':'提炼模型连接失败或响应无效')
+  } finally {
+    stop.abort()
+    await recordGatewayUsage(route,started,failed,false,tokens)
+  }
+}
 
 function sendError(res:GatewayReply,status:number,message:string,code:string) {
   return res.code(status).send({error:{message,type:status===429?'rate_limit_error':'invalid_request_error',code}})
@@ -682,16 +779,7 @@ export class ModelGatewayController {
           FROM session s JOIN vacp_gateway_routes r ON r.workspace_id=s.workspace_id
           JOIN vacp_gateway_upstreams u ON u.id=r.upstream_id AND u.workspace_id=r.workspace_id
           WHERE r.enabled AND r.alias=$2
-        ), admitted AS (
-          INSERT INTO vacp_gateway_plugin_rate AS rate(workspace_id,user_id,minute_bucket,minute_count)
-          SELECT workspace_id,user_id,date_trunc('minute',statement_timestamp()),1 FROM candidate
-          ON CONFLICT(workspace_id,user_id) DO UPDATE
-          SET minute_bucket=EXCLUDED.minute_bucket,
-            minute_count=CASE WHEN rate.minute_bucket=EXCLUDED.minute_bucket THEN rate.minute_count+1 ELSE 1 END
-          WHERE rate.minute_bucket<EXCLUDED.minute_bucket OR
-            (rate.minute_bucket=EXCLUDED.minute_bucket AND rate.minute_count<$3)
-          RETURNING workspace_id,user_id
-        )
+        ), admitted AS (${admitWorkspaceMember})
         SELECT EXISTS(SELECT 1 FROM session) AS valid,EXISTS(SELECT 1 FROM candidate) AS available,
           (SELECT to_jsonb(c) FROM candidate c JOIN admitted a USING(workspace_id,user_id)) AS route
       `,[auth.hash,input.model,workspacePluginRpm])

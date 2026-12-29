@@ -227,6 +227,18 @@ test("VAH opt-in chat: paired plugin, Pi, Web and mobile follow the same local s
   assert.deepEqual(history.messages.map(m => m.text), ["owner-question", "同步回复 · VAH"])
   assert.deepEqual(await json("mobile/app/" + path + "history", mobile), history)
   await json(path + "history", peer.headers, undefined, 404)
+  const insights = new (await import("../dist/conversation-insights.js")).ConversationInsightsController()
+  const analyze = actor => insights.analyze(actor, space, { scope: space, device: device.id, group: workspaceId,
+    mode: "skill", sessions: [{ id: sessionId }] })
+  const { candidates: [draft], truncated } = await analyze(owner)
+  assert.equal(truncated, false)
+  assert.equal(draft.kind, "skill")
+  assert.match(draft.content, /同步回复 · VAH/)
+  assert.doesNotMatch(draft.content, /private-question|direct-question/)
+  assert.deepEqual(draft.sources.map(s => [s.plugin, s.device, s.group, s.session]),
+    [["va-harness", device.id, workspaceId, sessionId]])
+  // Workspace administration alone grants no access to another member's VAH.
+  await assert.rejects(analyze(peer), error => [403, 404].includes(error.status))
   async function follow(path, headers) {
     const stream = new AbortController()
     streams.add(stream)

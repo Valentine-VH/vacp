@@ -18,6 +18,13 @@ const uuid = '[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}'
 const boardCounts = new RegExp('^app/workspaces/' + uuid + '/agent-teams/board\\?summary=counts$')
 const taskPath = 'workspaces/' + uuid + '/agent-teams/board/tasks/' + uuid
 const taskHistory = new RegExp('^app/' + taskPath + '\\?(?:before=' + uuid + '(?:&reports=summary)?|reports=summary)$')
+const insights='(?:workspaces/'+uuid+'/)?conversation-insights'
+const spaceInsights='workspaces/'+uuid+'/conversation-insights'
+const insightRoutes:Record<string,RegExp>={
+  GET:new RegExp('^(?:'+insights+'(?:/notes(?:/'+uuid+')?)?|'+spaceInsights+'/skills/'+uuid+')$'),
+  POST:new RegExp('^(?:'+insights+'/(?:analyze|notes)|'+spaceInsights+'/share)$'),
+  DELETE:new RegExp('^'+insights+'/notes/'+uuid+'$'),
+}
 const routes: Record<string, RegExp> = {
   GET: new RegExp('^(?:auth/me|workspaces|' + board + '|' + taskPath + '(?:/reports/' + uuid + ')?|' + workspace + '(?:agent|dsh)-conversations/(?:pending|team-hosts)|' + chat + '(?:devices|devices/' + id + '/catalogue|file-relay-settings)|' +
     chat + id + '/' + id + '/(?:stream|history|' + subagentRead + '|changes|model|messages/[0-9a-fA-F-]{36}|images/[0-9]{1,16}/[0-9]{1,2}/preview|files/[0-9]{1,16}/(?:[0-9]|1[01])(?:/(?:preview|info))?)|' + workspace + '(?:projects|agent-plugin-sessions|(?:agent|dsh)-conversations/' + id + '/chat-settings|agent-teams/(?:directory|file-relay-settings|notifications/updates))|' +
@@ -38,7 +45,7 @@ export function mobileRoute(method: string, url: string): string | undefined {
   if (relative === 'auth/devices' && method === 'GET') return url
   if (method === 'GET' && (relative === 'updates/android' || /^updates\/android\/vacp-android-\d{1,6}\.\d{1,6}\.\d{1,6}(?:-b[1-9]\d{0,9})?\.apk$/.test(relative))) return url
   if (/^auth\/devices\/[0-9a-f-]{36}$/i.test(relative) && method === 'DELETE') return url
-  if (!path.startsWith('app/') || !routes[method]?.test(path.slice(4))) return
+  if (!path.startsWith('app/') || (!routes[method]?.test(path.slice(4)) && !insightRoutes[method]?.test(path.slice(4)))) return
   if (query !== undefined) {
     if(method!=='GET' || relative.indexOf('?')!==relative.lastIndexOf('?')) return
     const catalogue=path.endsWith('/catalogue') && /^group=[^&?#]{1,768}$/.test(query)
