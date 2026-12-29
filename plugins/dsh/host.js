@@ -255,6 +255,7 @@ export async function mountRuntime(ctx,replace,runtime={}) {
   async function savedGrant() {
     return (await serviceStore()).active
   }
+  let expiredAddress
   async function writeGrant(active, savedServices) {
     if (!active || active.logoutPending || (consoleBridge && consoleBridge.token!==active.token)) closeConsole()
     if (savedServices===undefined) {
@@ -267,6 +268,7 @@ export async function mountRuntime(ctx,replace,runtime={}) {
     }
     const saved = savedServices
       .filter(service => service.address !== active?.address)
+    expiredAddress=undefined
     if (!active && !saved.length) return ctx.credentials.deleteRecord(credential)
     // DSH validates grant records before serializing them. Optional profile fields must be omitted.
     const definedFields=service=>Object.fromEntries(Object.entries(service??{}).filter(([,value])=>value!==undefined))
@@ -277,6 +279,30 @@ export async function mountRuntime(ctx,replace,runtime={}) {
   async function readAccount() {
     const grant = await savedGrant()
     return grant && !grant.logoutPending ? forConnection(grant) : null
+  }
+  // Called on the account queue. A heartbeat can finish after a login or service switch.
+  async function expireLogin(account) {
+    const grant=await savedGrant()
+    if (!grant || grant.logoutPending || grant.token!==account.token ||
+        grant.address!==(account.serverAddress??account.address) || grant.fingerprint!==account.fingerprint) return
+    // An individual instance can be revoked while another installation still uses this grant.
+    // Forget only the rejected local login, without revoking the account on the server.
+    await writeGrant(null)
+    expiredAddress=grant.address
+    try { await sync(undefined) }
+    finally { releaseTunnel() }
+  }
+  function loggedOutStatus(grant) {
+    if (grant?.logoutPending) return {...loggedOutView,message:'已退出本机，恢复连接后会撤销服务端凭据。'}
+    if (expiredAddress) return {...loggedOutView,presetAddressForLogin:expiredAddress,message:'登录已过期或此实例已关闭，请重新登录。'}
+    return loggedOutView
+  }
+  async function startupWorkspaces(account) {
+    try { return await createVacpClient(account.address).listWorkspaces(account.token) }
+    catch (error) {
+      if (error?.accountRejected) await expireLogin(account)
+      throw error
+    }
   }
   ctx.effect(()=>ctx.webServer.register({
     kind:'exact',path:path+'/console',auth:'required',
@@ -379,8 +405,16 @@ export async function mountRuntime(ctx,replace,runtime={}) {
       const account=await forConnection(grant)
       report(account)
       await restoreResources(account)
-      await remote?.maintainRooms(account).catch(error=>ctx.logger.warn('VACP Team 工作区同步延后：%s',error.message))
-      await pluginUpdate.maintain(account).catch(error=>ctx.logger.warn('VACP 插件自动更新延后：%s',error.message))
+      try { await remote?.maintainRooms(account) }
+      catch (error) {
+        if (error?.accountRejected) return expireLogin(account)
+        ctx.logger.warn('VACP Team 工作区同步延后：%s',error.message)
+      }
+      try { await pluginUpdate.maintain(account) }
+      catch (error) {
+        if (error?.accountRejected) return expireLogin(account)
+        ctx.logger.warn('VACP 插件自动更新延后：%s',error.message)
+      }
     }
   }
   async function sync(account, workspaces) {
@@ -441,13 +475,14 @@ export async function mountRuntime(ctx,replace,runtime={}) {
     reporting = true
     void createVacpClient(account.address).reportInstance(account.token, {...instance,serviceAlias:account.name || ''})
       .catch(error => {
+        if (error?.accountRejected) return run(()=>expireLogin(account))
         if (error?.status || !account.fingerprint) return
         return run(async()=>{
           const grant=await savedGrant()
           if (grant && !grant.logoutPending && grant.token===account.token &&
             grant.address===account.serverAddress && grant.fingerprint===account.fingerprint) await recoverPairing(grant)
-        }).catch(()=>{})
-      }).finally(() => { reporting = false })
+        })
+      }).catch(()=>ctx.logger?.warn?.('VACP 后台登录状态同步失败。')).finally(() => { reporting = false })
   }
 
   ctx.effect(() => {
@@ -490,7 +525,7 @@ export async function mountRuntime(ctx,replace,runtime={}) {
     void run(async () => {
       const account = await readAccount()
       if (account && remote === bridge) {
-        await bridge.sync(account, await createVacpClient(account.address).listWorkspaces(account.token))
+        await bridge.sync(account, await startupWorkspaces(account))
       }
     }).catch(() => {})
     remoteCtx.effect(() => () => { bridge.close(); if (remote === bridge) remote = undefined })
@@ -498,7 +533,7 @@ export async function mountRuntime(ctx,replace,runtime={}) {
   void run(async () => {
     const account = await readAccount()
     if (account) {
-      const workspaces = await createVacpClient(account.address).listWorkspaces(account.token)
+      const workspaces = await startupWorkspaces(account)
       await sync(account, workspaces)
     } else await maintainAccount()
   }).catch(() => {})
@@ -957,8 +992,7 @@ export async function mountRuntime(ctx,replace,runtime={}) {
         if (req.method === 'GET') {
           if (!account) {
             await sync(undefined)
-            return send(res, 200, { ...loggedOutView,
-              ...(grant?.logoutPending ? {message: '已退出本机，恢复连接后会撤销服务端凭据。'} : {}) })
+            return send(res, 200, loggedOutStatus(grant))
           }
           try {
             const runtime = await forConnection(account)
@@ -971,13 +1005,11 @@ export async function mountRuntime(ctx,replace,runtime={}) {
             }
             return send(res, 200, await signedInView(runtime,workspaces))
           } catch (error) {
-            if (error?.status !== 401) return send(res,200,{
+            if (!error?.accountRejected) return send(res,200,{
               ...accountView(account,[],Boolean(remote),false), message:error.code==='vacp_handshake'?error.message:'无法连接 VACP。若服务端已换证书，请更新已核对的指纹。',
             })
-            await sync(undefined)
-            await writeGrant(null)
-            releaseTunnel()
-            return send(res, 200, { ...loggedOutView, presetAddressForLogin:account.address, message: '登录已过期，请重新登录。' })
+            await expireLogin(account)
+            return send(res, 200, loggedOutStatus())
           }
         }
 

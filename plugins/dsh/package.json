@@ -2,7 +2,7 @@
   "name": "@vacp/dsh-vacp",
   "license": "SEE LICENSE IN LICENSE",
   "version": "0.0.1",
-  "vacpBuild": 68,
+  "vacpBuild": 69,
   "vacpRuntime": 1,
   "private": true,
   "bin": {"vacp-dsh":"./resources-cli.js"},

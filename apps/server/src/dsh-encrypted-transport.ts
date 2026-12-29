@@ -15,7 +15,11 @@ export function installEncryptedDshTransport(server:Server,port:number) {
     secure.on('error',()=>api.destroy())
     api.on('error',()=>secure.destroy())
     secure.once('close',()=>api.destroy())
-    api.once('close',()=>secure.destroy())
+    // A clean upstream FIN already ends TLS via pipe(). Destroying the carrier
+    // here would interrupt close_notify and the WebSocket close handshake.
+    api.once('close',()=>{
+      if (!api.readableEnded) secure.destroy()
+    })
     secure.pipe(api).pipe(secure)
   })
 

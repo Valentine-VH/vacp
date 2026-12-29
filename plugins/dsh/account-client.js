@@ -26,7 +26,9 @@ export function createVacpClient(serverAddress) {
       if (loopback && response.status===502 && details?.code==='vacp_handshake') {
         throw Object.assign(new Error(details.message),{code:'vacp_handshake'})
       }
-      throw Object.assign(new Error(details?.message ?? 'VACP 请求失败'), { status: response.status })
+      // Workspace sessions, console grants and model providers have their own credentials.
+      const accountRejected = response.status === 401 && (path === '/account/instance' || path === '/account/workspaces')
+      throw Object.assign(new Error(details?.message ?? 'VACP 请求失败'), { status: response.status, accountRejected })
     }
     if (raw) return response
     if (response.status !== 204) return response.json()
