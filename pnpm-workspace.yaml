@@ -1,5 +1,7 @@
 packages:
   - apps/*
+  - '!apps/vector-agent-harness'
+  - '!apps/vah'
   - apps/plugin/*
   - packages/*
   - plugins/*

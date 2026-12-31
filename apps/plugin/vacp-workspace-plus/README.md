@@ -18,7 +18,7 @@ DSH 可以用 ACP（Agent Client Protocol）把会话交给外部客户端（例
 
 ```json
 {
-  "dependencies": { "@vacp/dsh-va-workspace-plus": "link:C:/Users/Valha/Workspace/vacp/apps/plugin/vacp-workspace-plus" },
+  "dependencies": { "@vacp/dsh-va-workspace-plus": "link:C:/src/vacp/apps/plugin/vacp-workspace-plus" },
   "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "@deepseek-ai/dsh-acp-app", "@vacp/dsh-va-workspace-plus"] } }
 }
 ```

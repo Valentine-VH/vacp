@@ -8,6 +8,7 @@
     "node": "26.13.1"
   },
   "scripts": {
+    "check:public": "node scripts/check-public-boundary.mjs",
     "dev": "turbo dev --parallel",
     "build": "turbo build",
     "typecheck": "turbo typecheck",

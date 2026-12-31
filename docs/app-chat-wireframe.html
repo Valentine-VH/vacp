@@ -94,12 +94,12 @@ const partial = `<section class="reply"><h3>DSH</h3><p>网络变化或从后台�
 <details><summary>执行过程 · 工具 3 次 · 整理失败 3 次</summary><p>按发生顺序显示工具、上下文整理状态和耗时。</p></details>`
 const pages = {
   connect:['服务连接','','已有服务直接进入登录。新设备可以导入配对配置，或手动填写服务地址和指纹。',
-    directory('已保存的服务',list(row('生产环境','stars.valhalla.space','login','已配对'),row('本地开发','开发环境','service-edit','已配对')))+
+    directory('已保存的服务',list(row('生产环境','vacp.example.org','login','已配对'),row('本地开发','开发环境','service-edit','已配对')))+
     directory('连接其他服务',list(row('手动添加服务','','service-edit'),row('检查更新','','updates')),link('pair','导入配对配置','primary'))],
   pair:['导入配对配置','connect','粘贴配对配置后确认服务地址和 SHA-256 指纹。',
     field('配对配置','<textarea rows="5" placeholder="粘贴配对配置"></textarea>')+link('service-edit','核对配置','primary wide')],
   'service-edit':['服务配置','connect','地址、别名和指纹属于单个连接。切换服务后进入该服务自己的登录和工作区。',
-    input('显示名称','生产环境')+input('服务地址','http://stars.valhalla.space:5777','url')+input('证书 SHA-256')+
+    input('显示名称','生产环境')+input('服务地址','http://vacp.example.org:5777','url')+input('证书 SHA-256')+
     link('connect','保存服务','primary wide')],
   login:['账号密码','connect','登录表单才允许凭据自动填充。登录失败时保留服务信息和切换入口。',
     loginTabs('login')+input('邮箱','','email','username')+input('密码','','password','current-password')+link('chat','登录','primary wide'),
@@ -208,7 +208,7 @@ const pages = {
     list(row('生产环境','当前服务 · 指纹校验已连接','connection-detail'),row('本地开发','切换此服务','login'))+
     link('connect','管理和添加服务')],
   'connection-detail':['连接详情','connect-settings','展示当前服务地址、加密方式和状态，重连过程中保留会话内容。',
-    list(row('连接状态','已连接'),row('加密方式','固定证书指纹'),row('服务地址','http://stars.valhalla.space:5777'))+
+    list(row('连接状态','已连接'),row('加密方式','固定证书指纹'),row('服务地址','http://vacp.example.org:5777'))+
     '<button type="button" data-feedback="正在检查连接（示意）">检测连接</button>'],
   'app-devices':['移动端登录设备','more','当前设备单独标记。管理同一账号授权过的 App。',
     list(row('本机','Android · 此设备'),row('测试手机','Android · 之前登录'))+

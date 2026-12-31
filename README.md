@@ -10,6 +10,10 @@
 
 [B98 更新说明](docs/releases/b98.md) · [快速启动](#快速启动) · [功能介绍](#功能介绍) · [部署配置](#部署配置) · [Android 安装与构建](apps/mobile-android/README.md)
 
+## 源码范围
+
+本仓库按 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE) 发布可见源码，包含 VACP 服务端、Web、Android、[DSH 插件](plugins/dsh)和 [VAH 对接插件](plugins/va-harness)。VAH 桌面端、TUI、CLI 和本地运行时在私有仓库独立维护。构建和部署 VACP 无需客户端源码或私有仓库访问权限。
+
 ## 功能介绍
 
 ### Chat 与 Team
@@ -28,7 +32,7 @@
 | Skill 仓库 | 从 SkillHub、ClawHub 或 ZIP 导入。Cisco Skill Scanner 异步扫描，无需人工复核的版本按策略通过，待复核版本进入审核队列。支持查看扫描结果、检测更新和撤销版本。 |
 | MCP | 管理服务地址和认证凭据，按工作空间分配资源。VACP 可代填上游凭据，客户端通过代理调用。 |
 | VACP 宿主插件 | DSH 支持账号密码或一次性授权码登录、按 DSH 工作区配置默认 Skill 和 MCP，也可以通过 `/vacp` 或 CLI 查询和使用资源。OpenCode 插件提供仓库查询与下载工具。[OpenCode 使用说明](plugins/opencode/README.md) |
-| [Vector Agent Harness (VAH)](apps/vector-agent-harness/README.md) | 独立的多目录编程助手，桌面、TUI 和 CLI 共用本机会话。[VACP 模型插件](plugins/va-harness/README.md)的 `/login` 支持下载默认源或自选地址、邮箱密码和网页授权码登录。选择空间和模型即可使用。 |
+| [Vector Agent Harness (VAH)](plugins/va-harness/README.md) | 独立的多目录编程助手，桌面、TUI 和 CLI 共用本机会话。[VACP 模型插件](plugins/va-harness/README.md)的 `/login` 支持下载默认源或自选地址、邮箱密码和网页授权码登录。选择空间和模型即可使用。 |
 | ACP 规划 | 在 DSH 技能仓库启用 `acp-plan`，对 DSH 说「用 acp-plan 规划并施工」。选择模型，检测通过后决定是否终审。优先使用[配置的 ACP Agent](docs/spec/dsh-plugin.md#acp-规划)，未配置时使用本机已登录的 Codex CLI。每次最多等待 1 小时，收到完整回复、报错或断连时立即结束。需要 Node.js 20+。 |
 | 插件仓库 | 提供内置插件安装包、SHA-256 校验值和安装指南，支持按工作空间管理 GitHub 插件来源。DSH 可从插件仓库检查并安装兼容的更新。 |
 | VA-Workspace+ | 在同一 DSH 宿主上查看 ACP 会话、模型和用量。勾选历史会话即可加入左侧「ACP 会话」分组，点击打开原会话。[VA-Workspace+ 说明](apps/plugin/vacp-workspace-plus/README.md) |
@@ -40,21 +44,9 @@
 
 跨协议 A2A 与 OpenViking 知识库接入属于后续阶段。[愿景 PoC 计划](docs/spec/vision-poc-plan.md)
 
-## 单独运行 VAH
+## 接入 VAH
 
-[VAH 客户端和界面截图](apps/vector-agent-harness/README.md) · [桌面包与版本管理](apps/vector-agent-harness/docs/desktop.md)
-
-使用根目录 `.nvmrc` 指定的 Node.js 和 pnpm 11.28.5。只使用客户端时可以跳过数据库、Docker 和 VACP 服务配置。在仓库根目录运行以下命令。
-
-```powershell
-pnpm --filter vector-agent-harness install --frozen-lockfile
-pnpm build:vah
-pnpm vah desktop
-# 或进入交互终端
-pnpm vah tui
-```
-
-VAH 可以直连兼容的模型端点，也可以安装 VACP 插件。用 `pnpm test:vah` 单独测试。Windows x64 上用 `pnpm package:vah` 构建独立包，或加 `--plugin` 和已配对插件的绝对路径构建站点包。客户端构建号由 `apps/vector-agent-harness/package.json` 中的 `vahBuild` 管理，发版无需同时发布 VACP。
+已安装 VAH 的用户可从「设备与接入 → Vector Agent Harness」下载并安装本站插件。若管理员另行提供已配对的 Windows x64 桌面包，也可直接下载并登录。详见[插件安装与对话同步](plugins/va-harness/README.md)和[可选桌面包发布流程](plugins/releases/README.md#vah-桌面版下载)。
 
 ## 快速启动
 
@@ -109,6 +101,9 @@ pnpm dev
 
 ### 开发检查
 
+提交前运行 `pnpm check:public` 检查暂存文件。CI 还会对当前分支的完整历史执行检查。请将 VAH 客户端、配对文件、部署凭据和本机构建包保存在仓库之外。
+
+
 ```powershell
 pnpm typecheck
 pnpm build
@@ -123,7 +118,6 @@ node --test "apps/server/test/*.test.mjs"
 | 目录 | 内容 |
 | --- | --- |
 | `apps/server`、`apps/web` | API 与 Web 控制台 |
-| [`apps/vector-agent-harness`](apps/vector-agent-harness/README.md) | VAH 桌面、TUI、CLI、Pi 适配器及独立发版脚本 |
 | `packages/mobile-workbench`、`packages/mobile-ui` | 移动 Web 与 APK 共用的登录界面、导航、页面缓存、连接接口和外观组件 |
 | `apps/web/src/mobile` | 两端共用的业务页面和会话状态，以及 Web 的入口和同源连接实现 |
 | `apps/mobile-android` | Capacitor Android 工程，负责原生能力和 APK 构建 |
@@ -141,6 +135,6 @@ DSH、Android 和 Vector Agent Harness 支持邮箱密码和网页授权码。�
 
 VACP 自有代码和文档采用 [MIT + NO CLAUDE 许可协议（MITNC-1.0）](LICENSE)，协议来自 [the-shop/mitnc](https://github.com/the-shop/mitnc)。
 
-这是带有主体限制的源码可用许可。除第 2 条列明的 Anthropic 等被排除主体外，使用者可在遵守条款的前提下使用、修改和商用。分发时须保留版权和许可声明，衍生作品及再授权仍须遵守第 2 条。
+这是带有主体限制的源码可见许可。除第 2 条列明的 Anthropic 等被排除主体外，使用者可在遵守条款的前提下使用、修改和商用。分发时须保留版权和许可声明，衍生作品及再授权仍须遵守第 2 条。
 
 第三方依赖、素材和商标的权利归各自权利人所有，适用其各自的许可或使用条款。

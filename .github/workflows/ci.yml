@@ -31,11 +31,15 @@ jobs:
           --health-retries 15
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
           cache: pnpm
+      - name: Check public files and history
+        run: node scripts/check-public-boundary.mjs --history
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Typecheck
@@ -46,6 +50,7 @@ jobs:
         run: node scripts/check-mobile-entry.mjs
       - name: Server tests
         env:
+          VACP_OPENSSL_BIN: openssl
           VACP_TEST_DATABASE_URL: postgres://vacp:vacp-ci@127.0.0.1:5432/vacp
         run: node --test "apps/server/test/*.test.mjs"
       - name: Web tests

@@ -10,7 +10,7 @@
 
 超管在「系统 → 证书管理」启用证书时，API 同时发布本实例的 DSH 和 VAH 包。已有证书的部署可运行 `pnpm deploy:pairing` 重新打包。包目录中同时包含 `<包名>.tgz.<SHA-256>.pairing.json`，服务端用它核对预置地址和指纹。手工运行 `npm pack ./plugins/dsh` 生成通用包，新登录需填写目标地址和指纹。OpenCode 可通过 `npm pack ./plugins/opencode` 打包。原有下载入口继续兼容旧版不带版本的包。
 
-[VAH 安装与登录](../va-harness/README.md)使用当前生效的公开根地址和配对指纹。只有摘要、地址、指纹都匹配的包可供下载。核对包的 SHA-256 后解压到空目录，运行 `pnpm vah plugin install "<解压目录>/package"`。在 `/login` 中按 Enter 使用下载默认源，或输入另一个服务根地址。切换源前先退出旧账号。
+[VAH 安装与登录](../va-harness/README.md)使用当前生效的公开根地址和配对指纹。只有摘要、地址、指纹都匹配的包可供下载。核对包的 SHA-256 后解压到空目录，在 VAH 安装目录运行 `.\bin\vah.cmd plugin install "<解压目录>/package"`。在 `/login` 中按 Enter 使用下载默认源，或输入另一个服务根地址。切换源前先退出旧账号。
 
 已登录的工作空间成员可从 VACP 侧栏的「插件」按版本下载。打开「安装指南」时，VACP 为该工作空间、插件及版本签发十分钟有效的链接。DSH 将下载来源作为默认服务，使用其他地址时，在目标 VACP 同一页面复制服务证书指纹。已安装的 DSH 客户端可用新链接重新安装同版本。[部署与证书轮换](../../docs/operations.md#dsh-加密直连)
 
@@ -21,7 +21,7 @@
 已登录的工作空间成员可在「设备与接入 → Vector Agent Harness」下载 Windows x64 便携包，或单独下载已配对的 VACP 插件。控制台入口为 `/?view=desktop#va-harness`。
 
 1. 先发布目标实例的 VAH 插件。使用同一批次的 `vacp-plugin-va-harness-<版本>.tgz` 和 `<包名>.tgz.<SHA-256>.pairing.json`。两份文件须放在同一目录。
-2. 在 Windows x64 的仓库根目录运行 `pnpm package:vah --plugin "完整路径\vacp-plugin-va-harness-0.0.1.tgz"`。产物为 `apps/vector-agent-harness/.vah-dev/releases/vah-desktop-<版本>-b<构建号>-win32-x64/` 下的 ZIP 和 `vah-desktop.json`。不传插件会生成[不绑定站点的独立包](../../apps/vector-agent-harness/docs/desktop.md#打包与发布)，请将它单独分发。
+2. 将这对文件交给 VAH 客户端维护者，获取为该实例构建的 Windows x64 ZIP 和 `vah-desktop.json`。核对清单中的 `pluginSha256` 与上一步插件一致。通用桌面包不带站点信息，不适用于此下载入口。
 3. 将 ZIP 放入 `VACP_AGENT_PLUGIN_DIR` 指向的发布目录，核对大小和 SHA-256 后再原子替换同目录的 `vah-desktop.json`。若容器使用只读挂载，在宿主机准备完整的新发布目录并切换挂载。保留上次的 ZIP 和清单以便回滚。请勿把压缩包放进网页静态资源目录。
 4. 用工作空间成员账号打开下载页，核对显示的版本、构建号、大小和摘要。发布接口为 `GET /api/v1/workspaces/:workspaceId/agent-plugins/apps/va-harness`，下载在同一路径后追加 `/<文件名>`。两者都要求工作空间访问权限。
 
@@ -29,7 +29,7 @@
 
 ### VAH 同版本更新
 
-保持 `plugins/va-harness/vah-plugin.json` 的 `version` 为 `0.0.1`，发布新代码时递增 `build`，再运行 `pnpm deploy:pairing`。VAH 的构建号独立于 DSH 和 Android。下载文件名保持 `vacp-plugin-va-harness-0.0.1.tgz`。重新安装后，`pnpm vah plugin list` 会显示对应构建号。旧的无构建号实验包不会被选为最新版。
+保持 `plugins/va-harness/vah-plugin.json` 的 `version` 为 `0.0.1`，发布新代码时递增 `build`，再运行 `pnpm deploy:pairing`。VAH 的构建号独立于 DSH 和 Android。下载文件名保持 `vacp-plugin-va-harness-0.0.1.tgz`。重新安装后，`.\bin\vah.cmd plugin list` 会显示对应构建号。旧的无构建号实验包不会被选为最新版。
 
 ### DSH 启动时报告 VACP 凭据键格式错误
 

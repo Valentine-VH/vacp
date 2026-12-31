@@ -27,3 +27,24 @@ dist/
 *.key
 /backups/
 /infra/compose/pgdata/
+
+# Private clients, credentials and local exports
+/apps/vector-agent-harness/
+/apps/vah/
+/vah-source/
+.vah-dev/
+.vh-dev/
+.sshpass
+/.tmp/
+/backup/
+__pycache__/
+*.bundle
+*.pairing.json
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.asar
+*.tgz
+*.apk
+/*.zip
